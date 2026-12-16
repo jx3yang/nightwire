@@ -72,6 +72,60 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.manager.reply.assert_not_called()
         self.channel.create_thread.assert_not_called()
 
+    async def test_avatar_preview_and_apply(self):
+        from nightwire.icons import avatar
+
+        bot = Mock(edit=AsyncMock())
+        self.client._connection.user = bot
+        command = self.command("avatar")
+        previews = []
+
+        async def inspect(**kwargs):
+            if "attachments" in kwargs:
+                previews.append(kwargs["attachments"][0].fp.read())
+
+        self.interaction.edit_original_response.side_effect = inspect
+        for style in ("nightwire", "aurora", "sunset"):
+            await command(self.interaction, style=style)
+        self.assertEqual(len(set(previews)), 3)
+        self.assertTrue(all(image.startswith(b"\x89PNG\r\n\x1a\n") for image in previews))
+        bot.edit.assert_not_awaited()
+        await command(self.interaction, style="aurora", apply=True)
+        bot.edit.assert_awaited_once_with(avatar=avatar("aurora"))
+
+    async def test_avatar_rejects_untrusted_or_invalid_uploads(self):
+        bot = Mock(edit=AsyncMock())
+        self.client._connection.user = bot
+        command = self.command("avatar")
+        file = SimpleNamespace(
+            filename="avatar.png", size=100, read=AsyncMock(return_value=b"invalid")
+        )
+        self.owner.id = 9
+        await command(self.interaction, image=file, apply=True)
+        file.read.assert_not_awaited()
+        self.owner.id = 3
+        with self.assertRaises(UserError):
+            await command(self.interaction, image=file, apply=True)
+        file.size = 5 * 1024 * 1024
+        with self.assertRaises(UserError):
+            await command(self.interaction, image=file, apply=True)
+        bot.edit.assert_not_awaited()
+
+    async def test_agent_labels_preserve_stop_and_mentions(self):
+        from nightwire.controls import Card
+
+        for agent, badge in (("codex", "🔷 Codex"), ("claude", "🔶 Claude")):
+            card = Card(self.thread, self.client.config, self.manager)
+            card.identity(agent, "solo")
+            await card.start(f"**{agent}** · saved session · read-only · Working…")
+            call = self.thread.send.await_args
+            self.assertIn(badge, call.args[0])
+            self.assertEqual(call.kwargs["view"].children[0].label, "Stop")
+            await card.finish("@everyone")
+            reply = self.thread.send.await_args
+            self.assertIn(badge, reply.args[0])
+            self.assertFalse(reply.kwargs["allowed_mentions"].everyone)
+
     async def test_control(self):
         self.interaction.channel = self.thread
         self.manager.status.return_value = "running"

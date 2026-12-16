@@ -177,6 +177,7 @@ class TurnCard:
         self.config = config
         self.notify = notify
         self.title = title
+        self.answer_heading = ""
         self.controls = controls
         self.message = None
         self.started = monotonic()
@@ -193,7 +194,7 @@ class TurnCard:
         if not valid_thread(self.thread, self.config):
             raise UserError("Thread access changed. Check the channel permissions.")
 
-    async def __call__(self, text):
+    async def __call__(self, text, *, heading=""):
         if len(text) > 5000 and len(text.encode("utf-16-le")) > 20000:
             self._guard()
             if self.thread.permissions_for(self.thread.guild.me).attach_files:
@@ -202,7 +203,7 @@ class TurnCard:
                     with io.BytesIO(text.encode()) as data:
                         file = discord.File(data, filename="nightwire-answer.md")
                         await self.thread.send(
-                            preview + "\n\n**Full response attached** · Markdown",
+                            heading + preview + "\n\n**Full response attached** · Markdown",
                             file=file,
                             allowed_mentions=discord.AllowedMentions.none(),
                             suppress_embeds=True,
@@ -210,7 +211,7 @@ class TurnCard:
                     return
                 except discord.HTTPException:
                     pass  # Deliver the full answer as normal messages instead.
-        for part in chunks(format_tables(text)):
+        for part in chunks(heading + format_tables(text)):
             self._guard()
             await self.thread.send(
                 part, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True
@@ -275,7 +276,7 @@ class TurnCard:
 
     async def finish(self, answer):
         await self._end("🟢 Complete", "Your answer is ready.")
-        await self(answer)
+        await self(answer, heading=self.answer_heading)
 
     async def fail(self, reason):
         await self._end("🔴 Failed", "This turn needs attention.")

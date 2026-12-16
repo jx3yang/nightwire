@@ -2,6 +2,7 @@ import asyncio
 
 import discord
 
+from .icons import AGENTS
 from .presentation import TurnCard
 
 
@@ -67,10 +68,20 @@ class Card(TurnCard):
         super().__init__(thread, config, notify=notify)
         self.manager = manager
         self.task = None
+        self.agent = None
+
+    def identity(self, agent, strategy):
+        self.agent = agent
+        self.title = (
+            AGENTS[agent] if strategy == "solo" else f"🔷 Codex + 🔶 Claude · {strategy.title()}"
+        )
+        self.answer_heading = f"**{self.title}**\n" if strategy == "solo" else ""
 
     async def start(self, text):
         self.task = asyncio.current_task()
         self.controls = StopView(self, 1810)
+        if self.agent:
+            text = text.removeprefix(f"**{self.agent}** · ")
         await super().start(text)
 
     async def ask(self, question, choices):

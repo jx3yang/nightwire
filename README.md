@@ -60,6 +60,12 @@ Use these as Discord slash command examples. Replace `app` with a configured ali
 
 **Compare** runs both agents read-only in parallel and preserves both conversations for follow-ups. **Review** runs the lead first and gives a fresh read-only reviewer the request, current working tree and up to 24,000 characters of the answer. Both providers receive the prompt and attachments. Only the lead can edit, and only if its project permits it. Each follow-up repeats the chosen strategy. Each agent consumes its own quota.
 
+### Bot avatar and agent icons
+
+Use `/avatar` for a private preview of the Nightwire waveform. Choose `style:nightwire` (cyan), `style:aurora` (mint) or `style:sunset` (gold), or supply your own PNG or JPEG up to 4 MiB with `image`. Add `apply:True` to set the bot’s public profile picture across all servers. For example, `/avatar style:aurora apply:True`. Only the configured owner can change it. The bot never changes your personal avatar.
+
+The bot shares one profile picture across its messages. Status cards and replies use 🔷 Codex and 🔶 Claude labels so you can distinguish agents without webhooks or additional permissions.
+
 ### Context and Codex usage
 
 | Command | What you get |

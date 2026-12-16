@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from . import history, runners
+from . import history, icons, runners
 from .backlog import Backlog, Send
 from .config import GENERAL, GENERAL_WRITE, Config
 from .history import SavedSession
@@ -390,13 +390,13 @@ class Manager(Backlog):
                     answer = (
                         "Unavailable for this turn." if isinstance(result, Exception) else result[1]
                     )
-                    parts.append(f"**{name.title()}**\n{answer}")
+                    parts.append(f"**{icons.AGENTS[name]}**\n{answer}")
                 return session if isinstance(results[0], Exception) else results[0][0], "\n\n".join(
                     parts
                 )
             sid, answer = await invoke(lead, text, session, writable)
             self.db.execute("UPDATE threads SET session=? WHERE id=?", (sid, str(tid)))
-            await send(f"**{lead.title()}**\n{answer}")
+            await send(f"**{icons.AGENTS[lead]}**\n{answer}")
             await progress(f"{peer.title()} · Reviewing the result…")
             review = (
                 "Independently check the work against the request. Inspect the current files. "
@@ -407,7 +407,7 @@ class Manager(Backlog):
                 + answer[:24000]
             )
             _, verdict = await invoke(peer, review, None, False)
-            return sid, f"**{peer.title()} · Independent review**\n{verdict}"
+            return sid, f"**{icons.AGENTS[peer]} · Independent review**\n{verdict}"
         finally:
             pulse.cancel()
             await asyncio.gather(pulse, return_exceptions=True)
@@ -447,6 +447,8 @@ class Manager(Backlog):
                     in_flight = True
                     self.started[tid] = monotonic()
                     mode = "edits enabled" if writable else "read-only"
+                    if hasattr(type(send), "identity"):
+                        send.identity(row["agent"], prefs["strategy"])
                     await deliver(
                         send, "start", f"**{row['agent']}** · {row['project']} · {mode} · Working…"
                     )

@@ -1,6 +1,7 @@
 """Discord commands. Every entry point checks both identity and channel."""
 
 import asyncio
+import io
 import logging
 from pathlib import Path
 from time import time
@@ -9,7 +10,7 @@ from typing import Literal
 import discord
 from discord import app_commands
 
-from . import history, session_browser, usage
+from . import history, icons, session_browser, usage
 from .changes import changes
 from .clockwork import reporting, tick
 from .config import GENERAL, GENERAL_WRITE, Config
@@ -758,6 +759,60 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             )
         )
 
+    @tree.command(
+        guild=scope, description="Preview or change the Nightwire bot avatar across all servers."
+    )
+    @app_commands.describe(
+        style="Choose a built-in icon. An uploaded image overrides this choice.",
+        image="Optional square PNG or JPEG up to 4 MiB. This becomes public if applied.",
+        apply="False previews privately. True changes the bot profile everywhere.",
+    )
+    async def avatar(
+        interaction: discord.Interaction,
+        style: Literal["nightwire", "aurora", "sunset"] = "nightwire",
+        image: discord.Attachment | None = None,
+        apply: bool = False,
+    ):
+        if not await begin(interaction, "either"):
+            return
+        if image is None:
+            data = await asyncio.to_thread(icons.avatar, style)
+            filename = f"{style}.png"
+        else:
+            try:
+                icon = (
+                    await with_attachments("avatar", [image])
+                    if Path(image.filename).suffix.lower() in {".png", ".jpg", ".jpeg"}
+                    else None
+                )
+            except AttachmentError as exc:
+                raise UserError(str(exc)) from None
+            if not isinstance(icon, Screenshot):
+                raise UserError("Choose a PNG or JPEG up to 4 MiB.")
+            data = icon.data
+            filename = "avatar." + icon.extension
+        if not apply:
+            with io.BytesIO(data) as stream:
+                file = discord.File(stream, filename=filename)
+                await interaction.edit_original_response(
+                    content="Private preview. Repeat /avatar with the same choice and apply:True to change the bot profile across all servers.",
+                    attachments=[file],
+                )
+            return
+        if not owner(interaction) or not (
+            private_parent(interaction.channel, config) or valid_thread(interaction.channel, config)
+        ):
+            raise UserError("Channel access changed. Try again in the private parent.")
+        try:
+            await client.user.edit(avatar=data)
+        except (discord.HTTPException, discord.RateLimited, ValueError):
+            raise UserError(
+                "Discord could not update the avatar. Check the image and wait before retrying."
+            ) from None
+        await interaction.edit_original_response(
+            content="Nightwire’s bot avatar was updated across all servers. Discord may cache the old icon briefly."
+        )
+
     @tree.command(guild=scope, description="Quick guide to Nightwire.")
     async def help(interaction: discord.Interaction):
         if await begin(interaction, "either"):
@@ -766,7 +821,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                     "**Private channel** · /ask one agent · /sessions to browse · /resume by ID · /swarm both agents\n"
                     "**General chat** · /ask prompt:… starts Codex in ~/Projects. Use write:True for approved edits if enabled.\n"
                     "**Compare** gets two read-only answers. **Review** lets the lead work, then asks the other to check it.\n"
-                    "**Service** · /health · /restart · /update · /ship · /rollback\n"
+                    "**Service** · /health · /restart · /update · /ship · /rollback · /avatar\n"
                     "**Overview** · /board · /board inbox:True · /digest · /context · /usage hourly:True\n"
                     "**Thread** · reply with text or source files · /status · /permissions · /diff · /queue · /redirect · /stop · /reset · /close\n"
                     "**Customize** · /tune · /switch with a brief · /handback to terminal · /schedule · /unschedule"
