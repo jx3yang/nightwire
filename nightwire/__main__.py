@@ -43,25 +43,65 @@ def doctor(path):
     print("Local configuration OK. Logins and Discord access haven't been tested.")
 
 
+def transient_connection(exc, client):
+    # discord.py 2.7 can try to resume a websocket that was never created,
+    # masking the original transport failure with None.sequence.
+    if (
+        isinstance(exc, AttributeError)
+        and exc.name == "sequence"
+        and exc.obj is None
+        and client.ws is None
+    ):
+        exc = exc.__context__
+    if isinstance(exc, discord.HTTPException):
+        return exc.status == 429 or exc.status >= 500
+    return isinstance(
+        exc, (aiohttp.ClientConnectionError, discord.GatewayNotFound, TimeoutError, ConnectionError)
+    )
+
+
 async def serve(path):
     settings = config.load(path)
     token = config.token(path)
-    manager = Manager(settings, path.with_name("sessions.sqlite"))
-    client = create_client(settings, manager)
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
-    async with client:
-        try:
-            await client.start(token)
-        except (aiohttp.ClientConnectionError, discord.GatewayNotFound, TimeoutError):
-            logging.warning("Discord connection unavailable. Retry when online.")
-            return 76
-        except discord.HTTPException as exc:
-            if exc.status != 429 and exc.status < 500:
-                raise
-            logging.warning("Discord temporarily unavailable (HTTP %d).", exc.status)
-            return 76
-    return client.maintenance.exit_code
+    started = loop.time()
+    for attempt in range(3):
+        manager = Manager(settings, path.with_name("sessions.sqlite"))
+        client = create_client(settings, manager)
+        admin = client.maintenance
+        async with client:
+            admin.startup_phase("login")
+            try:
+                await client.start(token)
+            except Exception as exc:
+                retryable = transient_connection(exc, client)
+                if not admin.booted.is_set():
+                    if isinstance(exc, discord.HTTPException):
+                        failure = f"HTTP {exc.status}"
+                    elif retryable:
+                        failure = "connection unavailable"
+                    elif isinstance(exc, discord.LoginFailure):
+                        failure = "login rejected"
+                    else:
+                        failure = "startup error"
+                    admin.startup_phase(admin.phase, failure)
+                if not retryable:
+                    raise
+                logging.warning(
+                    "Discord unavailable during %s (attempt %d)", admin.phase, attempt + 1
+                )
+                if (
+                    admin.booted.is_set()
+                    or admin.phase not in ("login", "command sync", "gateway")
+                    or attempt == 2
+                    or loop.time() - started >= 80
+                ):
+                    return 76
+            else:
+                return admin.exit_code
+        # Discard the broken HTTP client, websocket and background tasks together.
+        await asyncio.sleep(2**attempt)
 
 
 def main():

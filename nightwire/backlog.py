@@ -22,20 +22,39 @@ class Backlog(State):
             tid TEXT NOT NULL, guild TEXT NOT NULL, channel TEXT NOT NULL,
             interactive INTEGER NOT NULL, prompt TEXT NOT NULL,
             image BLOB, extension TEXT);
+        CREATE TABLE IF NOT EXISTS inbox_activation (
+            owner TEXT PRIMARY KEY, guild TEXT, channel TEXT, release TEXT);
         CREATE TABLE IF NOT EXISTS discord_cursor (
             tid TEXT PRIMARY KEY, guild TEXT, channel TEXT, last_id INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS discord_receipts (
             tid TEXT, mid INTEGER, PRIMARY KEY(tid,mid));
         CREATE INDEX IF NOT EXISTS backlog_thread ON backlog(tid,seq);
         """)
-        # Upgrade existing installations without interpreting pre-upgrade chat as work.
-        for tid in self.thread_ids():
-            if self.cursor(tid) is None:
-                self.reset_cursor(tid)
+        self.boot_cursor = time_snowflake(datetime.now(UTC), high=True)
         self.queues: dict[int, dict[int, Send]] = {}
         self.draining = False
         self._snapshot = None
         self.recovery = asyncio.Lock()
+
+    def activate_inbox(self, release, predecessor):
+        """Only trust receipts from a worker that actually owned the gateway."""
+        cfg = self.config
+        scope = (str(cfg.owner_id), str(cfg.guild_id), str(cfg.channel_id))
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            tracked = self.db.execute(
+                "SELECT release FROM inbox_activation WHERE owner=? AND guild=? AND channel=?",
+                scope,
+            ).fetchone()
+            # Failed pre-migration trials may have seeded positions while an older
+            # bot subsequently handled those replies without issuing receipts.
+            continuous = tracked is not None and tracked[0] == predecessor
+            for tid in self.thread_ids():
+                if not continuous or self.cursor(tid) is None:
+                    self.reset_cursor(tid, self.boot_cursor)
+            self.db.execute(
+                "INSERT OR REPLACE INTO inbox_activation VALUES (?,?,?,?)", (*scope, release)
+            )
 
     def cursor(self, tid):
         row = self.db.execute(
@@ -44,14 +63,14 @@ class Backlog(State):
         ).fetchone()
         return row[0] if row else None
 
-    def reset_cursor(self, tid):
+    def reset_cursor(self, tid, boundary=None):
         self.db.execute(
             "INSERT OR REPLACE INTO discord_cursor VALUES (?,?,?,?)",
             (
                 str(tid),
                 str(self.config.guild_id),
                 str(self.config.channel_id),
-                time_snowflake(datetime.now(UTC), high=True),
+                boundary or time_snowflake(datetime.now(UTC), high=True),
             ),
         )
 

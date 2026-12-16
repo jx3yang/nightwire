@@ -285,10 +285,19 @@ class Supervisor:
                 target, notice = self.current, self.pending
             failures = 0
             offline_attempts = 0
+            trial_retries = 0
             fallback_attempted = False
             while True:
                 healthy, code, request, uptime = self.boot(target, notice)
-                if code == OFFLINE and (healthy or target == self.current or not self.current):
+                if code == OFFLINE and not healthy and self.current and target != self.current:
+                    if trial_retries < 1:
+                        trial_retries += 1
+                        LOG.warning(
+                            "Discord offline during trial. Retrying the same tested release."
+                        )
+                        time.sleep(min(10, self.backoff * 3))
+                        continue
+                elif code == OFFLINE:
                     # Outages are not evidence of a broken build. Keep the known-good
                     # release and do not spend the crash budget waiting for Wi-Fi.
                     delay = min(60, self.backoff * 2 ** min(offline_attempts, 8))
@@ -299,6 +308,7 @@ class Supervisor:
                     time.sleep(delay)
                     continue
                 offline_attempts = 0
+                trial_retries = 0
                 if request:
                     failures = 0
                     fallback_attempted = False
@@ -310,10 +320,34 @@ class Supervisor:
                     LOG.error(
                         "Candidate %s did not become healthy. Restoring %s", target, self.current
                     )
+                    reason = "Replacement failed startup checks."
+                    try:
+                        info = json.loads((self.runtime / "last-trial.json").read_text())
+                        if info.get("release") == target and info.get("phase") in (
+                            "login",
+                            "command sync",
+                            "gateway",
+                            "database",
+                            "private channel",
+                            "bot permissions",
+                            "supervisor acceptance",
+                            "queue recovery",
+                        ):
+                            reason = f"Replacement stopped during {info['phase']}."
+                            failure = info.get("failure")
+                            if isinstance(failure, str) and re.fullmatch(
+                                r"HTTP [0-9]{3}|login rejected|connection unavailable|check failed|startup error",
+                                failure,
+                            ):
+                                reason += f" ({failure})"
+                    except (OSError, ValueError, AttributeError):
+                        pass
+                    if code == OFFLINE:
+                        reason += " Discord connection retries exhausted."
                     notice = {
                         **(notice or {"action": "recovery"}),
                         "outcome": "rollback",
-                        "reason": "Replacement failed startup checks. Restored the running version.",
+                        "reason": reason,
                     }
                     target = self.current
                     self.pending = notice

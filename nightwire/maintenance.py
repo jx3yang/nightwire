@@ -42,7 +42,29 @@ class Maintenance:
         self.committed = False
         self.exit_code = 0
         self.held = {}
+        self.phase = "login"
         self.report_lock = asyncio.Lock()
+
+    def startup_phase(self, phase, failure=None):
+        """Keep a sanitized last-trial record even with an older launcher."""
+        self.phase = phase
+        if self.trial and self.control:
+            directory = self.control.parent
+            try:
+                tmp = directory / "last-trial.tmp"
+                tmp.write_text(
+                    json.dumps(
+                        {
+                            "release": self.release,
+                            "phase": phase,
+                            "time": int(time.time()),
+                            "failure": failure,
+                        }
+                    )
+                )
+                tmp.replace(directory / "last-trial.json")
+            except OSError:
+                log.warning("Could not persist startup phase")
 
     def health(self):
         manager = self.manager
@@ -67,12 +89,15 @@ class Maintenance:
             if self.booted.is_set():
                 return
             manager = self.manager
+            self.startup_phase("database")
             if manager.db.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
                 raise RuntimeError("Database check failed")
             parent = self.client.get_channel(self.config.channel_id)
             if self.trial:
+                self.startup_phase("private channel")
                 if not private_parent(parent, self.config):
                     raise RuntimeError("Configured private channel unavailable")
+                self.startup_phase("bot permissions")
                 perms = parent.permissions_for(parent.guild.me)
                 if not all(
                     (
@@ -84,12 +109,16 @@ class Maintenance:
                     )
                 ):
                     raise RuntimeError("Channel permission check failed")
+            self.startup_phase("supervisor acceptance")
             if self.control:
                 (self.control / "ready").touch(exist_ok=False)
                 async with asyncio.timeout(30):
                     while not (self.control / "accepted").is_file():
                         await asyncio.sleep(0.1)
+            self.startup_phase("queue recovery")
+            manager.activate_inbox(self.release, self.previous if self.trial else self.release)
             self.held = await manager.recover(self.client)
+            self.startup_phase("online")
             self.booted.set()
             if self.control:
                 await self.report()
@@ -128,7 +157,7 @@ class Maintenance:
             "failed": "skipped · kept the working release",
         }.get(data.get("outcome"), "finished")
         message = f"**Nightwire is back online** · {action} {status}.\nRunning `{self.release}`."
-        if data.get("outcome") == "failed":
+        if data.get("outcome") in ("failed", "rollback"):
             message += (
                 " " + str(data.get("reason", "Check the supervisor logs before retrying."))[:240]
             )

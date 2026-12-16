@@ -88,6 +88,32 @@ def release_summary(runtime):
     return f"{name} · worker Python files {'match' if match else 'differ from'} checkout"
 
 
+def trial_summary(runtime):
+    try:
+        data = json.loads((runtime / "last-trial.json").read_bytes())
+        if not isinstance(data, dict) or data.get("phase") not in (
+            "login",
+            "command sync",
+            "gateway",
+            "database",
+            "private channel",
+            "bot permissions",
+            "supervisor acceptance",
+            "queue recovery",
+            "online",
+        ):
+            return "unknown"
+        failure = data.get("failure")
+        if isinstance(failure, str) and re.fullmatch(
+            r"HTTP [0-9]{3}|login rejected|connection unavailable|check failed|startup error",
+            failure,
+        ):
+            return f"{data['phase']} ({failure})"
+        return data["phase"]
+    except (OSError, ValueError):
+        return "no recorded stage"
+
+
 def main():
     base = Path.home() / ".config/nightwire"
     print("Python", sys.version.split()[0])
@@ -97,6 +123,7 @@ def main():
     print("Config", config_summary(base / "config.toml"))
     print("Credential source", token_summary(base / "token"))
     print("Saved release", release_summary(base / "runtime"))
+    print("Latest trial", trial_summary(base / "runtime"))
     print("Use /health to confirm a live worker. Logins and Discord access are untested.")
 
 

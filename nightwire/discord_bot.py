@@ -58,7 +58,9 @@ class NightwireClient(discord.Client):
         self.power_task = None
 
     async def setup_hook(self):
+        self.maintenance.startup_phase("command sync")
         await self.tree.sync(guild=self.guild_scope)
+        self.maintenance.startup_phase("gateway")
         self.clock = asyncio.create_task(self.poll())
         self.sweeper = asyncio.create_task(self.watch_threads())
         self.catchup = asyncio.create_task(self.inbox.watch())
@@ -129,7 +131,10 @@ class NightwireClient(discord.Client):
             if self.maintenance.booted.is_set():
                 log.warning("Could not deliver recovery notice (%s)", type(exc).__name__)
                 return
-            log.error("Startup checks failed (%s)", type(exc).__name__)
+            log.error(
+                "Startup checks failed at %s (%s)", self.maintenance.phase, type(exc).__name__
+            )
+            self.maintenance.startup_phase(self.maintenance.phase, "check failed")
             self.maintenance.exit_code = 1
             await self.close()
             return

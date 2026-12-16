@@ -27,6 +27,10 @@ with (home / 'events').open('a') as stream:
         trial=os.getenv('NIGHTWIRE_TRIAL'), control=str(control), pid=os.getpid(),
         notice=json.loads(notice.read_text()) if notice.exists() else None)
     stream.write(json.dumps(event) + '\\n')
+if next_action == 'denied':
+    (control.parent / 'last-trial.json').write_text(json.dumps(dict(
+        phase="command sync",release=os.environ['NIGHTWIRE_RELEASE'],failure="HTTP 403")))
+    raise SystemExit(1)
 if next_action == 'offline':
     raise SystemExit(76)
 if next_action == 'crash':
@@ -121,6 +125,11 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(rows[1]["notice"], rows[2]["notice"])
         self.assertIsNone(json.loads(self.s.state.read_text())["pending"])
 
+    def test_rollback_explains_failed_stage(self):
+        rows = self.run_actions("local", "denied", "exit")
+        self.assertIn("command sync", rows[-1]["notice"]["reason"])
+        self.assertIn("HTTP 403", rows[-1]["notice"]["reason"])
+
     def test_failure_before_ready(self):
         rows = self.run_actions("update", "crash", "exit")
         self.assertEqual(rows[-1]["release"], rows[0]["release"])
@@ -138,6 +147,17 @@ class SupervisorTests(unittest.TestCase):
         rows = self.run_actions("update", "die", "die", "exit")
         self.assertEqual(rows[-1]["release"], rows[0]["release"])
         self.assertEqual(rows[-1]["notice"]["outcome"], "rollback")
+
+    def test_trial_retries_transient_failure_without_rebuilding(self):
+        rows = self.run_actions("local", "offline", "exit")
+        self.assertEqual(self.modes, ["local"])
+        self.assertEqual(rows[1]["release"], rows[2]["release"])
+        self.assertEqual(rows[2]["notice"]["outcome"], "success")
+
+    def test_trial_rolls_back_after_bounded_outage(self):
+        rows = self.run_actions("local", "offline", "offline", "exit")
+        self.assertEqual(rows[-1]["release"], rows[0]["release"])
+        self.assertIn("connection retries exhausted", rows[-1]["notice"]["reason"])
 
     def test_offline_retries_outlast_crash_budget(self):
         rows = self.run_actions(*(["offline"] * 6), "exit")

@@ -43,6 +43,12 @@ Nightwire waits for active turns, saves pending replies, then disconnects for th
 
 A replacement must connect, sync commands, check SQLite and verify channel permissions before activation. Failed builds keep the current version. Failed trial startup restores it. Repeated early crashes can trigger an automatic rollback. The supervisor limits repeated crashes. A refreshed launcher retries recognized connection outages, HTTP 429 and server errors on a known-good release with backoff up to one minute. Bad login credentials or persistent configuration errors still require intervention.
 
+### If a tested release rolls back
+
+Run `python3 -I -B .agents/skills/nightwire-debug/scripts/check.py` from the checkout. **Latest trial** shows the last stage reached by a replacement worker and a safe error category when available. The local record at `~/.config/nightwire/runtime/last-trial.json` contains no Discord messages or credentials. Older releases may have no record. The worker retries temporary connection failures up to three attempts before activation, subject to the launcher's startup deadline. A refreshed launcher can retry an offline candidate once without rebuilding it. Login rejection and permission failures still stop the trial.
+
+Only an accepted worker activates history tracking. The first upgrade from a release without tracking starts a fresh history boundary at worker startup. Wait for the online notice during that upgrade. Later upgrades keep the last scanned position when the preceding release tracked messages.
+
 ## Recovering missed replies
 
 After upgrading, use `/health` to check the last history scan. The bot needs Read Message History on the private parent and access to each thread. `/recover` checks immediately. A locked thread, full queue or temporary Discord failure defers that thread. Resolve the issue, then wait for the next check or use `/recover`. Messages deleted from Discord before receipt are unavailable.
