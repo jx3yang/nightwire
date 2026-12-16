@@ -51,6 +51,7 @@ async def serve(path):
     loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     async with client:
         await client.start(token)
+    return client.maintenance.exit_code
 
 
 def main():
@@ -67,7 +68,7 @@ def main():
         elif args.action == "doctor":
             doctor(path)
         else:
-            asyncio.run(serve(path))
+            sys.exit(asyncio.run(serve(path)))
     except (KeyboardInterrupt, asyncio.CancelledError):
         return
     except discord.LoginFailure:

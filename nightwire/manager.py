@@ -1,19 +1,17 @@
 import asyncio
 import logging
 import sqlite3
-from collections import deque
-from collections.abc import Awaitable, Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
 from . import runners
-from .config import Config
+from .backlog import Backlog, Send
+from .config import GENERAL, GENERAL_WRITE, Config
 from .history import SavedSession
 from .media import Screenshot
-from .state import PERSONAS, State, UserError
+from .state import PERSONAS, UserError
 
-Send = Callable[[str], Awaitable[None]]
 log = logging.getLogger(__name__)
 
 
@@ -24,10 +22,11 @@ async def deliver(send, method, *args):
         return await send(*args)
 
 
-class Manager(State):
+class Manager(Backlog):
     def __init__(self, config: Config, database: Path):
         self.config = config
         self.state_dir = database.resolve().parent
+        database.touch(mode=0o600, exist_ok=True)
         self.db = sqlite3.connect(database, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.execute("""CREATE TABLE IF NOT EXISTS threads (
@@ -35,7 +34,7 @@ class Manager(State):
             cwd TEXT, writable INTEGER, session TEXT)""")
         self.initialize()
         self.tasks: dict[int, asyncio.Task] = {}
-        self.queues: dict[int, deque[tuple[str | Screenshot, Send]]] = {}
+        self.open_queue()
         self.started: dict[int, float] = {}
         self.slots = asyncio.Semaphore(4)
         self.locks = {}
@@ -54,6 +53,12 @@ class Manager(State):
         if not row:
             raise UserError("Start a conversation with /ask in the parent channel.")
         project = row["project"]
+        if project in (GENERAL, GENERAL_WRITE):
+            if row["writable"] != (project == GENERAL_WRITE) or row["cwd"] != str(
+                self.general_directory(project)
+            ):
+                raise UserError("General chat directory changed. Start a new thread with /ask.")
+            return row
         if project == "saved session":
             if row["writable"] or not self.safe_directory(Path(row["cwd"])):
                 raise UserError("The saved working directory is unavailable.")
@@ -73,6 +78,18 @@ class Manager(State):
             ).fetchone():
                 raise UserError("Interactive permissions changed. Start a new thread with /ask.")
         return row
+
+    def general_directory(self, project):
+        if project == GENERAL_WRITE and (
+            project not in self.config.writable or project not in self.config.interactive
+        ):
+            raise UserError(
+                "To allow edits across ~/Projects, set general_writable = true above [projects] in config.toml and restart."
+            )
+        cwd = Path.home().resolve() / "Projects"
+        if not self.safe_directory(cwd):
+            raise UserError("General chat needs ~/Projects outside Nightwire's private state.")
+        return cwd
 
     def safe_directory(self, cwd):
         return (
@@ -114,7 +131,11 @@ class Manager(State):
         strategy="solo",
         saved: SavedSession | None = None,
     ):
-        cwd = self.config.projects.get(project)
+        cwd = (
+            self.general_directory(project)
+            if project in (GENERAL, GENERAL_WRITE)
+            else self.config.projects.get(project)
+        )
         if saved is not None:
             if (agent, session) != (saved.agent, saved.id):
                 raise UserError("Session metadata mismatch.")
@@ -158,28 +179,31 @@ class Manager(State):
         await self.reply(thread_id, prompt, send)
 
     async def reply(self, thread_id: int, prompt: str | Screenshot, send: Send):
-        row = self._thread(thread_id)
+        row = self._validate(thread_id)
         if not (prompt.text if isinstance(prompt, Screenshot) else prompt).strip():
             raise UserError("Please enter a text prompt.")
-        if thread_id in self.tasks:
-            queue = self.queues[thread_id]
-            if self.tasks[thread_id].cancelling() or len(queue) >= 5:
-                raise UserError("Busy. Try again in a moment.")
-            queue.append((prompt, send))
+        active = self.tasks.get(thread_id)
+        count = self.pending_count(thread_id)
+        if count and not active and not self.draining:
+            raise UserError("Pending replies held. Review /queue and resume or /stop first.")
+        if (active and (active.cancelling() or thread_id not in self.queues)) or count >= 5:
+            raise UserError("Busy. Try again in a moment.")
+        self._enqueue(thread_id, row, prompt, send)
+        if self.draining:
+            if not active and not count:
+                self.record(thread_id, "Queued")
+            await send("Queued for after the restart. /stop clears pending replies.")
+        elif active:
             await send(
-                f"Queued follow-up {len(queue)}. /queue to inspect or /redirect to interrupt."
+                f"Queued follow-up {count + 1}. /queue to inspect or /redirect to interrupt."
             )
-            return
-        self.queues[thread_id] = deque([(prompt, send)])
-        self.record(thread_id, "Queued")
-        task = asyncio.create_task(self._drain(thread_id, row))
-        self.tasks[thread_id] = task
-        task.add_done_callback(lambda done: self._cleanup(thread_id, done))
+        else:
+            self._spawn(thread_id, row)
 
     def _cleanup(self, thread_id, task):
         if self.tasks.get(thread_id) is task:
             self.tasks.pop(thread_id)
-            self.queues.pop(thread_id)
+            self.queues.pop(thread_id, None)
             self.started.pop(thread_id, None)
 
     async def _turn(self, row, prompt, session, send):
@@ -231,6 +255,11 @@ class Manager(State):
                         self.record(tid, "Needs input")
                         try:
                             if choices == ["Deny", "Allow once"]:
+                                if row["project"] == GENERAL_WRITE:
+                                    question = (
+                                        "**Scope · all of ~/Projects, including other repositories**\n"
+                                        + question
+                                    )
                                 preview = " ".join(prompt.split())[:280]
                                 question = f"{question}\n\nTask preview · {preview}"
                             return await send.ask(f"{agent.title()} · {question}", choices)
@@ -295,7 +324,8 @@ class Manager(State):
 
     async def _drain(self, tid, row):
         session = row["session"]
-        queue = self.queues[tid]
+        send = None
+        in_flight = False
         prefs = self.prefs(tid)
         writable = (
             row["writable"]
@@ -305,12 +335,18 @@ class Manager(State):
         # Serialize writers per resolved path, including aliases of the same directory.
         lock = self.locks.setdefault(row["cwd"], asyncio.Lock()) if writable else asyncio.Lock()
         try:
-            while queue:
-                prompt, send = queue.popleft()
+            while self.pending_count(tid) and not self.draining:
                 self.record(tid, "Queued")
                 async with lock, self.slots:
+                    if self.draining:
+                        return
+                    item = self._take(tid)
+                    if not item:
+                        self.record(tid, "Idle")
+                        return
+                    prompt, send = item
+                    in_flight = True
                     self.started[tid] = monotonic()
-                    self.record(tid, "Running")
                     mode = "edits enabled" if writable else "read-only"
                     await deliver(
                         send, "start", f"**{row['agent']}** · {row['project']} · {mode} · Working…"
@@ -320,11 +356,18 @@ class Manager(State):
                     self.db.execute("UPDATE threads SET session=? WHERE id=?", (session, str(tid)))
                     await deliver(send, "finish", answer or "Finished without a text response.")
                     self.record(tid, "Done")
+                    in_flight = False
                     self.started.pop(tid)
         except asyncio.CancelledError:
             if tid in self.terminating:
                 raise
+            if self.draining or self.closed:
+                if in_flight:
+                    self.record(tid, "Interrupted by restart")
+                raise
             self.record(tid, "Stopped")
+            if not in_flight:
+                raise
             try:
                 async with asyncio.timeout(3):
                     await deliver(send, "stop")
@@ -332,6 +375,10 @@ class Manager(State):
                 log.warning("Status delivery failed (%s)", type(delivery_error).__name__)
             raise
         except Exception as exc:
+            queued = self.pending_count(tid)
+            preserve = self.draining or self.closed or not in_flight
+            if not preserve:
+                self._clear(tid)
             self.record(tid, "Failed")
             log.error("Thread %s failed (%s)", tid, type(exc).__name__)
             reason = "Turn failed. Check the local service."
@@ -339,10 +386,15 @@ class Manager(State):
                 reason = str(exc)
             elif isinstance(exc, TimeoutError):
                 reason = "Turn timed out."
+            if not in_flight:
+                return False
+            if queued:
+                reason += " Queued replies held." if preserve else " Queued replies cleared."
             try:
-                await deliver(send, "fail", reason + (" Queued replies cleared." if queue else ""))
+                await deliver(send, "fail", reason)
             except Exception as delivery_error:
                 log.warning("Status delivery failed (%s)", type(delivery_error).__name__)
+            return False
         finally:
             self._cleanup(tid, asyncio.current_task())
 
@@ -366,13 +418,18 @@ class Manager(State):
         )
         return (
             f"**{row['agent']}** · {row['project']} · {mode} · {state} · "
-            f"{len(self.queues.get(thread_id, ()))} queued\n{self.settings(thread_id)}"
+            f"{self.pending_count(thread_id)} queued\n{self.settings(thread_id)}"
         )
 
     async def stop(self, thread_id: int) -> str:
         self._thread(thread_id)
         task = self.tasks.get(thread_id)
+        count = self.pending_count(thread_id)
+        self._clear(thread_id)
         if not task:
+            if count:
+                self.record(thread_id, "Stopped")
+                return "Cleared pending replies."
             return "Already idle."
         if not task.cancelling():
             task.cancel()
@@ -412,6 +469,7 @@ class Manager(State):
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
                 for table in (
+                    "backlog",
                     "schedules",
                     "peers",
                     "prefs",
@@ -421,6 +479,7 @@ class Manager(State):
                 ):
                     self.db.execute(f"DELETE FROM {table} WHERE tid=?", (str(tid),))
                 self.db.execute("DELETE FROM threads WHERE id=? AND owner=?", key)
+            self.queues.pop(tid, None)
             return True
         finally:
             self.terminating.discard(tid)
@@ -446,4 +505,5 @@ class Manager(State):
             if not task.cancelling():
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        self.queues.clear()
         self.db.close()

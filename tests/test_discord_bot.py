@@ -43,7 +43,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         return self.client.tree.get_command(name, guild=discord.Object(id=1)).callback
 
     async def test_ask_then_reply(self):
-        await self.command("ask")(self.interaction, "codex", "demo", "first")
+        await self.command("ask")(self.interaction, "first", "codex", "demo")
         self.thread.add_user.assert_awaited_once_with(self.owner)
         self.assertEqual(self.manager.start.await_args.args[:4], (4, "codex", "demo", "first"))
         await self.client.on_message(self.message)
@@ -64,7 +64,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ]:
             original = getattr(obj, key)
             setattr(obj, key, bad)
-            await self.command("ask")(self.interaction, "claude", "demo", "hi")
+            await self.command("ask")(self.interaction, "hi", "claude", "demo")
             await self.client.on_message(self.message)
             setattr(obj, key, original)
         self.message.webhook_id = 10

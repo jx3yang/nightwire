@@ -6,6 +6,10 @@ from pathlib import Path
 
 from .projects import Discovery
 
+# Spaces cannot collide with configured or discovered project aliases.
+GENERAL = "general chat"
+GENERAL_WRITE = "general edits"
+
 
 @dataclass(frozen=True)
 class Config:
@@ -62,6 +66,12 @@ def load(path: Path) -> Config:
         not isinstance(name, str) or name not in projects for name in interactive
     ):
         raise ValueError("interactive must be an array of configured project names.")
+    general_writable = data.get("general_writable", False)
+    if not isinstance(general_writable, bool):
+        raise ValueError("general_writable must be true or false.")
+    if general_writable:
+        writable.append(GENERAL_WRITE)
+        interactive.append(GENERAL_WRITE)
     voice = data.get("voice_model")
     if voice is not None and (
         not isinstance(voice, str) or not Path(voice).is_absolute() or not Path(voice).is_dir()

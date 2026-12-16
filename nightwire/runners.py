@@ -5,6 +5,7 @@ import json
 import os
 import re
 import signal
+import sys
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from pathlib import Path
@@ -117,6 +118,34 @@ def _progress(event: dict) -> str | None:
     return None
 
 
+async def _spawn(args, cwd, env):
+    reader = writer = None
+    try:
+        if os.getenv("NIGHTWIRE_CONTROL"):
+            reader, writer = os.pipe()
+            guard = Path(__file__).with_name("guard.py").resolve()
+            args = [sys.executable, "-I", "-S", str(guard), str(reader), *args]
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            cwd=cwd,
+            env=env,
+            start_new_session=True,
+            pass_fds=(reader,) if reader is not None else (),
+            limit=8 * 1024 * 1024,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        return proc, writer
+    except BaseException:
+        if writer is not None:
+            os.close(writer)
+        raise
+    finally:
+        if reader is not None:
+            os.close(reader)
+
+
 async def _stop(proc: asyncio.subprocess.Process) -> None:
     # Kill descendants too, including children that inherited the stdout pipe.
     with suppress(ProcessLookupError):
@@ -138,6 +167,13 @@ async def run(
 ) -> tuple[str, str]:
     """Use local CLI logins. Never pass service credentials or prompt text in argv."""
     args = _command(agent, session, writable, model=model, effort=effort)
+    if (
+        agent == "codex"
+        and not writable
+        and not session
+        and cwd == (Path.home() / "Projects").resolve()
+    ):
+        args.insert(2, "--skip-git-repo-check")
     if image_path:
         if agent == "codex":
             args[2:2] = ["--image", str(image_path)]
@@ -157,16 +193,7 @@ async def run(
     env = {k: os.environ[k] for k in ("HOME", "LANG", "LC_ALL") if k in os.environ}
     env["PATH"] = os.pathsep.join(p for p in paths if os.path.isabs(p)) or os.defpath
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *args,
-            cwd=cwd,
-            env=env,
-            start_new_session=True,
-            limit=8 * 1024 * 1024,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
+        proc, lifetime = await _spawn(args, cwd, env)
     except OSError as exc:
         raise RunnerError(
             f"Could not start {agent}. Check its installation and project path."
@@ -209,8 +236,12 @@ async def run(
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise RunnerError(f"Unexpected {agent} CLI output. Check the installed version.") from exc
     finally:
-        if proc.returncode is None or not proc.stdout.at_eof():
-            await _stop(proc)
+        try:
+            if proc.returncode is None or not proc.stdout.at_eof():
+                await _stop(proc)
+        finally:
+            if lifetime is not None:
+                os.close(lifetime)
 
     if code or not complete or not isinstance(answer, str) or not answer.strip():
         raise failure

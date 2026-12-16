@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from pathlib import Path
 from time import time
 from typing import Literal
 
@@ -11,8 +12,9 @@ from discord import app_commands
 from . import history, session_browser
 from .changes import changes
 from .clockwork import tick
-from .config import Config
+from .config import GENERAL, GENERAL_WRITE, Config
 from .controls import Card
+from .maintenance import Maintenance
 from .manager import Manager, UserError
 from .media import Screenshot
 from .presentation import AttachmentError, with_attachments
@@ -46,6 +48,7 @@ class NightwireClient(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self.clock = None
         self.sweeper = None
+        self.maintenance = Maintenance(self)
 
     async def setup_hook(self):
         await self.tree.sync(guild=self.guild_scope)
@@ -74,6 +77,7 @@ class NightwireClient(discord.Client):
     async def watch_threads(self):
         while True:
             await self.wait_until_ready()
+            await self.maintenance.booted.wait()
             try:
                 await self.reconcile_threads()
             except Exception as exc:
@@ -87,18 +91,38 @@ class NightwireClient(discord.Client):
     async def poll(self):
         while True:
             await self.wait_until_ready()
+            await self.maintenance.booted.wait()
             try:
                 await self.refresh_projects()
-                await tick(self)
+                if not self.manager.draining:
+                    await tick(self)
+                    await self.maintenance.report()
             except Exception as exc:
                 log.error("Schedule check failed (%s)", type(exc).__name__)
             await asyncio.sleep(30)
 
     async def on_ready(self):
-        log.info("Connected to Discord as %s", self.user)
+        try:
+            await self.maintenance.ready()
+        except Exception as exc:
+            if self.maintenance.booted.is_set():
+                log.warning("Could not deliver recovery notice (%s)", type(exc).__name__)
+                return
+            log.error("Startup checks failed (%s)", type(exc).__name__)
+            self.maintenance.exit_code = 1
+            await self.close()
+            return
+        log.info("Connected to Discord as %s · %s", self.user, self.maintenance.release)
 
     async def close(self):
-        workers = [task for task in (self.clock, self.sweeper) if task]
+        workers = [
+            task
+            for task in (self.clock, self.sweeper, self.maintenance.task)
+            if task
+            and task is not asyncio.current_task()
+            and not task.done()
+            and not (task is self.maintenance.task and self.maintenance.committed)
+        ]
         for task in workers:
             task.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
@@ -120,6 +144,8 @@ class NightwireClient(discord.Client):
             or not valid_thread(message.channel, self.config)
         ):
             return
+        if self.maintenance.control and not self.maintenance.booted.is_set():
+            await self.maintenance.booted.wait()
         send = Card(message.channel, self.config, self.manager)
         try:
             send = self.card(message.channel)
@@ -160,13 +186,27 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 ephemeral=True,
             )
             return False
+        if client.maintenance.control and not client.maintenance.booted.is_set():
+            await i.response.send_message(
+                "Startup checks in progress. Retry shortly.", ephemeral=True
+            )
+            return False
         await i.response.defer(ephemeral=True, thinking=True)
         return True
 
-    async def launch(i, agent, project, prompt, topic, strategy="solo", session=None, notify=False):
+    async def launch(
+        i, agent, project, prompt, topic, strategy="solo", session=None, notify=False, write=False
+    ):
         if not await begin(i, "parent"):
             return
-        await client.refresh_projects()
+        if getattr(manager, "draining", False):
+            raise UserError("Maintenance pending. Wait for the online notice.")
+        if write and project is not None:
+            raise UserError(
+                "The write option is for general chats only. Named projects use their configured permissions."
+            )
+        if project is not None or session is not None:
+            await client.refresh_projects()
         if session is not None:
             try:
                 saved = await history.locate(session, agent)
@@ -194,9 +234,16 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 raise UserError("This directory contains or belongs to Nightwire's private state.")
             if manager.bound(session):
                 raise UserError("Session already in use.")
+        elif project is None and strategy == "solo" and prompt.strip():
+            project = GENERAL_WRITE if write else GENERAL
+            manager.general_directory(project)
         elif project not in config.projects or not prompt.strip():
             raise UserError("Choose a configured project and enter a message.")
         title = f"{agent.title()} · {project}"
+        if project in (GENERAL, GENERAL_WRITE):
+            title += " · ~/Projects" + (
+                " · writes across repositories" if write else " · read-only"
+            )
         if strategy != "solo":
             title = f"{strategy.title()} · {title}"
         suffix = " ".join(topic.split()) or i.created_at.strftime("%b %d %H:%M UTC")
@@ -223,15 +270,21 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         await i.edit_original_response(content=f"Follow progress and reply in {thread.mention}.")
 
     @tree.command(guild=scope, description="Start a conversation in a new thread.")
+    @app_commands.describe(
+        project="Leave blank for a read-only chat in ~/Projects.",
+        agent="Defaults to Codex.",
+        write="Allow edits across ~/Projects for this general chat. Requires general_writable and approvals.",
+    )
     async def ask(
         interaction: discord.Interaction,
-        agent: Agent,
-        project: str,
         prompt: str,
+        agent: Agent = "codex",
+        project: str | None = None,
         topic: str = "",
         notify: bool = False,
+        write: bool = False,
     ):
-        await launch(interaction, agent, project, prompt, topic, notify=notify)
+        await launch(interaction, agent, project, prompt, topic, notify=notify, write=write)
 
     @tree.command(
         guild=scope, description="Compare independent answers or have one agent review the other."
@@ -449,18 +502,23 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
 
     @tree.command(guild=scope, description="View pending replies or drop one by number.")
     async def queue(
-        interaction: discord.Interaction, drop: app_commands.Range[int, 1, 5] | None = None
+        interaction: discord.Interaction,
+        drop: app_commands.Range[int, 1, 5] | None = None,
+        resume: bool = False,
     ):
         if await begin(interaction):
             tid = interaction.channel.id
             manager._thread(tid)
-            pending = manager.queues.get(tid, [])
+            if resume:
+                if drop is not None:
+                    raise UserError("Choose either drop or resume.")
+                await interaction.edit_original_response(content=manager.resume_queue(tid))
+                return
             if drop is not None:
-                if drop > len(pending):
-                    raise UserError("No such queued reply.")
-                del pending[drop - 1]
+                manager.drop(tid, drop - 1)
+            pending = manager.pending(tid)
             lines = []
-            for n, (text, _) in enumerate(pending, 1):
+            for n, text in enumerate(pending, 1):
                 preview = text.text if isinstance(text, Screenshot) else text
                 lines.append(f"{n}. {' '.join(preview.split())[:125]}")
             await interaction.edit_original_response(
@@ -531,13 +589,100 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 result = str(exc)
             await interaction.edit_original_response(content=result)
 
+    @tree.command(
+        guild=scope,
+        description="Show running and previous releases, uptime, CLI availability and queue depth.",
+    )
+    async def health(interaction: discord.Interaction):
+        if await begin(interaction, "either"):
+            await interaction.edit_original_response(content=client.maintenance.health())
+
+    async def maintenance_request(i, action, force=False):
+        if not await begin(i, "either"):
+            return
+        acknowledged = asyncio.Event()
+        message = client.maintenance.request(
+            action, i.channel.id, force=force, acknowledged=acknowledged
+        )
+        try:
+            await i.edit_original_response(content=message)
+        finally:
+            acknowledged.set()
+
+    @tree.command(guild=scope, description="Restart the current release after active turns finish.")
+    @app_commands.describe(force="Interrupt active turns now. Already completed edits remain.")
+    async def restart(interaction: discord.Interaction, force: bool = False):
+        await maintenance_request(interaction, "restart", force)
+
+    @tree.command(
+        guild=scope,
+        description="Wait for active turns, test a snapshot and deploy it with automatic rollback.",
+    )
+    @app_commands.describe(
+        source="github fetches origin/main. local deploys the checkout including uncommitted edits."
+    )
+    async def update(
+        interaction: discord.Interaction, source: Literal["github", "local"] = "github"
+    ):
+        await maintenance_request(interaction, "update" if source == "github" else "local")
+
+    @tree.command(
+        guild=scope, description="Return to the previous healthy release after active turns finish."
+    )
+    async def rollback(interaction: discord.Interaction):
+        await maintenance_request(interaction, "rollback")
+
+    @tree.command(
+        guild=scope,
+        description="Request a Nightwire edit and deploy the local checkout after the answer and tests.",
+    )
+    async def ship(interaction: discord.Interaction, prompt: str):
+        if not await begin(interaction):
+            return
+        admin = client.maintenance
+        admin.available()
+        tid = interaction.channel.id
+        row = manager.idle(tid)
+        prefs = manager.prefs(tid)
+        if (
+            not admin.source
+            or Path(row["cwd"]) != Path(admin.source).resolve()
+            or not row["writable"]
+            or prefs["strategy"] == "compare"
+            or prefs["persona"] in ("architect", "reviewer")
+        ):
+            raise UserError(
+                "Use /ship in a writable Nightwire checkout thread with an editing persona."
+            )
+        if not prompt.strip():
+            raise UserError("Include the change you want.")
+
+        class ShipCard(Card):
+            async def finish(self, answer):
+                await super().finish(answer)
+                try:
+                    admin.request("local", tid)
+                except UserError as exc:
+                    await self(f"Deployment skipped. {exc}")
+
+        card = ShipCard(interaction.channel, config, manager, notify=bool(prefs["notify"]))
+        await manager.reply(tid, prompt, card)
+        await interaction.edit_original_response(
+            content=(
+                "Edit requested. After the reply, Nightwire will test and deploy the entire local checkout. "
+                "Use /stop to cancel the turn before it finishes."
+            )
+        )
+
     @tree.command(guild=scope, description="Quick guide to Nightwire.")
     async def help(interaction: discord.Interaction):
         if await begin(interaction, "either"):
             await interaction.edit_original_response(
                 content=(
                     "**Private channel** · /ask one agent · /sessions to browse · /resume by ID · /swarm both agents\n"
+                    "**General chat** · /ask prompt:… starts Codex in ~/Projects. Use write:True for approved edits if enabled.\n"
                     "**Compare** gets two read-only answers. **Review** lets the lead work, then asks the other to check it.\n"
+                    "**Service** · /health · /restart · /update · /ship · /rollback\n"
                     "**Overview** · /board · /board inbox:True · /digest\n"
                     "**Thread** · reply with text or source files · /status · /diff · /queue · /redirect · /stop · /reset · /close\n"
                     "**Customize** · /tune · /switch with a brief · /handback to terminal · /schedule · /unschedule"

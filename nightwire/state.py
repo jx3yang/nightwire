@@ -36,7 +36,7 @@ class State:
             owner TEXT PRIMARY KEY, hour INTEGER, last_day INTEGER);
         """)
         self.db.execute("""UPDATE activity SET state='Interrupted by restart'
-            WHERE state IN ('Running','Queued','Needs input')""")
+            WHERE state IN ('Running','Needs input')""")
         self.db.execute("DELETE FROM events WHERE stamp < ?", (int(time()) - 30 * 86400,))
 
     def prefs(self, tid):
@@ -46,7 +46,7 @@ class State:
 
     def idle(self, tid):
         row = self._thread(tid)
-        if tid in self.tasks:
+        if tid in self.tasks or self.pending_count(tid):
             raise UserError("Wait for this turn or use /stop first.")
         return row
 
@@ -99,7 +99,12 @@ class State:
         )
         lines = []
         for r in rows:
-            if inbox and r["state"] not in ("Needs input", "Failed", "Interrupted by restart"):
+            if inbox and r["state"] not in (
+                "Needs input",
+                "Failed",
+                "Interrupted by restart",
+                "Queue held",
+            ):
                 continue
             if since is not None and (r["updated"] or 0) < since:
                 continue
@@ -144,6 +149,8 @@ class State:
         return "Schedule removed." if changed else "No schedule in this thread."
 
     def due(self, now):
+        if self.draining:
+            return
         jobs = self.db.execute(
             """SELECT s.* FROM schedules s JOIN threads t ON t.id=s.tid
              WHERE t.owner=? AND s.due<=?""",
@@ -155,11 +162,13 @@ class State:
                 row = self._thread(tid)
             except UserError:
                 continue
-            if tid in self.tasks or row["writable"]:
+            if tid in self.tasks or self.pending_count(tid) or row["writable"]:
                 continue
             yield job
 
     def claim(self, job, now):
+        if self.draining or self.pending_count(int(job["tid"])):
+            return False
         # Consume before dispatch. Never replay a potentially expensive request on restart.
         args = (job["tid"], job["due"], job["prompt"], job["remaining"])
         where = " WHERE tid=? AND due=? AND prompt=? AND remaining=?"

@@ -1,12 +1,28 @@
 #!/bin/sh
 set -eu
+umask 077
 cd "$(dirname "$0")"
 if [ ! -x .venv/bin/nightwire ]; then
     python3 -m venv .venv
     .venv/bin/python -m pip install -e .
 fi
-if [ ! -f "$HOME/.config/nightwire/config.toml" ]; then
+config="$HOME/.config/nightwire"
+if [ ! -f "$config/config.toml" ]; then
     .venv/bin/nightwire setup
 fi
-.venv/bin/nightwire doctor
-exec .venv/bin/nightwire run
+
+# Keep the launcher independent of future edits to the development checkout.
+# Only an explicit local invocation can replace this bootstrap copy.
+launcher="$config/runtime/launcher"
+if [ ! -f "$launcher/supervisor.py" ] || [ "${1:-}" = "--refresh-launcher" ]; then
+    if [ "${1:-}" = "--refresh-launcher" ]; then shift; fi
+    mkdir -p "$launcher"
+    .venv/bin/python -I -c 'from pathlib import Path
+for name in ("supervisor.py", "releases.py"):
+    compile(Path(name).read_bytes(), name, "exec")'
+    for file in releases.py supervisor.py; do
+        cp "$file" "$launcher/$file.new"
+        mv "$launcher/$file.new" "$launcher/$file"
+    done
+fi
+exec .venv/bin/python "$launcher/supervisor.py" --source "$PWD" "$@"

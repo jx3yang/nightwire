@@ -1,13 +1,16 @@
 [Unit]
 Description=Nightwire Discord bridge
 After=network-online.target
+StartLimitIntervalSec=3600
+StartLimitBurst=3
 
 [Service]
 Type=simple
 WorkingDirectory=%h/Projects/nightwire
-ExecStart=%h/Projects/nightwire/.venv/bin/nightwire run
+ExecStart=%h/Projects/nightwire/start
 Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
 UMask=0077
+TimeoutStopSec=30
 Restart=on-failure
 RestartSec=15
 

@@ -259,7 +259,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         commands = {c.name: c for c in client.tree.get_commands(guild=client.guild_scope)}
         for command in commands.values():
             self.assertLessEqual(len(command.to_dict(client.tree)["description"]), 100)
-        await commands["ask"].callback(interaction, "codex", "app", "hello", notify=True)
+        await commands["ask"].callback(interaction, "hello", "codex", "app", notify=True)
         await self.m.tasks[4]
         self.assertTrue(self.m.prefs(4)["notify"])
         await client.on_message(

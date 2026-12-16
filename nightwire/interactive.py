@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from .media import claude_content
-from .runners import RunnerError, _command, _progress, _session_id, _stop
+from .runners import RunnerError, _command, _progress, _session_id, _spawn, _stop
 
 Ask = Callable[[str, list[str]], Awaitable[str | None]]
 DENIED = "Request denied or unavailable. Ask the owner in a normal reply."
@@ -295,16 +295,7 @@ async def run(
     env = {key: os.environ[key] for key in ("HOME", "LANG", "LC_ALL") if key in os.environ}
     env["PATH"] = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p)) or os.defpath
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *args,
-            cwd=cwd,
-            env=env,
-            start_new_session=True,
-            limit=8 * 1024 * 1024,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
+        proc, lifetime = await _spawn(args, cwd, env)
     except OSError as exc:
         raise RunnerError(f"Could not start {agent}. Check installation and project.") from exc
     try:
@@ -318,5 +309,9 @@ async def run(
     except (ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
         raise RunnerError(f"Unexpected {agent} interactive protocol response.") from exc
     finally:
-        if proc.returncode is None or not proc.stdout.at_eof():
-            await _stop(proc)
+        try:
+            if proc.returncode is None or not proc.stdout.at_eof():
+                await _stop(proc)
+        finally:
+            if lifetime is not None:
+                os.close(lifetime)

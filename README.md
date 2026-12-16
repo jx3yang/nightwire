@@ -17,7 +17,7 @@ cd ~/Projects/nightwire
 ./start
 ```
 
-The launcher uses the existing virtual environment or creates one with Python 3.11+ and venv on Linux/macOS. The wizard asks for the three Discord IDs and reads the bot token with hidden input. Wait for “Connected to Discord”. The machine needs to stay awake and online.
+The launcher tests a private snapshot on first use. Later launches reuse the last healthy release. It uses the existing virtual environment or creates one with Python 3.11+ and venv on Linux/macOS. The wizard asks for the three Discord IDs and reads the bot token with hidden input. Wait for “Connected to Discord”. The machine needs to stay awake and online.
 
 The wizard writes `~/.config/nightwire/config.toml` and optionally `~/.config/nightwire/token` with owner-only permissions. You can supply `DISCORD_TOKEN` instead. Edit the config directly after setup. Restart to apply changes. Run `.venv/bin/nightwire doctor` for local checks.
 
@@ -25,11 +25,15 @@ The wizard writes `~/.config/nightwire/config.toml` and optionally `~/.config/ni
 
 Nightwire checks the immediate folders in `~/Projects` for Git repositories and worktrees at startup, every 30 seconds and when you open Discord project autocomplete. New projects start read-only. Hidden folders, symlinks, folders without a .git entry and projects containing Nightwire's credentials are skipped. Only keep trusted checkouts here.
 
-Choose the project from the suggestions in /ask. For example, `LAM` becomes `lam` and `My App` becomes `my-app`. Collisions get a numeric suffix. A local alias registry (`config.aliases.sqlite`) keeps those assignments stable across restarts so a new folder cannot take over an old alias. Run `.venv/bin/nightwire doctor` to see the mapping.
+For repository tasks, choose the project from the suggestions in /ask. For example, `LAM` becomes `lam` and `My App` becomes `my-app`. Collisions get a numeric suffix. A local alias registry (`config.aliases.sqlite`) keeps those assignments stable across restarts so a new folder cannot take over an old alias. Run `.venv/bin/nightwire doctor` to see the mapping.
 
 Existing entries under `[projects]` take priority. You can still add a custom alias or a directory outside the scan there. Set `discover = false` above `[projects]` for manual-only access. Restart after editing the configuration.
 
 ## Try it
+
+Only the prompt is required. `/ask prompt:How do rainbows form?` starts a read-only Codex conversation in `~/Projects`. Reply in the thread to continue. The directory must exist, be outside Nightwire’s private state and not be a symlink. It can contain several repositories or none.
+
+For occasional edits across repositories, set `general_writable = true` above `[projects]` in `~/.config/nightwire/config.toml` and restart. Start a new thread with `/ask prompt:Create a notes folder write:True`. Codex requests approval for each writable turn. **This covers all of ~/Projects, including repositories marked read-only under their own aliases.** General chats without the flag stay read-only. Named projects use their own settings and reject this flag.
 
 Use these as Discord slash command examples. Replace `app` with a configured alias. Choose **notify** for owner pings when the bot finishes, fails or needs a decision.
 
@@ -45,6 +49,9 @@ Use these as Discord slash command examples. Replace `app` with a configured ali
 
 | Goal | Discord action |
 |---|---|
+| Check Nightwire | /health shows the active release, previous release, running threads and queue size. |
+| Deploy a change | /ship in a writable Nightwire thread requests an edit, delivers the answer and deploys the tested local checkout. [Setup and recovery](docs/maintenance.md) |
+| Restart or revert | /restart waits for active turns. /rollback switches to the previous healthy release. |
 | Follow progress | Open the thread. The status card updates in place. Reply normally or tap a question button when prompted. |
 | See everything running | /board shows recent threads, current activity and upcoming jobs. Use /board inbox:True for structured questions, failures and interrupted tasks. |
 | Find a session | Use `/sessions` in the private channel for a list visible only to you. Filter by project, agent or a query. Choose a numbered button to resume a session or find its existing thread. |
@@ -62,7 +69,7 @@ Use these as Discord slash command examples. Replace `app` with a configured ali
 
 Nightwire listens for thread deletions and checks uncached threads at startup and every five minutes. A confirmed deletion clears queued messages, schedules, thread settings, activity and session mappings. Local CLI history and existing edits remain. Reopening a closed thread does not restart the agent. Use /resume in the parent channel to reconnect saved history.
 
-A running thread queues up to five follow-ups. Nightwire allows four simultaneous threads and serializes its own writers for the same resolved path. Other processes, nested directories and separate checkouts have independent access. Turns time out after 30 minutes. Failed turns clear the queue. Active work and queued replies are lost on shutdown. Saved session mappings survive. Messages sent while disconnected may be missed.
+A running thread queues up to five follow-ups. Nightwire allows four simultaneous threads and serializes its own writers for the same resolved path. Other processes, nested directories and separate checkouts have independent access. Turns time out after 30 minutes. Pending prompts and images are stored in the local sessions database until claimed or discarded. Ordinary turn failures clear follow-ups. A graceful restart drains active turns and resumes pending replies after checking permissions. Interrupted turns are never replayed automatically. Check `/board inbox:True`, then inspect `/queue` and use `/queue resume:True` or `/stop`. Messages sent while disconnected may be missed.
 
 Schedules are checked every 30 seconds while connected. A thread has one schedule. New schedules replace old ones. A missed interval leads to one catch-up run when the thread is idle. The scheduler consumes the run before launching it to avoid duplicates after a crash. /stop does not cancel future runs. Scheduled prompts are stored in plaintext in the local SQLite database. Only schedule work you are comfortable sending to the model later.
 
@@ -97,7 +104,7 @@ In interactive mode Codex asks once per writable turn. Claude can ask per file o
 
 Codex uses read-only or workspace-write sandboxing and can run commands. Claude uses restricted mode with Read, Glob and Grep, plus Edit and Write for writable projects. Changing a project path or write access invalidates existing thread mappings for that project.
 
-Project aliases select working directories. **Read-only still allows disclosure of readable files.** Codex in particular may read outside the repository. Use a dedicated account or isolated machine with only the files and credentials you trust the agents to access. Keep secrets and the bot installation out of writable projects. Protect the owner account with MFA. Prompts and replies are visible to Discord and the model provider. The bot stores thread mappings beside the config, and the CLIs may save transcripts.
+Project aliases select working directories. **Read-only still allows disclosure of readable files.** Codex in particular may read outside the repository. Use a dedicated account or isolated machine with only the files and credentials you trust the agents to access. Keep secrets outside writable projects. Only grant edits to Nightwire itself if you trust the agent with the bot installation. Protect the owner account with MFA. Prompts and replies are visible to Discord and the model provider. The bot stores thread mappings beside the config, and the CLIs may save transcripts.
 
 ## Checks
 
