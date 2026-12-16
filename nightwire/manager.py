@@ -117,18 +117,88 @@ class Manager(Backlog):
             )
         return project
 
-    def permissions(self, tid, mode=None):
+    def codex_default(self):
+        cfg = self.config
+        row = self.db.execute(
+            "SELECT mode FROM codex_defaults WHERE owner=? AND guild=? AND channel=?",
+            (str(cfg.owner_id), str(cfg.guild_id), str(cfg.channel_id)),
+        ).fetchone()
+        return row["mode"] if row else None
+
+    def set_codex_default(self, mode):
+        if mode not in ("read", "ask", "write"):
+            raise UserError("Choose read, ask or write for the Codex default.")
+        if self.closed or self.draining:
+            raise UserError("Wait for maintenance to finish.")
+        cfg = self.config
+        self.db.execute(
+            "INSERT OR REPLACE INTO codex_defaults VALUES (?,?,?,?)",
+            (str(cfg.owner_id), str(cfg.guild_id), str(cfg.channel_id), mode),
+        )
+        updated = skipped = 0
+        rows = self.db.execute(
+            """SELECT id FROM threads LEFT JOIN codex_modes ON tid=id
+               WHERE owner=? AND agent='codex' AND writable=1 AND COALESCE(explicit,0)=0""",
+            (str(cfg.owner_id),),
+        ).fetchall()
+        for row in rows:
+            tid = int(row["id"])
+            try:
+                self._thread(tid)
+                self.permissions(tid, mode, explicit=False)
+            except UserError:
+                skipped += 1
+            else:
+                updated += 1
+        scope = (
+            " General writes cover all of ~/Projects."
+            if mode != "read" and GENERAL_WRITE in cfg.writable
+            else ""
+        )
+        return (
+            f"Codex default **{mode}** for new eligible chats. Updated {updated} writable threads. "
+            f"Read-only threads and individual overrides unchanged.{scope}"
+            + (
+                f" Skipped {skipped} busy or unavailable threads. Retry when idle."
+                if skipped
+                else ""
+            )
+        )
+
+    def permission_mode(self, row):
+        if not row["writable"]:
+            return "read"
+        if row["agent"] == "codex":
+            stored = self.db.execute(
+                "SELECT mode FROM codex_modes WHERE tid=?", (row["id"],)
+            ).fetchone()
+            if stored:
+                return "write" if stored["mode"] == "write" else "ask"
+            if self.config.codex_steering and self.prefs(int(row["id"]))["strategy"] == "solo":
+                return "ask"
+        return "ask" if row["project"] in self.config.interactive else "write"
+
+    def access_label(self, row):
+        return {
+            "read": "read-only",
+            "ask": "ask · approval required",
+            "write": "write · automatic",
+        }[self.permission_mode(row)]
+
+    def permissions(self, tid, mode=None, *, explicit=True):
         row = self._owned(tid)
         project, cwd = row["project"], Path(row["cwd"])
         key = (str(tid),)
         if mode is not None:
-            if mode not in ("read", "write"):
+            if mode == "ask" and row["agent"] != "codex":
+                raise UserError("Ask mode is available for Codex threads.")
+            if mode not in ("read", "ask", "write"):
                 raise UserError("Choose read or write.")
             if self.draining or tid in self.tasks or self.pending_count(tid):
                 raise UserError(
                     "Wait for maintenance and active turns to finish. Resolve pending replies with /queue or /stop first."
                 )
-            write = mode == "write"
+            write = mode != "read"
             if write:
                 if self.db.execute("SELECT 1 FROM schedules WHERE tid=?", key).fetchone():
                     raise UserError("Use /unschedule before enabling writes.")
@@ -153,16 +223,19 @@ class Manager(Backlog):
                     "UPDATE threads SET project=?, writable=? WHERE id=? AND owner=?",
                     (project, write, str(tid), str(self.config.owner_id)),
                 )
+                if row["agent"] != "codex":
+                    self.db.execute("DELETE FROM codex_modes WHERE tid=?", key)
+                else:
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO codex_modes VALUES (?,?,?)",
+                        (str(tid), mode, explicit),
+                    )
                 self._thread(tid)
         row = self._thread(tid)
         scope = "all of ~/Projects" if cwd == Path.home().resolve() / "Projects" else project
         if not row["writable"]:
             return f"**Read-only** · {scope}. Use /permissions mode:write to enable edits here."
-        approval = (
-            "Discord approvals enabled"
-            if project in self.config.interactive
-            else "Edits can run without approval"
-        )
+        approval = self.access_label(row)
         prefs = self.prefs(tid)
         if prefs["strategy"] == "compare" or prefs["persona"] in ("architect", "reviewer"):
             return f"**Write enabled** · {scope}. Current strategy or persona still restricts edits. {approval}."
@@ -219,6 +292,7 @@ class Manager(Backlog):
         session=None,
         strategy="solo",
         saved: SavedSession | None = None,
+        mode=None,
     ):
         cwd = (
             self.general_directory(project)
@@ -257,14 +331,30 @@ class Manager(Backlog):
             "INSERT OR REPLACE INTO prefs(tid,strategy) VALUES (?,?)", (str(thread_id), strategy)
         )
         self._thread(thread_id)
+        if mode is not None and project in self.config.writable:
+            self.permissions(thread_id, mode, explicit=True)
+        elif (
+            agent == "codex"
+            and project in self.config.writable
+            and (default := self.codex_default())
+        ):
+            self.permissions(thread_id, default, explicit=False)
         self.record(thread_id, "Idle")
 
     async def start(
-        self, thread_id: int, agent: str, project: str, prompt: str, send: Send, *, strategy="solo"
+        self,
+        thread_id: int,
+        agent: str,
+        project: str,
+        prompt: str,
+        send: Send,
+        *,
+        strategy="solo",
+        mode=None,
     ):
         if not prompt.strip():
             raise UserError("Please enter a text prompt.")
-        self.bind(thread_id, agent, project, strategy=strategy)
+        self.bind(thread_id, agent, project, strategy=strategy, mode=mode)
         await self.reply(thread_id, prompt, send)
 
     async def reply(self, thread_id: int, prompt: str | Screenshot, send: Send, *, steer=False):
@@ -351,7 +441,8 @@ class Manager(Backlog):
             runner = runners.run
             if agent == lead:
                 options.update({k: prefs[k] for k in ("model", "effort") if prefs[k]})
-            if row["project"] in self.config.interactive or tid in self.live:
+            confirm = writable and self.permission_mode(row) == "ask"
+            if row["project"] in self.config.interactive or tid in self.live or confirm:
                 from . import interactive
 
                 runner = interactive.run
@@ -378,6 +469,8 @@ class Manager(Backlog):
                             self.record(tid, "Running")
 
                 options["ask"] = ask
+                if agent == "codex":
+                    options["confirm_writes"] = confirm
                 if tid in self.live:
                     options["steering"] = self.live[tid]
 
@@ -469,7 +562,7 @@ class Manager(Backlog):
                     prompt, send = item
                     in_flight = True
                     self.started[tid] = monotonic()
-                    mode = "edits enabled" if writable else "read-only"
+                    mode = self.access_label(row) if writable else "read-only"
                     if hasattr(type(send), "identity"):
                         send.identity(row["agent"], prefs["strategy"])
                     if (
@@ -481,7 +574,9 @@ class Manager(Backlog):
                     ):
                         self.live[tid] = Steering(self, tid, send)
                         # Do not add instructions before the owner sees the write prompt.
-                        self.live[tid].paused = bool(writable)
+                        self.live[tid].paused = bool(
+                            writable and self.permission_mode(row) == "ask"
+                        )
                     await deliver(
                         send, "start", f"**{row['agent']}** · {row['project']} · {mode} · Working…"
                     )
@@ -547,7 +642,7 @@ class Manager(Backlog):
             state = f"Idle · {state}" if state != "Idle" else state
         prefs = self.prefs(thread_id)
         mode = (
-            "edits enabled"
+            self.access_label(row)
             if row["writable"]
             and prefs["strategy"] != "compare"
             and prefs["persona"] not in ("reviewer", "architect")
@@ -617,6 +712,7 @@ class Manager(Backlog):
                     "events",
                     "interactive_threads",
                     "read_only_threads",
+                    "codex_modes",
                 ):
                     self.db.execute(f"DELETE FROM {table} WHERE tid=?", (str(tid),))
                 self.db.execute("DELETE FROM threads WHERE id=? AND owner=?", key)

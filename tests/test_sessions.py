@@ -219,6 +219,76 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             "permissions", guild=self.client.guild_scope
         ).callback
 
+    async def test_codex_default_preserves_read_only_and_overrides(self):
+        from nightwire.config import GENERAL, GENERAL_WRITE
+
+        self.enable_general()
+        m = self.manager
+        m.bind(5, "codex", GENERAL_WRITE)
+        m.bind(6, "codex", GENERAL)
+        m.bind(7, "codex", GENERAL_WRITE)
+        m.bind(8, "claude", GENERAL_WRITE)
+        m.permissions(7, "ask")
+        self.assertEqual(m.permission_mode(m._thread(5)), "ask")
+        self.i.user.id = 99
+        await self.permissions(self.i, "write", "codex-default")
+        self.assertIsNone(m.codex_default())
+        self.i.user.id = 3
+        await self.permissions(self.i, "write", "codex-default")
+        self.assertEqual(
+            [m.permission_mode(m._thread(i)) for i in range(5, 9)], ["write", "read", "ask", "ask"]
+        )
+        sid = self.save("new", cwd=self.projects)
+        await self.resume(self.i, sid)
+        self.assertEqual(m.permission_mode(m._thread(4)), "write")
+        m.permissions(4, "read")
+        await self.resume(self.i, sid)
+        self.assertFalse(m._thread(4)["writable"])
+        m.bind(9, "codex", "app")
+        self.assertFalse(m._thread(9)["writable"])
+        await m.close()
+        reopened = Manager(m.config, self.storage / "db")
+        self.addAsyncCleanup(reopened.close)
+        self.assertEqual(reopened.codex_default(), "write")
+        self.assertEqual(reopened.permission_mode(reopened._thread(5)), "write")
+        reopened.set_codex_default("ask")
+        self.assertEqual(reopened.permission_mode(reopened._thread(5)), "ask")
+
+    async def test_default_skips_busy_threads_until_retried(self):
+        from nightwire.config import GENERAL_WRITE
+
+        self.enable_general()
+        m = self.manager
+        m.bind(4, "codex", GENERAL_WRITE)
+        with patch("nightwire.interactive.run", return_value=(str(uuid4()), "ok")) as run:
+            await m.reply(4, "first", AsyncMock())
+            self.assertIn("Skipped 1", m.set_codex_default("write"))
+            await m.tasks[4]
+            self.assertTrue(run.await_args.kwargs["confirm_writes"])
+        self.assertIn("Updated 1", m.set_codex_default("write"))
+        self.assertEqual(m.permission_mode(m._thread(4)), "write")
+
+    async def test_ask_defaults_to_auto_write_but_supports_opt_out(self):
+        self.enable_general()
+        m = self.manager
+        m.set_codex_default("write")
+        ask = self.client.tree.get_command("ask", guild=self.client.guild_scope).callback
+        with patch("nightwire.interactive.run", return_value=(str(uuid4()), "ok")) as run:
+            await ask(self.i, "edit", name="automatic")
+            await m.tasks[4]
+            self.assertTrue(run.await_args.kwargs["writable"])
+            self.assertFalse(run.await_args.kwargs["confirm_writes"])
+            self.assertFalse(run.await_args.kwargs["steering"].paused)
+            m.permissions(4, "ask")
+            await m.reply(4, "again", AsyncMock())
+            await m.tasks[4]
+            self.assertTrue(run.await_args.kwargs["confirm_writes"])
+        self.thread.id = 5
+        with patch("nightwire.runners.run", return_value=(str(uuid4()), "ok")) as run:
+            await ask(self.i, "inspect", name="read", write=False)
+            await m.tasks[5]
+            self.assertFalse(run.await_args.kwargs["writable"])
+
     async def test_existing_saved_thread_changes_mode_and_resumes_same_session(self):
         self.enable_general()
         sid = self.save("Legacy", cwd=self.projects)

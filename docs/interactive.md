@@ -4,6 +4,8 @@ Add `interactive = ["app"]` above `[projects]` in the configuration, substitutin
 
 When the agent sends a structured question, pick one of the displayed choices. Each question can have up to five labels (80 characters each). A batch can contain four questions. Each choice expires after at most five minutes. While a button prompt is open, a regular message queues a separate follow-up and cannot grant approval. The interactive clients decline unsupported requests, including multi-select, free text and Codex questions marked secret. Never put credentials in Discord.
 
+Codex in `ask` mode requests approval for each writable turn. Use `/permissions mode:write` for automatic writes or `/permissions mode:read` for read-only access. Automatic writes keep the sandbox checks and ordinary questions. See [Codex defaults](../README.md#choose-how-codex-handles-edits) to apply a mode across threads. Claude permissions are unchanged.
+
 | Client | Scope of “Allow once” |
 | --- | --- |
 | Codex | One entire writable turn, including commands and edits in the workspace sandbox. Declining stops that turn. Nightwire refuses native sandbox escalations. |

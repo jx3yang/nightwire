@@ -153,8 +153,16 @@ send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="t",status="c
 """,
         )
         result = await api.run(
-            "codex", self.cwd, "hello", None, self.emit, ask=self.ask, writable=True
+            "codex",
+            self.cwd,
+            "hello",
+            None,
+            self.emit,
+            ask=self.ask,
+            writable=True,
+            confirm_writes=False,
         )
+        self.ask.assert_not_awaited()
         self.assertEqual(result, (SID, "OK"))
 
     async def test_network_mismatch_never_sends_prompt(self):

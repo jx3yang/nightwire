@@ -22,6 +22,11 @@ class State:
         CREATE TABLE IF NOT EXISTS prefs (
             tid TEXT PRIMARY KEY, model TEXT, effort TEXT, persona TEXT DEFAULT 'default',
             notify INTEGER DEFAULT 0, strategy TEXT DEFAULT 'solo');
+        CREATE TABLE IF NOT EXISTS codex_defaults (
+            owner TEXT, guild TEXT, channel TEXT, mode TEXT NOT NULL,
+            PRIMARY KEY(owner, guild, channel));
+        CREATE TABLE IF NOT EXISTS codex_modes (
+            tid TEXT PRIMARY KEY, mode TEXT NOT NULL, explicit INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS read_only_threads (tid TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS interactive_threads (
             tid TEXT PRIMARY KEY);

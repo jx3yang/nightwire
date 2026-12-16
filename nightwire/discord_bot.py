@@ -263,19 +263,35 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 project = names[0] if names else "saved session"
             if project == "saved session" and not manager.safe_directory(saved.cwd):
                 raise UserError("This directory contains or belongs to Nightwire's private state.")
-            if write:
+            if write or (
+                write is None
+                and agent == "codex"
+                and project == "saved session"
+                and saved.cwd == Path.home().resolve() / "Projects"
+                and manager.codex_default() in ("ask", "write")
+                and GENERAL_WRITE in config.writable
+            ):
                 project = manager.write_project(project, saved.cwd)
             if manager.bound(session):
                 raise UserError("Session already in use.")
         elif project is None and strategy == "solo" and prompt.strip():
-            project = GENERAL_WRITE if write else GENERAL
+            general_edits = (
+                write
+                if write is not None
+                else (
+                    agent == "codex"
+                    and manager.codex_default() in ("ask", "write")
+                    and GENERAL_WRITE in config.writable
+                )
+            )
+            project = GENERAL_WRITE if general_edits else GENERAL
             manager.general_directory(project)
         elif project not in config.projects or not prompt.strip():
             raise UserError("Choose a configured project and enter a message.")
         title = f"{agent.title()} · {project}"
         if project in (GENERAL, GENERAL_WRITE):
             title += " · ~/Projects" + (
-                " · writes across repositories" if write else " · read-only"
+                " · writes across repositories" if project == GENERAL_WRITE else " · read-only"
             )
         if strategy != "solo":
             title = f"{strategy.title()} · {title}"
@@ -291,15 +307,10 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         thread = await i.channel.create_thread(name=name, type=discord.ChannelType.public_thread)
         await thread.add_user(i.user)
         send = Card(thread, config, manager, notify=notify)
+        access = {} if write is None else {"mode": "write" if write else "read"}
         if session:
-            manager.bind(thread.id, agent, project, session=session, saved=saved)
-            if write is False:
-                manager.permissions(thread.id, "read")
-            mode = (
-                "edits enabled"
-                if write is not False and project in config.writable
-                else "read-only"
-            )
+            manager.bind(thread.id, agent, project, session=session, saved=saved, **access)
+            mode = manager.access_label(manager._thread(thread.id))
             await send(
                 f"**{title}** · Saved session connected ({mode}). Reply to continue. Change access with /permissions or release with /handback."
             )
@@ -308,7 +319,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 f"**{title}** · Reply to continue. /tune for settings. /help for controls.\n\n{prompt}"
             )
             if strategy == "solo":
-                await manager.start(thread.id, agent, project, prompt, send)
+                await manager.start(thread.id, agent, project, prompt, send, **access)
             else:
                 await manager.start(thread.id, agent, project, prompt, send, strategy=strategy)
         if notify:
@@ -317,9 +328,9 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
 
     @tree.command(guild=scope, description="Start a conversation in a new thread.")
     @app_commands.describe(
-        project="Leave blank for a read-only chat in ~/Projects.",
+        project="Leave blank for a chat in ~/Projects.",
         agent="Defaults to Codex.",
-        write="Allow edits across ~/Projects for this general chat. Requires general_writable and approvals.",
+        write="True permits automatic Codex edits across ~/Projects if granted. False forces read-only.",
     )
     @app_commands.describe(name="Exact name for a new thread. Overrides the generated title.")
     async def ask(
@@ -329,7 +340,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         project: str | None = None,
         topic: str = "",
         notify: bool = False,
-        write: bool = False,
+        write: bool | None = None,
         name: app_commands.Range[str, 1, 100] | None = None,
     ):
         await launch(
@@ -359,7 +370,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         session="Paste a full local session UUID or choose from recent sessions",
         agent="Optional provider filter",
         project="Optional project filter",
-        write="Set editing access for this session, including its existing thread. Omit to keep defaults.",
+        write="True permits automatic Codex edits if granted. False forces read-only. Omit to keep defaults.",
     )
     @app_commands.describe(name="Exact name for a new thread. Overrides the generated title.")
     async def resume(
@@ -379,15 +390,25 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         description="Check or change edits in this thread while keeping the session and history.",
     )
     @app_commands.describe(
-        mode="Write enables host-authorized edits. Read disables them. Leave blank to check."
+        mode="Codex write runs automatically, ask prompts each turn, read disables edits. Omit to check.",
+        scope="Codex default changes new eligible chats and idle writable threads without overrides.",
     )
     async def permissions(
-        interaction: discord.Interaction, mode: Literal["read", "write"] | None = None
+        interaction: discord.Interaction,
+        mode: Literal["read", "ask", "write"] | None = None,
+        scope: Literal["thread", "codex-default"] = "thread",
     ):
-        if await begin(interaction):
-            if mode == "write":
+        default = scope == "codex-default"
+        if await begin(interaction, "either" if default else "thread"):
+            if mode in ("ask", "write"):
                 await client.refresh_projects()
-            result = manager.permissions(interaction.channel.id, mode)
+            if default:
+                if mode is None:
+                    result = f"Codex default · {manager.codex_default() or 'host settings'}"
+                else:
+                    result = manager.set_codex_default(mode)
+            else:
+                result = manager.permissions(interaction.channel.id, mode)
             await interaction.edit_original_response(content=result)
 
     @resume.autocomplete("session")
@@ -867,7 +888,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             await interaction.edit_original_response(
                 content=(
                     "**Private channel** · /ask one agent · /sessions to browse · /resume by ID · /swarm both agents\n"
-                    "**General chat** · /ask prompt:… starts Codex in ~/Projects. Use write:True for approved edits if enabled.\n"
+                    "**General chat** · /ask prompt:… starts Codex in ~/Projects. Use /permissions scope:codex-default to check the default.\n"
                     "**Compare** gets two read-only answers. **Review** lets the lead work, then asks the other to check it.\n"
                     "**Service** · /health · /restart · /update · /ship · /rollback · /avatar\n"
                     "**Overview** · /board · /board inbox:True · /digest · /context · /usage hourly:True\n"

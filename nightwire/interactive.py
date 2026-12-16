@@ -120,7 +120,18 @@ async def _claude(proc, cwd, prompt, session, emit, writable, ask, image_path):
 
 
 async def _codex(
-    proc, cwd, prompt, session, emit, writable, ask, image_path, effort, model, steering=None
+    proc,
+    cwd,
+    prompt,
+    session,
+    emit,
+    writable,
+    ask,
+    image_path,
+    effort,
+    model,
+    steering=None,
+    confirm_writes=True,
 ):
     async def call(number, method, params):
         await _send(proc, {"id": number, "method": method, "params": params})
@@ -247,6 +258,7 @@ async def _codex(
                             responses.append(f"{question['title']} — {value}")
                         if (
                             writable
+                            and confirm_writes
                             and await _choice(
                                 ask,
                                 "Allow Codex commands and edits for one follow-up turn with your answers?",
@@ -297,10 +309,11 @@ async def run(
     effort: str | None = None,
     image_path: Path | None = None,
     steering=None,
+    confirm_writes: bool = True,
 ) -> tuple[str, str]:
     args = _command(agent, session, writable, model=model, effort=effort)
     if agent == "codex":
-        if writable:
+        if writable and confirm_writes:
             question = "Allow Codex to run commands and edit this workspace for this entire turn?"
             if steering:
                 question += " Live text follow-ups share this approval."
@@ -332,7 +345,9 @@ async def run(
     try:
         params = (proc, cwd, prompt, session, emit, writable, ask, image_path)
         sid, answer = await (
-            _codex(*params, effort, model, steering) if agent == "codex" else _claude(*params)
+            _codex(*params, effort, model, steering, confirm_writes)
+            if agent == "codex"
+            else _claude(*params)
         )
         if (session and sid != session) or not isinstance(answer, str) or not answer.strip():
             raise RunnerError("Invalid interactive session or missing answer.")

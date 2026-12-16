@@ -46,9 +46,21 @@ Existing entries under `[projects]` take priority. You can still add a custom al
 
 ## Try it
 
-Only the prompt is required. `/ask prompt:How do rainbows form?` starts a read-only Codex conversation in `~/Projects`. Reply in the thread to continue. The directory must exist, be outside Nightwire’s private state and not be a symlink. It can contain several repositories or none.
+Only the prompt is required. `/ask prompt:How do rainbows form?` starts a Codex conversation in `~/Projects`, initially read-only. Reply in the thread to continue. The directory must exist, be outside Nightwire’s private state and not be a symlink. It can contain several repositories or none.
 
-For occasional edits across repositories, set `general_writable = true` above `[projects]` in `~/.config/nightwire/config.toml` and restart. Start a new thread with `/ask prompt:Create a notes folder write:True`. Codex requests approval for each writable turn. **This covers all of ~/Projects, including repositories marked read-only under their own aliases.** General chats without the flag stay read-only. Named projects use their own settings and reject this flag.
+To authorize general edits, set `general_writable = true` above `[projects]` in `~/.config/nightwire/config.toml` and restart. **General edits cover all of ~/Projects, including repositories marked read-only under their own aliases.** Named projects require their own grant.
+
+### Choose how Codex handles edits
+
+Run `/permissions scope:codex-default mode:write` once in the private channel for automatic edits. This applies to new eligible chats, newly connected sessions and idle writable Codex threads without individual overrides. Existing read-only threads stay read-only. Retry after busy threads finish. Check the saved default with `/permissions scope:codex-default`.
+
+| In a task thread | What happens |
+| --- | --- |
+| `/permissions mode:write` | Codex can run commands and edit within the authorized workspace without a Discord confirmation. |
+| `/permissions mode:ask` | **Allow once** approves one writable turn, including live follow-ups. |
+| `/permissions mode:read` | Edits are disabled. |
+
+Thread choices survive restarts. Use `/ask prompt:Review my notes write:False` for a read-only exception. For a general chat, `write:True` explicitly selects automatic Codex writes. Without a saved default, general chats start read-only and named projects follow host settings.
 
 Use these as Discord slash command examples. Replace `app` with a configured alias. Choose **notify** for owner pings when the bot finishes, fails or needs a decision.
 
@@ -152,7 +164,7 @@ interactive = ["app"]
 writable = ["app"]
 ```
 
-In interactive mode Codex asks once per writable turn. Claude can ask per file operation. Decisions expire after five minutes. Codex app-server reads local configuration including configured MCP integrations. Use trusted configuration with external tools disabled. See [interactive permissions](docs/interactive.md). **A writable project without interactive mode can make edits without a Discord approval.**
+Interactive Codex asks once per writable turn unless you select automatic writes. Claude can ask per file operation. Decisions expire after five minutes. Codex app-server reads local configuration including configured MCP integrations. Use trusted configuration with external tools disabled. See [interactive permissions](docs/interactive.md). **A writable project without interactive mode can make edits without a Discord approval.**
 
 Codex uses read-only or workspace-write sandboxing and can run commands. Claude uses restricted mode with Read, Glob and Grep, plus Edit and Write for writable projects. A changed project path blocks the old mapping. After changing write grants, select an authorized mode with `/permissions` in the existing thread.
 
