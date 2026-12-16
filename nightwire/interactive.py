@@ -184,7 +184,9 @@ async def _codex(
                 if model:
                     settings["model"] = model
                 if session:
-                    settings["threadId"] = session
+                    # Codex retains the history. Returning it to Nightwire in one
+                    # JSON line can exceed the bounded subprocess reader.
+                    settings.update(threadId=session, excludeTurns=True)
                 await call(2, "thread/resume" if session else "thread/start", settings)
             elif expected == 2:
                 current = _session_id(result["thread"]["id"])
@@ -336,6 +338,10 @@ async def run(
             raise RunnerError("Invalid interactive session or missing answer.")
         return _session_id(sid), answer.strip()
     except (ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
+        if isinstance(exc.__context__, asyncio.LimitOverrunError):
+            raise RunnerError(
+                f"A {agent} response exceeded the message limit. Check /status before retrying."
+            ) from exc
         raise RunnerError(f"Unexpected {agent} interactive protocol response.") from exc
     finally:
         try:

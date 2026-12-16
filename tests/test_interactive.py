@@ -68,6 +68,39 @@ send(method='turn/completed',params=dict(threadId=sid,turn=dict(id='t',status='c
         self.assertEqual(await self.execute("codex"), (SID, "ok"))
         self.ask.assert_awaited_once_with("Color?", ["Blue", "Red"])
 
+    async def test_large_resume_omits_history_and_continues_original_thread(self):
+        self.executable(
+            "codex",
+            """
+read()
+send(id=1,result={})
+read()
+req=read()
+assert req["method"]=="thread/resume" and req["params"]["threadId"]==sid
+turns=[] if req["params"].get("excludeTurns") else [{"text":"x"*(9*1024*1024)}]
+send(id=2,result=dict(thread=dict(id=sid,turns=turns),approvalPolicy="never",
+                      cwd=os.getcwd(),sandbox=dict(type="readOnly",networkAccess=False)))
+turn=read()
+assert turn["method"]=="turn/start" and turn["params"]["threadId"]==sid
+assert turn["params"]["input"][0]["text"]=="hello"
+send(id=3,result=dict(turn=dict(id="t")))
+send(method="item/completed",params=dict(threadId=sid,turnId="t",item=dict(type="agentMessage",text="continued")))
+send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="t",status="completed")))
+""",
+        )
+        self.assertEqual(await self.execute("codex"), (SID, "continued"))
+
+    async def test_oversized_response_has_specific_error(self):
+        self.executable(
+            "codex",
+            """
+read()
+send(id=1,result={"unexpected":"x"*(9*1024*1024)})
+""",
+        )
+        with self.assertRaisesRegex(api.RunnerError, "exceeded the message limit"):
+            await self.execute("codex")
+
     async def test_writable_codex_resumes_original_session_after_approval(self):
         self.ask.return_value = "Allow once"
         self.executable(
@@ -79,6 +112,7 @@ assert read()["method"] == "initialized"
 req = read()
 assert req["method"] == "thread/resume" and req["params"]["threadId"] == sid
 assert req["params"]["sandbox"] == "workspace-write"
+assert req["params"]["excludeTurns"] is True
 assert req["params"]["config"]["sandbox_workspace_write"]["network_access"] is False
 send(id=2,result=dict(thread=dict(id=sid),approvalPolicy="never",cwd=os.getcwd(),
                       sandbox=dict(type="workspaceWrite",networkAccess=False)))
@@ -104,6 +138,7 @@ send(id=1,result={})
 read()
 req = read()
 assert req["method"] == "thread/start"
+assert "excludeTurns" not in req["params"]
 cfg = req["params"]["config"]["sandbox_workspace_write"]
 assert cfg["writable_roots"] == []
 assert cfg["exclude_tmpdir_env_var"] and cfg["exclude_slash_tmp"]

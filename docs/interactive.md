@@ -11,6 +11,8 @@ When the agent sends a structured question, pick one of the displayed choices. E
 
 The ordinary read-only setting still allows access to readable data. Use only trusted repositories, CLI configuration, and a dedicated account free of sensitive data. The Codex app-server loads local config, including configured MCP integrations. Disable external tools locally before using this mode. Nightwire disables Codex hooks and plugins via CLI flags. It requests network-off workspace writes when starting or resuming a thread and checks the returned sandbox before sending the prompt. This override leaves the terminal CLI configuration unchanged. Claude runs with restricted tools. Ordinary final replies still work if a model asks questions as text.
 
+When resuming, Nightwire requests `excludeTurns` so the app server keeps the conversation history without sending every prior turn back to Discord’s worker in a single protocol response. This keeps long sessions usable without resetting or truncating them.
+
 ## Live Codex replies
 
 Nightwire sends plain owner messages to a single active turn with `turn/steer`, the thread ID and the expected turn ID. There is one request awaiting acknowledgement at a time. A rejected request returns to its original place in the queue. If delivery is uncertain, Nightwire warns the owner instead of replaying a possible edit. Follow-ups already accepted into a turn cannot be dropped separately. The usual approval, timeout, cancellation and restart rules still apply.
