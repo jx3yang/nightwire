@@ -1,0 +1,228 @@
+import asyncio
+import json
+import os
+import re
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+from uuid import uuid4
+
+import discord
+
+from nightwire import usage
+from nightwire.clockwork import reporting, tick
+from nightwire.config import Config
+from nightwire.discord_bot import create_client
+from nightwire.manager import Manager
+
+
+class UsageTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.enterContext(patch.dict(os.environ, HOME=str(self.home)))
+        self.sid = str(uuid4())
+        self.cfg = Config(1, 2, 3, {"demo": self.home}, codex_hourly=True)
+        self.channel = Mock(spec=discord.TextChannel, id=2)
+        self.channel.guild = Mock(id=1)
+        self.channel.permissions_for.return_value.view_channel = False
+        self.thread = Mock(spec=discord.Thread, id=4)
+        self.thread.parent = self.channel
+        self.i = SimpleNamespace(
+            guild_id=1,
+            user=Mock(id=3, bot=False),
+            channel=self.channel,
+            response=AsyncMock(),
+            edit_original_response=AsyncMock(),
+        )
+        self.open()
+        self.manager.bind(4, "codex", "demo", session=self.sid)
+        self.path = self.home / ".codex/sessions/2026/01/01" / f"rollout-test-{self.sid}.jsonl"
+        self.path.parent.mkdir(parents=True)
+        self.append("session_meta", id=self.sid, cwd=str(self.home))
+        self.append("turn_context", model="demo-model")
+        self.append(
+            "event_msg",
+            type="token_count",
+            info=dict(
+                last_token_usage=dict(total_tokens=250, input_tokens=240, output_tokens=10),
+                total_token_usage=dict(total_tokens=50000),
+                model_context_window=1000,
+            ),
+        )
+
+    def open(self):
+        self.manager = Manager(self.cfg, self.home / "db")
+        self.client = create_client(self.cfg, self.manager)
+        self.client.get_channel = {2: self.channel, 4: self.thread}.get
+        self.addAsyncCleanup(self.client.close)
+
+    def append(self, kind, **payload):
+        with self.path.open("a") as stream:
+            print(json.dumps(dict(type=kind, payload=payload)), file=stream)
+
+    async def command(self, name, **kwargs):
+        cmd = self.client.tree.get_command(name, guild=self.client.guild_scope)
+        await cmd.callback(self.i, **kwargs)
+        if self.i.edit_original_response.await_args:
+            return self.i.edit_original_response.await_args.kwargs["content"]
+
+    async def test_context_overview_status_and_detail(self):
+        self.append("response_item", text="private transcript")
+        self.append("event_msg", type="token_count", info=None)
+        with self.path.open("a") as f:
+            f.write('{"broken":')
+        overview = await self.command("context")
+        self.assertIn("<#4>", overview)
+        self.i.channel = self.thread
+        for result in (overview, await self.command("status"), await self.command("context")):
+            self.assertIn("25.0% used", result)
+            self.assertIn("75.0% left", result)
+            self.assertNotIn("private transcript", result)
+            self.assertNotIn(self.sid, result)
+        self.assertIn("50,000", result)
+        self.assertIn("750 free", result)
+        self.assertIn("demo-model", result)
+
+    async def test_compaction_missing_and_wrong_path(self):
+        self.assertNotIn("250 /", usage.context_line("codex", self.sid, self.home / "other"))
+        self.append("compacted")
+        self.assertIn("No recent", await usage.context(self.manager, 4))
+        self.path.unlink()
+        self.assertIn("No recent", await usage.context(self.manager, 4))
+        self.assertIn("pending", usage.context_line("codex", None, self.home))
+
+    async def test_compare_peer_counts_claude_cache(self):
+        peer = str(uuid4())
+        self.manager.db.execute("INSERT INTO peers VALUES (?,?)", ("4", peer))
+        path = (
+            self.home
+            / ".claude/projects"
+            / re.sub("[^a-zA-Z0-9]", "-", str(self.home))
+            / (peer + ".jsonl")
+        )
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            json.dumps(
+                dict(
+                    type="assistant",
+                    cwd=str(self.home),
+                    sessionId=peer,
+                    message=dict(
+                        model="claude-test",
+                        usage=dict(
+                            input_tokens=1,
+                            cache_read_input_tokens=2,
+                            cache_creation_input_tokens=3,
+                            output_tokens=4,
+                        ),
+                    ),
+                )
+            )
+        )
+        result = await usage.context(self.manager, 4)
+        self.assertIn("Claude", result)
+        self.assertIn("10 tokens · window unknown", result)
+        self.assertIn("25.0% used", result)
+
+    def test_usage_windows_only_show_codex_and_valid_percentages(self):
+        windows = dict(
+            primary=dict(usedPercent=30, windowDurationMins=300, resetsAt=9999),
+            secondary=dict(usedPercent=83, windowDurationMins=10080, resetsAt=99999),
+        )
+        data = dict(rateLimitsByLimitId=dict(codex=windows), accountId="private")
+        result = usage.format_limits(data, 1)
+        for value in ("5h", "70% left", "Weekly", "17% left", "<t:9999:R>"):
+            self.assertIn(value, result)
+        self.assertNotIn("private", result)
+        self.assertNotIn("5h", usage.format_limits(data, 10000))
+        windows["secondary"]["usedPercent"] = -1
+        self.assertIsNone(usage.format_limits(data, 10000))
+        self.assertIsNone(usage.format_limits(dict(rateLimits=dict(limitId="other", **windows)), 1))
+
+    async def test_account_protocol_no_turn(self):
+        exe = self.home / "codex"
+        exe.write_text(f"""#!{sys.executable}
+import sys,os,json
+assert 'DISCORD_TOKEN' not in os.environ
+assert sys.argv[-2:] == ['app-server','--stdio']
+def read():return json.loads(input())
+assert read()['method']=='initialize'
+print(json.dumps(dict(id=1,result={{}})),flush=True)
+assert read()['method']=='initialized'
+assert read()['method']=='account/rateLimits/read'
+print(json.dumps(dict(id=2,result=dict(rateLimits=dict(primary=dict(usedPercent=43,windowDurationMins=10080))))),flush=True)
+""")
+        exe.chmod(0o700)
+        with patch.dict(os.environ, PATH=str(self.home), DISCORD_TOKEN="private"):
+            self.assertIn("57% left", await usage.account())
+        with patch("nightwire.usage._read_limits", side_effect=TimeoutError):
+            self.assertIsNone(await usage.account())
+
+    async def test_hourly_private_non_burst_restart_and_toggle(self):
+        with patch("nightwire.usage.account", return_value="57% left") as account:
+            await tick(self.client, 100)
+            self.channel.send.assert_not_awaited()
+            self.channel.permissions_for.return_value.view_channel = True
+            await tick(self.client, 3600)
+            account.assert_not_awaited()
+            self.channel.permissions_for.return_value.view_channel = False
+            await tick(self.client, 3610)
+            self.channel.send.assert_awaited_once()
+            self.assertFalse(self.channel.send.await_args.kwargs["allowed_mentions"].everyone)
+            await self.client.close()
+            self.open()
+            await tick(self.client, 3620)
+            self.channel.send.assert_awaited_once()
+            await tick(self.client, 20000)
+            await tick(self.client, 20030)
+            self.assertEqual(self.channel.send.await_count, 2)
+            self.assertIn("off", await self.command("usage", hourly=False))
+            await tick(self.client, 24000)
+            self.assertEqual(self.channel.send.await_count, 2)
+            self.assertIn("57% left", await self.command("usage", hourly=True))
+            self.assertTrue(reporting(self.manager, 24000))
+
+    async def test_disable_or_visibility_change_during_lookup(self):
+        async def change():
+            self.channel.permissions_for.return_value.view_channel = True
+            return "anything"
+
+        reporting(self.manager, 100)
+        with patch("nightwire.usage.account", side_effect=change):
+            await tick(self.client, 3601)
+        self.channel.send.assert_not_awaited()
+        self.channel.permissions_for.return_value.view_channel = False
+
+        async def disable():
+            reporting(self.manager, 3605, False)
+            return "anything"
+
+        with patch("nightwire.usage.account", side_effect=disable):
+            await tick(self.client, 3605)
+        self.channel.send.assert_not_awaited()
+
+    async def test_concurrent_ticks_and_outage(self):
+        with patch("nightwire.usage.account", side_effect=[None, None, None, "fresh"]):
+            await tick(self.client, 10)
+            await tick(self.client, 3600)
+            await tick(self.client, 7200)
+            self.channel.send.assert_awaited_once()
+            self.assertIn("unavailable", self.channel.send.await_args.args[0])
+            await tick(self.client, 10800)
+            await tick(self.client, 14400)
+            self.assertEqual(self.channel.send.await_count, 2)
+        with patch("nightwire.usage.account", return_value="fresh"):
+            await asyncio.gather(tick(self.client, 18000), tick(self.client, 18000))
+        self.assertEqual(self.channel.send.await_count, 3)
+
+    async def test_stranger_cannot_request_limits(self):
+        self.i.user.id = 9
+        with patch("nightwire.usage.account") as account:
+            await self.command("usage", hourly=True)
+            account.assert_not_awaited()
+        self.assertFalse(self.manager.db.execute("SELECT 1 FROM usage_reports").fetchone())

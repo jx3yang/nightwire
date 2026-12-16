@@ -1,7 +1,7 @@
 import unittest
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import discord
 
@@ -75,8 +75,11 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
     async def test_control(self):
         self.interaction.channel = self.thread
         self.manager.status.return_value = "running"
-        await self.command("status")(self.interaction)
-        self.interaction.edit_original_response.assert_awaited_with(content="running")
+        with patch("nightwire.usage.context", return_value="context summary"):
+            await self.command("status")(self.interaction)
+        self.interaction.edit_original_response.assert_awaited_with(
+            content="running\ncontext summary"
+        )
         self.manager.reset.side_effect = UserError("busy")
         await self.command("reset")(self.interaction)
         self.interaction.edit_original_response.assert_awaited_with(content="busy")

@@ -9,9 +9,9 @@ from typing import Literal
 import discord
 from discord import app_commands
 
-from . import history, session_browser
+from . import history, session_browser, usage
 from .changes import changes
-from .clockwork import tick
+from .clockwork import reporting, tick
 from .config import GENERAL, GENERAL_WRITE, Config
 from .controls import Card
 from .maintenance import Maintenance
@@ -595,7 +595,47 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
     @tree.command(guild=scope, description="Show this conversation’s current state.")
     async def status(interaction: discord.Interaction):
         if await begin(interaction):
-            await interaction.edit_original_response(content=manager.status(interaction.channel.id))
+            tid = interaction.channel.id
+            result = manager.status(tid)
+            result += "\n" + await usage.context(manager, tid, False)
+            await interaction.edit_original_response(content=result)
+
+    @tree.command(
+        guild=scope,
+        description="Inspect this thread’s context or browse linked sessions from the private parent.",
+    )
+    async def context(
+        interaction: discord.Interaction, page: app_commands.Range[int, 1, 10000] = 1
+    ):
+        if not await begin(interaction, "either"):
+            return
+        if valid_thread(interaction.channel, config):
+            result = await usage.context(manager, interaction.channel.id)
+        else:
+            result = await usage.overview(manager, page)
+        await interaction.edit_original_response(content=result)
+
+    @tree.command(
+        name="usage",
+        guild=scope,
+        description="Check live Codex account limits and set hourly reports in the private parent.",
+    )
+    @app_commands.describe(
+        hourly="Enable or disable hourly Codex usage posts. Omit to keep your setting."
+    )
+    async def usage_command(interaction: discord.Interaction, hourly: bool | None = None):
+        if not await begin(interaction, "either"):
+            return
+        row = reporting(manager, int(time()), hourly)
+        setting = (
+            f"Hourly reports on · next in <#{config.channel_id}> <t:{row['next_due']}:R>"
+            if row
+            else "Hourly reports off"
+        )
+        body = await usage.account()
+        await interaction.edit_original_response(
+            content=usage.report(body, int(time())) + "\n" + setting
+        )
 
     @tree.command(guild=scope, description="Cancel active and queued requests in this thread.")
     async def stop(interaction: discord.Interaction):
@@ -727,7 +767,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                     "**General chat** · /ask prompt:… starts Codex in ~/Projects. Use write:True for approved edits if enabled.\n"
                     "**Compare** gets two read-only answers. **Review** lets the lead work, then asks the other to check it.\n"
                     "**Service** · /health · /restart · /update · /ship · /rollback\n"
-                    "**Overview** · /board · /board inbox:True · /digest\n"
+                    "**Overview** · /board · /board inbox:True · /digest · /context · /usage hourly:True\n"
                     "**Thread** · reply with text or source files · /status · /permissions · /diff · /queue · /redirect · /stop · /reset · /close\n"
                     "**Customize** · /tune · /switch with a brief · /handback to terminal · /schedule · /unschedule"
                 )

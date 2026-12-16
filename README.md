@@ -60,6 +60,22 @@ Use these as Discord slash command examples. Replace `app` with a configured ali
 
 **Compare** runs both agents read-only in parallel and preserves both conversations for follow-ups. **Review** runs the lead first and gives a fresh read-only reviewer the request, current working tree and up to 24,000 characters of the answer. Both providers receive the prompt and attachments. Only the lead can edit, and only if its project permits it. Each follow-up repeats the chosen strategy. Each agent consumes its own quota.
 
+### Context and Codex usage
+
+| Command | What you get |
+| --- | --- |
+| `/status` inside a thread | Current task, queue, settings and a compact context meter. |
+| `/context` inside a thread | Last recorded request, model when available, tokens used and free, context percentage and cumulative Codex usage. Compare threads show both sessions. |
+| `/context` in the private parent | Five linked threads per page, most recently active first. Use `/context page:2` for more. |
+| `/usage` | Live account-wide Codex percentages remaining, reset times and next hourly post. |
+| `/usage hourly:True` or `/usage hourly:False` | Enable or disable reports in the configured private parent channel. |
+
+Command replies are private to the owner. Scheduled reports are visible to everyone who can view the private channel. They go out around the top of the hour while the bot is connected. After downtime Nightwire sends at most one catch-up report. It announces a limits outage once and checks again each hour. To default a new installation to hourly reports, set `codex_hourly = true` above `[projects]` in config.toml. An explicit Discord setting takes priority and survives restarts.
+
+Context is an estimate based on the last recorded model request. It may lag during a turn or after compaction. Nightwire reads a bounded portion of local session logs and displays usage metadata only. Cached input is included in input, and reasoning is part of output. Cumulative usage includes repeated context. Claude sessions show a token count when recorded, without assuming a window size.
+
+Account limits come from the signed-in [Codex app server](https://developers.openai.com/codex/app-server/) via `account/rateLimits/read`. Only reported windows appear. A missing limit is unknown. These commands do not submit a model prompt.
+
 ### From your phone
 
 | Goal | Discord action |

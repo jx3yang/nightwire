@@ -5,6 +5,7 @@ from time import time
 
 import discord
 
+from . import usage
 from .controls import Card
 from .manager import UserError
 
@@ -42,3 +43,74 @@ async def tick(client, now=None):
             await manager.reply(tid, job["prompt"], card)
         except (discord.HTTPException, UserError) as exc:
             log.warning("Scheduled thread %s unavailable (%s)", tid, type(exc).__name__)
+
+    if not manager.draining and not manager.closed:
+        await hourly_report(client, now)
+
+
+def reporting(manager, now, enabled=None):
+    cfg = manager.config
+    key = (str(cfg.owner_id), str(cfg.guild_id), str(cfg.channel_id))
+    due = (now // 3600 + 1) * 3600
+    if enabled is not None:
+        manager.db.execute(
+            """INSERT INTO usage_reports(owner,guild,channel,enabled,next_due)
+            VALUES (?,?,?,?,?) ON CONFLICT(owner,guild,channel) DO UPDATE SET
+            enabled=excluded.enabled,next_due=excluded.next_due,unavailable=0""",
+            (*key, enabled, due),
+        )
+    elif cfg.codex_hourly:
+        manager.db.execute(
+            """INSERT OR IGNORE INTO usage_reports(owner,guild,channel,next_due)
+            VALUES (?,?,?,?)""",
+            (*key, due),
+        )
+    row = manager.db.execute(
+        "SELECT * FROM usage_reports WHERE owner=? AND guild=? AND channel=?", key
+    ).fetchone()
+    if row and (cfg.codex_hourly if row["enabled"] is None else row["enabled"]):
+        return row
+
+
+async def hourly_report(client, now):
+    from .discord_bot import private_parent
+
+    m = client.manager
+    cfg = client.config
+    row = reporting(m, now)
+    if not row or row["next_due"] > now:
+        return
+    body = await usage.account()
+    # A lookup can outlive a permission change, /usage hourly:False or shutdown.
+    channel = client.get_channel(cfg.channel_id)
+    if m.closed or m.draining or not private_parent(channel, cfg):
+        return
+    current = reporting(m, now)
+    if not current or current["next_due"] != row["next_due"]:
+        return
+    key = (row["owner"], row["guild"], row["channel"])
+    due = (now // 3600 + 1) * 3600
+    # Reserve this hour before sending, avoiding duplicate notices on reconnect.
+    if not m.db.execute(
+        """UPDATE usage_reports SET next_due=? WHERE owner=? AND guild=?
+        AND channel=? AND next_due=?""",
+        (due, *key, row["next_due"]),
+    ).rowcount:
+        return
+    if not body and row["unavailable"]:
+        return
+    try:
+        await channel.send(
+            usage.report(body, now),
+            allowed_mentions=discord.AllowedMentions.none(),
+            suppress_embeds=True,
+        )
+    except discord.HTTPException as exc:
+        log.warning("Cannot send hourly Codex usage (%s)", type(exc).__name__)
+        return
+    if not m.closed:
+        m.db.execute(
+            """UPDATE usage_reports SET unavailable=? WHERE owner=? AND guild=?
+            AND channel=? AND next_due=?""",
+            (not body, *key, due),
+        )

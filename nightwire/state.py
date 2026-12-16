@@ -33,6 +33,9 @@ class State:
             tid TEXT, outcome TEXT, stamp INTEGER);
         CREATE TABLE IF NOT EXISTS schedules (
             tid TEXT PRIMARY KEY, prompt TEXT, due INTEGER, period INTEGER, remaining INTEGER);
+        CREATE TABLE IF NOT EXISTS usage_reports (
+            owner TEXT, guild TEXT, channel TEXT, enabled INTEGER, next_due INTEGER,
+            unavailable INTEGER DEFAULT 0, PRIMARY KEY(owner,guild,channel));
         CREATE TABLE IF NOT EXISTS digest (
             owner TEXT PRIMARY KEY, hour INTEGER, last_day INTEGER);
         """)

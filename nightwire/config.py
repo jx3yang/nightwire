@@ -21,6 +21,7 @@ class Config:
     interactive: frozenset[str] = frozenset()
     voice_model: str | None = None
     discovery: Discovery | None = None
+    codex_hourly: bool = False
 
 
 def load(path: Path) -> Config:
@@ -77,7 +78,12 @@ def load(path: Path) -> Config:
         not isinstance(voice, str) or not Path(voice).is_absolute() or not Path(voice).is_dir()
     ):
         raise ValueError("voice_model must be an absolute local model directory.")
-    return Config(*ids, projects, frozenset(writable), frozenset(interactive), voice, discovery)
+    hourly = data.get("codex_hourly", False)
+    if type(hourly) is not bool:
+        raise ValueError("codex_hourly must be true or false.")
+    return Config(
+        *ids, projects, frozenset(writable), frozenset(interactive), voice, discovery, hourly
+    )
 
 
 def token(path: Path) -> str:
