@@ -25,6 +25,8 @@ class State:
         CREATE TABLE IF NOT EXISTS codex_defaults (
             owner TEXT, guild TEXT, channel TEXT, mode TEXT NOT NULL,
             PRIMARY KEY(owner, guild, channel));
+        CREATE TABLE IF NOT EXISTS codex_network (
+            owner TEXT, guild TEXT, channel TEXT, PRIMARY KEY(owner, guild, channel));
         CREATE TABLE IF NOT EXISTS codex_modes (
             tid TEXT PRIMARY KEY, mode TEXT NOT NULL, explicit INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS read_only_threads (tid TEXT PRIMARY KEY);

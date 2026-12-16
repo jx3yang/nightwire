@@ -132,6 +132,7 @@ async def _codex(
     model,
     steering=None,
     confirm_writes=True,
+    network=False,
 ):
     async def call(number, method, params):
         await _send(proc, {"id": number, "method": method, "params": params})
@@ -186,7 +187,7 @@ async def _codex(
                     # turn/start. Pin the same restrictions at both boundaries.
                     settings["config"] = {
                         "sandbox_workspace_write": {
-                            "network_access": False,
+                            "network_access": network,
                             "writable_roots": [],
                             "exclude_tmpdir_env_var": True,
                             "exclude_slash_tmp": True,
@@ -210,11 +211,11 @@ async def _codex(
                     raise RunnerError("Codex returned a different workspace. No prompt sent.")
                 if sb["type"] != ("workspaceWrite" if writable else "readOnly"):
                     raise RunnerError("Codex returned a different sandbox mode. No prompt sent.")
-                if sb.get("networkAccess") is not False:
+                if sb.get("networkAccess") is not network:
                     raise RunnerError(
-                        "Codex did not confirm network access was disabled. No prompt sent."
+                        "Codex did not confirm the requested network access setting. No prompt sent."
                     )
-                sandbox = {"type": sb["type"], "networkAccess": False}
+                sandbox = {"type": sb["type"], "networkAccess": network}
                 if writable:
                     sandbox.update(
                         writableRoots=[str(cwd)], excludeTmpdirEnvVar=True, excludeSlashTmp=True
@@ -310,11 +311,15 @@ async def run(
     image_path: Path | None = None,
     steering=None,
     confirm_writes: bool = True,
+    network: bool = False,
 ) -> tuple[str, str]:
     args = _command(agent, session, writable, model=model, effort=effort)
     if agent == "codex":
+        network = bool(network and writable)
         if writable and confirm_writes:
             question = "Allow Codex to run commands and edit this workspace for this entire turn?"
+            if network:
+                question += " This includes internet access."
             if steering:
                 question += " Live text follow-ups share this approval."
             if await _choice(ask, question, ["Deny", "Allow once"]) != "Allow once":
@@ -345,7 +350,7 @@ async def run(
     try:
         params = (proc, cwd, prompt, session, emit, writable, ask, image_path)
         sid, answer = await (
-            _codex(*params, effort, model, steering, confirm_writes)
+            _codex(*params, effort, model, steering, confirm_writes, network)
             if agent == "codex"
             else _claude(*params)
         )

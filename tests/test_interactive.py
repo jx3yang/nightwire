@@ -165,6 +165,41 @@ send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="t",status="c
         self.ask.assert_not_awaited()
         self.assertEqual(result, (SID, "OK"))
 
+    async def test_online_start_and_resume_keep_workspace_boundary(self):
+        self.executable(
+            "codex",
+            """
+read()
+send(id=1,result={})
+read()
+req=read()
+assert req["params"]["config"]["sandbox_workspace_write"]["network_access"] is True
+assert req["params"]["sandbox"] == "workspace-write"
+send(id=2,result=dict(thread=dict(id=sid),approvalPolicy="never",cwd=os.getcwd(),
+                      sandbox=dict(type="workspaceWrite",networkAccess=True)))
+policy=read()["params"]["sandboxPolicy"]
+assert policy == dict(type="workspaceWrite",networkAccess=True,
+    writableRoots=[os.getcwd()],excludeTmpdirEnvVar=True,excludeSlashTmp=True)
+send(id=3,result=dict(turn=dict(id="t")))
+send(method="item/completed",params=dict(threadId=sid,turnId="t",item=dict(type="agentMessage",text="OK")))
+send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="t",status="completed")))
+""",
+        )
+        for sid in (None, SID):
+            result = await api.run(
+                "codex",
+                self.cwd,
+                "hello",
+                sid,
+                self.emit,
+                ask=self.ask,
+                writable=True,
+                network=True,
+                confirm_writes=False,
+            )
+            self.assertEqual(result, (SID, "OK"))
+        self.ask.assert_not_awaited()
+
     async def test_network_mismatch_never_sends_prompt(self):
         self.ask.return_value = "Allow once"
         self.executable(

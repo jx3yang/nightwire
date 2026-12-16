@@ -268,10 +268,41 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Updated 1", m.set_codex_default("write"))
         self.assertEqual(m.permission_mode(m._thread(4)), "write")
 
+    async def test_owner_can_enable_network_on_existing_writable_threads(self):
+        from nightwire.config import GENERAL_WRITE
+
+        self.enable_general()
+        m = self.manager
+        m.bind(4, "codex", GENERAL_WRITE)
+        self.i.user.id = 99
+        await self.permissions(self.i, scope="codex-default", network=True)
+        self.assertFalse(m.codex_network())
+        self.i.user.id = 3
+        await self.permissions(self.i, "write", "codex-default", network=True)
+        self.assertIn("network on", m.status(4))
+        with patch("nightwire.interactive.run", return_value=(str(uuid4()), "ok")) as run:
+            await m.reply(4, "online", AsyncMock())
+            await m.tasks[4]
+            self.assertTrue(run.await_args.kwargs["network"])
+            self.assertFalse(run.await_args.kwargs["confirm_writes"])
+        await m.close()
+        reopened = Manager(m.config, self.storage / "db")
+        self.addAsyncCleanup(reopened.close)
+        self.assertTrue(reopened.codex_network())
+        reopened.codex_network(False)
+        self.assertIn("network off", reopened.status(4))
+        with patch("nightwire.interactive.run", return_value=(str(uuid4()), "ok")) as run:
+            await reopened.reply(4, "offline", AsyncMock())
+            with self.assertRaisesRegex(UserError, "queued"):
+                reopened.codex_network(True)
+            await reopened.tasks[4]
+            self.assertFalse(run.await_args.kwargs.get("network"))
+
     async def test_ask_defaults_to_auto_write_but_supports_opt_out(self):
         self.enable_general()
         m = self.manager
         m.set_codex_default("write")
+        m.codex_network(True)
         ask = self.client.tree.get_command("ask", guild=self.client.guild_scope).callback
         with patch("nightwire.interactive.run", return_value=(str(uuid4()), "ok")) as run:
             await ask(self.i, "edit", name="automatic")
@@ -288,6 +319,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             await ask(self.i, "inspect", name="read", write=False)
             await m.tasks[5]
             self.assertFalse(run.await_args.kwargs["writable"])
+            self.assertFalse(run.await_args.kwargs.get("network"))
 
     async def test_existing_saved_thread_changes_mode_and_resumes_same_session(self):
         self.enable_general()

@@ -38,6 +38,7 @@ class Manager(Backlog):
         self.open_queue()
         self.live: dict[int, Steering] = {}
         self.started: dict[int, float] = {}
+        self.active_network: dict[int, bool] = {}
         self.closed = False
         self.terminating: set[int] = set()
 
@@ -115,6 +116,29 @@ class Manager(Backlog):
             )
         return project
 
+    def codex_network(self, enabled=None):
+        cfg = self.config
+        key = (str(cfg.owner_id), str(cfg.guild_id), str(cfg.channel_id))
+        where = "WHERE owner=? AND guild=? AND channel=?"
+        current = bool(self.db.execute(f"SELECT 1 FROM codex_network {where}", key).fetchone())
+        if enabled is None or enabled == current:
+            return current
+        if self.draining:
+            raise UserError("Wait for maintenance to finish.")
+        if enabled:
+            if self.db.execute(
+                """SELECT 1 FROM backlog b JOIN threads t ON b.tid=t.id
+                   WHERE t.owner=? AND t.agent='codex' AND t.writable=1 LIMIT 1""",
+                (key[0],),
+            ).fetchone():
+                raise UserError(
+                    "Wait for queued writable Codex replies to finish before enabling network access."
+                )
+            self.db.execute("INSERT INTO codex_network VALUES (?,?,?)", key)
+        else:
+            self.db.execute(f"DELETE FROM codex_network {where}", key)
+        return enabled
+
     def codex_default(self):
         cfg = self.config
         row = self.db.execute(
@@ -177,11 +201,17 @@ class Manager(Backlog):
         return "ask" if row["project"] in self.config.interactive else "write"
 
     def access_label(self, row):
-        return {
+        label = {
             "read": "read-only",
             "ask": "ask · approval required",
             "write": "write · automatic",
         }[self.permission_mode(row)]
+        if row["agent"] == "codex" and row["writable"]:
+            network = self.active_network.get(int(row["id"]))
+            if network is None:
+                network = self.codex_network()
+            label += " · network on" if network else " · network off"
+        return label
 
     def permissions(self, tid, mode=None, *, explicit=True):
         row = self._owned(tid)
@@ -399,6 +429,7 @@ class Manager(Backlog):
             if self.closed or not self.pending_count(thread_id):
                 self.queues.pop(thread_id, None)
             self.started.pop(thread_id, None)
+            self.active_network.pop(thread_id, None)
 
     async def _turn(self, row, prompt, session, send):
         if isinstance(prompt, Screenshot):
@@ -434,6 +465,8 @@ class Manager(Backlog):
 
         async def invoke(agent, text, previous, writable):
             options = {"writable": writable}
+            if agent == "codex" and writable and self.active_network.get(tid):
+                options["network"] = True
             if image_path:
                 options["image_path"] = image_path
             runner = runners.run
@@ -556,6 +589,10 @@ class Manager(Backlog):
                 prompt, send = item
                 in_flight = True
                 self.started[tid] = monotonic()
+                # Keep one policy for the whole turn, including live follow-ups.
+                self.active_network[tid] = bool(
+                    writable and row["agent"] == "codex" and self.codex_network()
+                )
                 mode = self.access_label(row) if writable else "read-only"
                 if hasattr(type(send), "identity"):
                     send.identity(row["agent"], prefs["strategy"])
@@ -578,6 +615,7 @@ class Manager(Backlog):
                 self.record(tid, "Done")
                 in_flight = False
                 self.started.pop(tid)
+                self.active_network.pop(tid, None)
         except asyncio.CancelledError:
             if tid in self.terminating:
                 raise

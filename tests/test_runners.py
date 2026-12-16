@@ -62,6 +62,12 @@ print({stream!r}, flush=True)
         await run("codex", self.cwd, PROMPT, SID, self.emit, writable=True)
         self.assertIn("workspace-write", self.args())
         self.assertEqual(self.args()[-3:], ["resume", SID, "-"])
+        self.assertIn("sandbox_workspace_write.network_access=false", self.args())
+        await run("codex", self.cwd, PROMPT, SID, self.emit, writable=True, network=True)
+        self.assertIn("sandbox_workspace_write.network_access=true", self.args())
+        self.assertEqual(self.args()[-3:], ["resume", SID, "-"])
+        await run("codex", self.cwd, PROMPT, None, self.emit, network=True)
+        self.assertNotIn("sandbox_workspace_write.network_access=true", self.args())
 
     async def test_claude(self):
         self.fake(

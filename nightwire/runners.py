@@ -161,12 +161,15 @@ async def run(
     emit: Callable[[str], Awaitable[None]],
     *,
     writable: bool = False,
+    network: bool = False,
     model: str | None = None,
     effort: str | None = None,
     image_path: Path | None = None,
 ) -> tuple[str, str]:
     """Use local CLI logins. Never pass service credentials or prompt text in argv."""
     args = _command(agent, session, writable, model=model, effort=effort)
+    if agent == "codex" and writable:
+        args[2:2] = ["-c", f"sandbox_workspace_write.network_access={str(network).lower()}"]
     if (
         agent == "codex"
         and not writable

@@ -60,6 +60,10 @@ Run `/permissions scope:codex-default mode:write` once in the private channel fo
 | `/permissions mode:ask` | **Allow once** approves one writable turn, including live follow-ups. |
 | `/permissions mode:read` | Edits are disabled. |
 
+For automatic edits and internet access together, run `/permissions scope:codex-default mode:write network:True` in the private channel. Network access starts off. The owner can change it independently with `/permissions scope:codex-default network:False` or `network:True`. This applies to **all writable Codex threads**, including existing threads with individual write or ask overrides. Active turns keep their current policy until they finish. Let queued writable replies finish before enabling the network. Use `/status` in the thread to check.
+
+Online commands can send readable data to external services and download executable code. Only enable this for trusted tasks. Git pushes require working host credentials, and package installs need writable locations such as a project virtual environment. Host restrictions still apply.
+
 Thread choices survive restarts. Use `/ask prompt:Review my notes write:False` for a read-only exception. For a general chat, `write:True` explicitly selects automatic Codex writes. Without a saved default, general chats start read-only and named projects follow host settings.
 
 Use these as Discord slash command examples. Replace `app` with a configured alias. Choose **notify** for owner pings when the bot finishes, fails or needs a decision.
