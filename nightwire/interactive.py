@@ -6,6 +6,7 @@ import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+from . import windows
 from .media import claude_content
 from .runners import (
     Commentary,
@@ -307,6 +308,8 @@ async def _codex(
                     "mcpToolCall": "Using a tool…",
                     "collabAgentToolCall": "Working with another agent…",
                 }.get(item["type"])
+                if item["type"] == "mcpToolCall" and item.get("server") == windows.SERVER:
+                    label = "Running Windows PowerShell…"
                 if item["type"] == "commandExecution":
                     # Only use the action category. Commands and arguments may contain secrets.
                     actions = item.get("commandActions") or []
@@ -346,6 +349,7 @@ async def run(
     steering=None,
     confirm_writes: bool = True,
     network: bool = False,
+    windows_access: bool = False,
 ) -> tuple[str, str]:
     args = _command(agent, session, writable, model=model, effort=effort)
     if agent == "codex":
@@ -354,6 +358,10 @@ async def run(
             question = "Allow Codex to run commands and edit this workspace for this entire turn?"
             if network:
                 question += " This includes internet access."
+            if windows_access:
+                question += (
+                    " Includes Windows PowerShell as your Windows user, outside the Linux sandbox."
+                )
             if steering:
                 question += " Live text follow-ups share this approval."
             if await _choice(ask, question, ["Deny", "Allow once"]) != "Allow once":
@@ -377,6 +385,8 @@ async def run(
         args.extend(["--input-format", "stream-json", "--permission-prompt-tool", "stdio"])
     env = {key: os.environ[key] for key in ("HOME", "LANG", "LC_ALL") if key in os.environ}
     env["PATH"] = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p)) or os.defpath
+    if agent == "codex" and writable and windows_access:
+        windows.configure(args, env, cwd)
     try:
         proc, lifetime = await _spawn(args, cwd, env)
     except OSError as exc:

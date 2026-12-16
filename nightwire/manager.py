@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from . import history, icons, runners
+from . import history, icons, runners, windows
 from .backlog import Backlog, Send
 from .config import GENERAL, GENERAL_WRITE, Config
 from .history import SavedSession
@@ -44,6 +44,7 @@ class Manager(Backlog):
         self.live: dict[int, Steering] = {}
         self.started: dict[int, float] = {}
         self.active_network: dict[int, bool] = {}
+        self.active_windows: dict[int, bool] = {}
         self.closed = False
         self.terminating: set[int] = set()
 
@@ -152,6 +153,56 @@ class Manager(Backlog):
             self.db.execute(f"DELETE FROM codex_network {where}", key)
         return enabled
 
+    def windows_scope(self):
+        cfg = self.config
+        return (str(cfg.owner_id), str(cfg.guild_id), str(cfg.channel_id))
+
+    def codex_windows(self, tid=None):
+        # An empty thread ID represents the owner default. Explicit denials take precedence.
+        row = self.db.execute(
+            """SELECT enabled FROM windows_access WHERE owner=? AND guild=? AND channel=?
+               AND tid IN ('',?) ORDER BY tid DESC LIMIT 1""",
+            (*self.windows_scope(), str(tid) if tid is not None else ""),
+        ).fetchone()
+        return bool(row and row[0])
+
+    async def set_windows(self, tid, enabled):
+        if tid is not None and self._thread(tid)["agent"] != "codex":
+            raise UserError("Windows PowerShell is available only for Codex threads.")
+        if enabled and not await windows.probe():
+            raise UserError(
+                "Windows PowerShell did not respond. Check WSL interop in the terminal that launches Nightwire. Settings unchanged."
+            )
+        if self.closed or self.draining:
+            raise UserError("Wait for maintenance to finish.")
+        if tid is not None:
+            row = self._thread(tid)
+            if row["agent"] != "codex" or (enabled and not row["writable"]):
+                raise UserError("Choose an authorized writable Codex thread first.")
+        if (
+            enabled
+            and self.db.execute(
+                """SELECT 1 FROM backlog b JOIN threads t ON b.tid=t.id
+               WHERE t.owner=? AND t.agent='codex' AND t.writable=1
+                 AND (? IS NULL OR t.id=?) LIMIT 1""",
+                (str(self.config.owner_id), tid, tid),
+            ).fetchone()
+        ):
+            raise UserError("Resolve queued writable Codex replies before granting Windows access.")
+        scope = self.windows_scope()
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if tid is None and not enabled:
+                self.db.execute(
+                    """DELETE FROM windows_access WHERE owner=? AND guild=? AND channel=?
+                                   AND enabled=1""",
+                    scope,
+                )
+            self.db.execute(
+                "INSERT OR REPLACE INTO windows_access VALUES (?,?,?,?,?)",
+                (*scope, str(tid) if tid is not None else "", enabled),
+            )
+
     def codex_default(self):
         cfg = self.config
         row = self.db.execute(
@@ -224,6 +275,11 @@ class Manager(Backlog):
             if network is None:
                 network = self.codex_network()
             label += " · network on" if network else " · network off"
+            tid = int(row["id"])
+            host = (
+                self.active_windows[tid] if tid in self.active_windows else self.codex_windows(tid)
+            )
+            label += " · Windows on" if host else " · Windows off"
         return label
 
     def permissions(self, tid, mode=None, *, explicit=True):
@@ -468,6 +524,7 @@ class Manager(Backlog):
                 self.queues.pop(thread_id, None)
             self.started.pop(thread_id, None)
             self.active_network.pop(thread_id, None)
+            self.active_windows.pop(thread_id, None)
 
     async def _turn(self, row, prompt, session, send):
         if isinstance(prompt, Screenshot):
@@ -506,6 +563,13 @@ class Manager(Backlog):
             options = {"writable": writable}
             if agent == "codex" and writable and self.active_network.get(tid):
                 options["network"] = True
+            if agent == "codex" and writable and self.active_windows.get(tid):
+                options["windows_access"] = True
+                text = (
+                    "For requested Windows host operations, use the nightwire_windows "
+                    "MCP powershell tool. It runs as the Windows user. "
+                    "Do not return credentials or secrets.\n\n" + text
+                )
             if image_path:
                 options["image_path"] = image_path
             runner = runners.run
@@ -645,6 +709,9 @@ class Manager(Backlog):
                 self.active_network[tid] = bool(
                     writable and row["agent"] == "codex" and self.codex_network()
                 )
+                self.active_windows[tid] = bool(
+                    writable and row["agent"] == "codex" and self.codex_windows(tid)
+                )
                 mode = self.access_label(row) if writable else "read-only"
                 if hasattr(type(send), "identity"):
                     send.identity(row["agent"], prefs["strategy"])
@@ -681,6 +748,7 @@ class Manager(Backlog):
                 in_flight = False
                 self.started.pop(tid)
                 self.active_network.pop(tid, None)
+                self.active_windows.pop(tid, None)
         except asyncio.CancelledError:
             if tid in self.terminating:
                 raise
@@ -804,6 +872,7 @@ class Manager(Backlog):
                     "interactive_threads",
                     "read_only_threads",
                     "codex_modes",
+                    "windows_access",
                     "discord_cursor",
                     "discord_receipts",
                 ):

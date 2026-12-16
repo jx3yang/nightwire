@@ -169,6 +169,7 @@ send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="t",status="c
         self.executable(
             "codex",
             """
+assert any(arg.startswith("mcp_servers.nightwire_windows = ") for arg in sys.argv)
 read()
 send(id=1,result={})
 read()
@@ -195,6 +196,7 @@ send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="t",status="c
                 ask=self.ask,
                 writable=True,
                 network=True,
+                windows_access=True,
                 confirm_writes=False,
             )
             self.assertEqual(result, (SID, "OK"))

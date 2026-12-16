@@ -76,6 +76,16 @@ Use these as Discord slash command examples. Replace `app` with a configured ali
 
 **Compare** runs both agents read-only in parallel and preserves both conversations for follow-ups. **Review** runs the lead first and gives a fresh read-only reviewer the request, current working tree and up to 24,000 characters of the answer. Both providers receive the prompt and attachments. Only the lead can edit, and only if its project permits it. Each follow-up repeats the chosen strategy. Each agent consumes its own quota.
 
+### Windows PowerShell from WSL2
+
+Windows access starts off. **This grants arbitrary PowerShell execution as your Windows user, including files outside the project and Windows networking even if Linux network access is off.** Use it only with trusted tasks, repositories and Discord access. In `write` mode there is no extra Nightwire approval per script. In `ask` mode the turn approval covers Windows access as well.
+
+1. In the private channel, run `/permissions scope:codex-default windows:True` on its own. Nightwire tests PowerShell before saving the grant. Existing and newly created writable Codex threads inherit it on their next turn. Read-only turns, comparison agents and Claude do not receive this tool.
+2. Check `/status` in a writable thread. Ask “Use the Windows PowerShell tool to show the Windows version.” Windows commands use a local [Codex MCP tool](https://developers.openai.com/codex/mcp/) called `nightwire_windows` with no network listener or global Codex configuration changes.
+3. Use `/permissions windows:False` in one thread to opt out, or `windows:True` to grant it individually. `/permissions scope:codex-default windows:False` clears all positive grants, preserving thread opt-outs. Already running turns keep their original access. Use `/stop` to end them.
+
+Nightwire needs [WSL interop](https://learn.microsoft.com/en-us/windows/wsl/filesystems#run-windows-tools-from-linux) and Windows PowerShell at `/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`. If the probe fails, check that `powershell.exe -NoProfile -NonInteractive -Command 'Write-Output OK'` works in the WSL terminal launching Nightwire. A systemd service may have different interop settings. The tool accepts a noninteractive script up to 16,384 characters, returns up to 32 KiB to Codex, and times out after 60 seconds. Avoid sharing secrets in tool output. A timeout or stop cannot undo Windows side effects or guarantee that programs launched separately have stopped.
+
 ### Name a new thread
 
 Use `/ask name:Roblox prompt:Review the inventory system` to create a thread called **Roblox**. The optional `name` also works on `/swarm`, `/resume` and `/sessions` (when you pick a session). It replaces the generated title, including any `topic` suffix. Omit it for automatic naming. Opening an already linked session keeps the existing thread name and permissions unless you explicitly change access.

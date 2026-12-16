@@ -268,6 +268,27 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Updated 1", m.set_codex_default("write"))
         self.assertEqual(m.permission_mode(m._thread(4)), "write")
 
+    async def test_windows_access_authorized_by_owner_and_scoped_to_turn(self):
+        from nightwire.config import GENERAL_WRITE
+
+        self.enable_general()
+        self.manager.bind(4, "codex", GENERAL_WRITE)
+        with patch("nightwire.windows.probe", return_value=True) as probe:
+            self.i.user.id = 9
+            await self.permissions(self.i, scope="codex-default", windows=True)
+            probe.assert_not_called()
+            self.i.user.id = 3
+            await self.permissions(self.i, scope="codex-default", windows=True)
+            self.assertTrue(self.manager.codex_windows(4))
+            with patch("nightwire.interactive.run", return_value=(str(uuid4()), "ok")) as run:
+                await self.manager.reply(4, "work", AsyncMock())
+                await self.manager.tasks[4]
+                self.assertTrue(run.await_args.kwargs["windows_access"])
+            self.i.channel = self.thread
+            await self.permissions(self.i, windows=False)
+            self.assertFalse(self.manager.codex_windows(4))
+            self.assertTrue(self.manager.codex_windows())
+
     async def test_owner_can_enable_network_on_existing_writable_threads(self):
         from nightwire.config import GENERAL_WRITE
 

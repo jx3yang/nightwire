@@ -416,12 +416,14 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         mode="Codex write runs automatically, ask prompts each turn, read disables edits. Omit to check.",
         scope="Codex default changes new eligible chats and idle writable threads without overrides.",
         network="With codex-default, allow internet access for all writable Codex threads from their next turn.",
+        windows="Grant Windows PowerShell as your Windows user outside the workspace, including host networking.",
     )
     async def permissions(
         interaction: discord.Interaction,
         mode: Literal["read", "ask", "write"] | None = None,
         scope: Literal["thread", "codex-default"] = "thread",
         network: bool | None = None,
+        windows: bool | None = None,
     ):
         default = scope == "codex-default"
         if await begin(interaction, "either" if default else "thread"):
@@ -429,6 +431,12 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 raise UserError(
                     "Use scope:codex-default to set network access for all writable Codex threads."
                 )
+            if windows is not None:
+                if network is not None or mode is not None:
+                    raise UserError(
+                        "Change Windows access separately so the host grant can be verified before saving."
+                    )
+                await manager.set_windows(None if default else interaction.channel.id, windows)
             if mode in ("ask", "write"):
                 await client.refresh_projects()
             if default:
@@ -438,8 +446,16 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 else:
                     result = manager.set_codex_default(mode)
                 result += f"\nNetwork for all writable Codex threads · **{'on' if online else 'off'}**. Active turns keep their current setting."
+                result += f"\nWindows PowerShell default · **{'on' if manager.codex_windows() else 'off'}** for writable Codex threads."
             else:
                 result = manager.permissions(interaction.channel.id, mode)
+            if windows is not None:
+                result += "\n" + (
+                    "Windows PowerShell verified. Runs as your Windows account with host file and network access."
+                    if windows
+                    else "Windows PowerShell disabled."
+                )
+                result += " Applies from the next turn. Use /stop to end an active turn."
             await interaction.edit_original_response(content=result)
 
     @resume.autocomplete("session")

@@ -66,7 +66,12 @@ print({stream!r}, flush=True)
         await run("codex", self.cwd, PROMPT, SID, self.emit, writable=True, network=True)
         self.assertIn("sandbox_workspace_write.network_access=true", self.args())
         self.assertEqual(self.args()[-3:], ["resume", SID, "-"])
-        await run("codex", self.cwd, PROMPT, None, self.emit, network=True)
+        self.assertNotIn("nightwire_windows", str(self.args()))
+        await run("codex", self.cwd, PROMPT, SID, self.emit, writable=True, windows_access=True)
+        self.assertIn("mcp_servers.nightwire_windows", str(self.args()))
+        self.assertEqual(self.args()[-3:], ["resume", SID, "-"])
+        await run("codex", self.cwd, PROMPT, None, self.emit, network=True, windows_access=True)
+        self.assertNotIn("nightwire_windows", str(self.args()))
         self.assertNotIn("sandbox_workspace_write.network_access=true", self.args())
 
     async def test_codex_commentary_is_separate_from_final(self):

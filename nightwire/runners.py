@@ -11,6 +11,7 @@ from contextlib import suppress
 from pathlib import Path
 from uuid import UUID
 
+from . import windows
 from .media import claude_content
 
 
@@ -89,6 +90,11 @@ def _command(
 
 def _progress(event: dict) -> str | None:
     if event.get("type") == "item.started":
+        if (
+            event["item"]["type"] == "mcp_tool_call"
+            and event["item"].get("server") == windows.SERVER
+        ):
+            return "Running Windows PowerShell…"
         return {
             "command_execution": "Running a command…",
             "file_change": "Editing files…",
@@ -166,6 +172,7 @@ async def run(
     *,
     writable: bool = False,
     network: bool = False,
+    windows_access: bool = False,
     model: str | None = None,
     effort: str | None = None,
     image_path: Path | None = None,
@@ -199,6 +206,8 @@ async def run(
     paths = os.environ.get("PATH", os.defpath).split(os.pathsep)
     env = {k: os.environ[k] for k in ("HOME", "LANG", "LC_ALL") if k in os.environ}
     env["PATH"] = os.pathsep.join(p for p in paths if os.path.isabs(p)) or os.defpath
+    if agent == "codex" and writable and windows_access:
+        windows.configure(args, env, cwd)
     try:
         proc, lifetime = await _spawn(args, cwd, env)
     except OSError as exc:
