@@ -1,0 +1,4 @@
+interface:
+  display_name: "Set up Nightwire"
+  short_description: "Connect a local agent to a private Discord channel"
+  default_prompt: "Use $nightwire-setup to get Nightwire running with Codex and check my first Discord thread."

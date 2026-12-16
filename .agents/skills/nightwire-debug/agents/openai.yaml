@@ -1,0 +1,4 @@
+interface:
+  display_name: "Debug Nightwire"
+  short_description: "Trace Discord, session, permission and release issues"
+  default_prompt: "Use $nightwire-debug to diagnose my Nightwire issue while preserving my existing threads."

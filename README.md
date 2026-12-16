@@ -4,6 +4,21 @@ Talk to local Codex and Claude Code sessions from a private Discord channel. Sta
 
 ![Simulated Nightwire demo showing how to browse saved Codex sessions with /sessions, resume one in a Discord thread and ask a follow-up question.](docs/nightwire-demo.gif)
 
+## Get help from your coding agent
+
+Open the Nightwire checkout in Codex or Claude Code. [AGENTS.md](AGENTS.md) maps the code and tests. The repository includes two skills.
+
+- [Nightwire setup](.agents/skills/nightwire-setup/SKILL.md) — Try `$nightwire-setup Help me connect Codex to my private Discord channel.`
+- [Nightwire debugging](.agents/skills/nightwire-debug/SKILL.md) — Try `$nightwire-debug My resumed thread is read-only. Keep its history intact.`
+
+In Claude Code use `/nightwire-setup` or `/nightwire-debug`. These are coding agent skills, separate from the bot’s Discord commands. Keep tokens out of chat.
+
+For a local diagnostic summary without connecting to Discord, run this from the checkout with Python 3.11+.
+
+```sh
+python3 -I -B .agents/skills/nightwire-debug/scripts/check.py
+```
+
 ## Connect Discord once
 
 1. Create a dedicated application in the [Discord Developer Portal](https://discord.com/developers/applications). On **Bot**, enable **Message Content Intent** and generate a bot token. Keep it private. Leave the Interactions Endpoint URL empty. Nightwire connects outbound over Discord's Gateway.
