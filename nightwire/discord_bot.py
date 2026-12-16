@@ -3,6 +3,7 @@
 import asyncio
 import io
 import logging
+from functools import partial
 from pathlib import Path
 from time import time
 from typing import Literal
@@ -198,7 +199,16 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         return True
 
     async def launch(
-        i, agent, project, prompt, topic, strategy="solo", session=None, notify=False, write=None
+        i,
+        agent,
+        project,
+        prompt,
+        topic,
+        strategy="solo",
+        session=None,
+        notify=False,
+        write=None,
+        name=None,
     ):
         if not await begin(i, "parent"):
             return
@@ -269,8 +279,15 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             )
         if strategy != "solo":
             title = f"{strategy.title()} · {title}"
-        suffix = " ".join(topic.split()) or i.created_at.strftime("%b %d %H:%M UTC")
-        name = f"{title} · {suffix}".encode("utf-16-le")[:200].decode("utf-16-le", "ignore")
+        if name is None:
+            suffix = " ".join(topic.split()) or i.created_at.strftime("%b %d %H:%M UTC")
+            name = f"{title} · {suffix}".encode("utf-16-le")[:200].decode("utf-16-le", "ignore")
+        else:
+            name = name.strip()
+            if not name or len(name.encode("utf-16-le")) > 200 or len(name.splitlines()) != 1:
+                raise UserError(
+                    "Choose a single-line thread name of 1–100 characters. Some emoji count twice."
+                )
         thread = await i.channel.create_thread(name=name, type=discord.ChannelType.public_thread)
         await thread.add_user(i.user)
         send = Card(thread, config, manager, notify=notify)
@@ -304,6 +321,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         agent="Defaults to Codex.",
         write="Allow edits across ~/Projects for this general chat. Requires general_writable and approvals.",
     )
+    @app_commands.describe(name="Exact name for a new thread. Overrides the generated title.")
     async def ask(
         interaction: discord.Interaction,
         prompt: str,
@@ -312,12 +330,16 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         topic: str = "",
         notify: bool = False,
         write: bool = False,
+        name: app_commands.Range[str, 1, 100] | None = None,
     ):
-        await launch(interaction, agent, project, prompt, topic, notify=notify, write=write)
+        await launch(
+            interaction, agent, project, prompt, topic, notify=notify, write=write, name=name
+        )
 
     @tree.command(
         guild=scope, description="Compare independent answers or have one agent review the other."
     )
+    @app_commands.describe(name="Exact name for a new thread. Overrides the generated title.")
     async def swarm(
         interaction: discord.Interaction,
         lead: Agent,
@@ -326,8 +348,9 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         prompt: str,
         topic: str = "",
         notify: bool = False,
+        name: app_commands.Range[str, 1, 100] | None = None,
     ):
-        await launch(interaction, lead, project, prompt, topic, strategy, notify=notify)
+        await launch(interaction, lead, project, prompt, topic, strategy, notify=notify, name=name)
 
     @tree.command(
         guild=scope, description="Connect a saved session. Close the terminal agent first."
@@ -338,14 +361,18 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         project="Optional project filter",
         write="Set editing access for this session, including its existing thread. Omit to keep defaults.",
     )
+    @app_commands.describe(name="Exact name for a new thread. Overrides the generated title.")
     async def resume(
         interaction: discord.Interaction,
         session: str,
         agent: Agent | None = None,
         project: str | None = None,
         write: bool | None = None,
+        name: app_commands.Range[str, 1, 100] | None = None,
     ):
-        await launch(interaction, agent, project, "", "Resumed", session=session, write=write)
+        await launch(
+            interaction, agent, project, "", "Resumed", session=session, write=write, name=name
+        )
 
     @tree.command(
         guild=scope,
@@ -387,11 +414,13 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         project="Limit to one project",
         query="Search by saved title, project or part of a session ID",
     )
+    @app_commands.describe(name="Exact name for a new thread. Overrides the generated title.")
     async def sessions(
         interaction: discord.Interaction,
         agent: Agent = "codex",
         project: str | None = None,
         query: str = "",
+        name: app_commands.Range[str, 1, 100] | None = None,
     ):
         if not await begin(interaction, "parent"):
             return
@@ -403,7 +432,11 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             )
             return
         view = session_browser.SessionBrowser(
-            manager, agent, rows, launch, lambda i: owner(i) and private_parent(i.channel, config)
+            manager,
+            agent,
+            rows,
+            partial(launch, name=name),
+            lambda i: owner(i) and private_parent(i.channel, config),
         )
         await interaction.edit_original_response(
             content=view.content, view=view, allowed_mentions=discord.AllowedMentions.none()

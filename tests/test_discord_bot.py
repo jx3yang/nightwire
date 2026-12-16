@@ -54,6 +54,22 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(options["allowed_mentions"].everyone)
         self.assertTrue(options["suppress_embeds"])
 
+    async def test_custom_name_overrides_topic_and_default_still_works(self):
+        await self.command("ask")(self.interaction, "hi", topic="ignored", name="Roblox 🏝️")
+        self.assertEqual(self.channel.create_thread.await_args.kwargs["name"], "Roblox 🏝️")
+        await self.command("swarm")(self.interaction, "codex", "demo", "review", "test", name="QA")
+        self.assertEqual(self.channel.create_thread.await_args.kwargs["name"], "QA")
+        await self.command("ask")(self.interaction, "hi", project="demo", topic="Login")
+        self.assertEqual(
+            self.channel.create_thread.await_args.kwargs["name"], "Codex · demo · Login"
+        )
+
+    async def test_invalid_name_before_creation(self):
+        for name in ("   ", "x" * 101, "one\ntwo", "🚀" * 51):
+            with self.assertRaisesRegex(UserError, "thread name"):
+                await self.command("ask")(self.interaction, "hello", name=name)
+        self.channel.create_thread.assert_not_awaited()
+
     async def test_reject_untrusted(self):
         for obj, key, bad in [
             (self.owner, "id", 5),

@@ -60,6 +60,10 @@ Use these as Discord slash command examples. Replace `app` with a configured ali
 
 **Compare** runs both agents read-only in parallel and preserves both conversations for follow-ups. **Review** runs the lead first and gives a fresh read-only reviewer the request, current working tree and up to 24,000 characters of the answer. Both providers receive the prompt and attachments. Only the lead can edit, and only if its project permits it. Each follow-up repeats the chosen strategy. Each agent consumes its own quota.
 
+### Name a new thread
+
+Use `/ask name:Roblox prompt:Review the inventory system` to create a thread called **Roblox**. The optional `name` also works on `/swarm`, `/resume` and `/sessions` (when you pick a session). It replaces the generated title, including any `topic` suffix. Omit it for automatic naming. Opening an already linked session keeps the existing thread name and permissions unless you explicitly change access.
+
 ### Follow up during a Codex turn
 
 In a solo Codex thread, send a normal text reply while work is running. For example, “Why that approach?” or “Keep the current schema.” Nightwire confirms when Codex accepts it into the active turn and forwards the next available Codex commentary update. A tool already running may need to finish before Codex responds. Check `/status` for **live replies**.

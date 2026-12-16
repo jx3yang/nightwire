@@ -90,6 +90,25 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.channel.create_thread.assert_awaited_once()
         self.assertIn("<#4>", self.i.edit_original_response.await_args.kwargs["content"])
 
+    async def test_named_resume_preserves_existing_thread_and_access(self):
+        self.enable_general()
+        sid = self.save("Existing", cwd=self.projects)
+        await self.resume(self.i, sid, write=True, name="Roblox")
+        self.assertEqual(self.channel.create_thread.await_args.kwargs["name"], "Roblox")
+        await self.resume(self.i, sid, name="Other")
+        self.channel.create_thread.assert_awaited_once()
+        self.thread.edit.assert_not_awaited()
+        self.assertTrue(self.manager._thread(4)["writable"])
+
+    async def test_named_picker_after_pagination(self):
+        for i in range(6):
+            self.save("Saved", i)
+        await self.command(self.i, name="Sandbox")
+        await self.view().children[-1].callback(self.i)
+        page = self.i.response.edit_message.await_args.kwargs["view"]
+        await page.children[0].callback(self.i)
+        self.assertEqual(self.channel.create_thread.await_args.kwargs["name"], "Sandbox")
+
     async def test_pagination_and_filters(self):
         ids = [self.save("🎉" * 100, i) for i in range(7)]
         outside = self.save("Outside", 99, self.other)
