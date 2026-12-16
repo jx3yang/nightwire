@@ -2,6 +2,8 @@
 
 Talk to local Codex and Claude Code sessions from a private Discord channel. Start one thread per task. You can have several going at once, including multiple conversations with the same agent.
 
+![Simulated Nightwire demo showing how to browse saved Codex sessions with /sessions, resume one in a Discord thread and ask a follow-up question.](docs/nightwire-demo.gif)
+
 ## Connect Discord once
 
 1. Create a dedicated application in the [Discord Developer Portal](https://discord.com/developers/applications). On **Bot**, enable **Message Content Intent** and generate a bot token. Keep it private. Leave the Interactions Endpoint URL empty. Nightwire connects outbound over Discord's Gateway.
