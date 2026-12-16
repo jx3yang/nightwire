@@ -1,4 +1,4 @@
-"""One local CLI turn per process. Only final answers and fixed progress labels leave here."""
+"""One local CLI turn per process. Emit public messages and fixed tool activity labels."""
 
 import asyncio
 import json
@@ -12,6 +12,10 @@ from pathlib import Path
 from uuid import UUID
 
 from .media import claude_content
+
+
+class Commentary(str):
+    """A public agent progress message, distinct from a transient activity label."""
 
 
 class RunnerError(RuntimeError):
@@ -222,8 +226,12 @@ async def run(
                 if kind == "thread.started":
                     current = event["thread_id"]
                 elif kind == "item.completed" and event["item"]["type"] == "agent_message":
-                    if event["item"]["text"].strip():
-                        answer = event["item"]["text"]
+                    item = event["item"]
+                    if item["text"].strip():
+                        if item.get("phase") == "commentary":
+                            await emit(Commentary(item["text"]))
+                        else:
+                            answer = item["text"]
                 elif kind == "turn.completed":
                     complete = True
                 elif kind == "turn.failed":

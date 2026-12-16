@@ -54,6 +54,19 @@ class TestCard(unittest.IsolatedAsyncioTestCase):
         self.guard = guard.start()
         self.addCleanup(guard.stop)
 
+    async def test_commentary_is_quiet_and_does_not_replace_controls(self):
+        await self.card.start("Codex")
+        await self.card.commentary("Update @everyone <@123>")
+        update = self.thread.send.await_args
+        self.assertTrue(update.kwargs["silent"])
+        self.assertTrue(update.kwargs["suppress_embeds"])
+        self.assertFalse(update.kwargs["allowed_mentions"].everyone)
+        self.assertFalse(update.kwargs["allowed_mentions"].users)
+        self.controls.stop.assert_not_called()
+        await self.card.stop()
+        await self.card.commentary("late")
+        self.assertEqual(self.thread.send.await_count, 2)
+
     async def test_single_card(self):
         await self.card.start("Codex")
         await self.card.progress("Inspecting…")

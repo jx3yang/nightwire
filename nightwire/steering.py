@@ -18,7 +18,6 @@ class Steering:
         self.request_id = 100
         self.disabled = False
         self.paused = False
-        self.commentary = False
 
     def start(self, proc, thread, turn):
         self.proc = proc
@@ -96,7 +95,6 @@ class Steering:
             await self.notice("Codex declined live input. Queued for the next turn.")
         elif isinstance(msg.get("result"), dict) and msg["result"].get("turnId") == self.turn:
             self.pending = None
-            self.commentary = True
             self.pump()
             await self.notice("↪ Added to the current Codex turn.")
         else:

@@ -241,6 +241,18 @@ class TurnCard:
         self.summary = text.removesuffix(" · Working…")
         await self._render("🟡 Working")
 
+    async def commentary(self, text):
+        for part in chunks(format_tables(text)):
+            if self.done:
+                return
+            self._guard()
+            await self.thread.send(
+                part,
+                silent=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+                suppress_embeds=True,
+            )
+
     async def progress(self, label):
         async with self._lock:
             if self.done or monotonic() - self.last_edit < 2:

@@ -110,6 +110,31 @@ class SteeringTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.m.live)
         self.assertFalse(self.m.pending_count(4))
 
+    async def test_public_updates_without_steering_before_final(self):
+        await self.start("""
+item('checking the project','commentary')
+out(method='item/completed',params=dict(threadId=sid,turnId='turn',item=dict(type='reasoning',text='PRIVATE')))
+out(method='item/completed',params=dict(threadId=sid,turnId='other',item=dict(type='agentMessage',phase='commentary',text='PRIVATE')))
+out(method='item/started',params=dict(threadId=sid,turnId='turn',item=dict(type='commandExecution',command='PRIVATE',commandActions=[dict(type='search',query='PRIVATE')])))
+out(method='item/completed',params=dict(threadId=sid,turnId='turn',item=dict(type='commandExecution',aggregatedOutput='PRIVATE',exitCode=0)))
+item('running the tests','commentary')
+wait('finish')
+done()
+""")
+        await self.wait(
+            lambda: any("running the tests" in c.args[0] for c in self.card.await_args_list)
+        )
+        self.assertFalse(self.task.done())
+        messages = [c.args[0] for c in self.card.await_args_list]
+        self.assertEqual(
+            [m.splitlines()[-1] for m in messages if "· Update" in m],
+            ["checking the project", "running the tests"],
+        )
+        self.assertIn("Searching files…", messages)
+        self.assertNotIn("PRIVATE", str(messages))
+        await self.finish()
+        self.assertEqual(self.card.await_args.args[0], "final")
+
     async def test_two_replies_and_update_before_completion(self):
         await self.start("""
 for _ in range(2):

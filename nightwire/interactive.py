@@ -7,7 +7,15 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from .media import claude_content
-from .runners import RunnerError, _command, _progress, _session_id, _spawn, _stop
+from .runners import (
+    Commentary,
+    RunnerError,
+    _command,
+    _progress,
+    _session_id,
+    _spawn,
+    _stop,
+)
 
 Ask = Callable[[str, list[str]], Awaitable[str | None]]
 DENIED = "Request denied or unavailable. Ask the owner in a normal reply."
@@ -283,17 +291,43 @@ async def _codex(
                     pending.extend(item["questions"])
                 if item["text"].strip() and item.get("phase") != "commentary":
                     answer = item["text"]
-                elif item["text"].strip() and steering and steering.commentary:
-                    steering.commentary = False
-                    await steering.notice("🔷 **Codex · Update**\n" + item["text"])
-            if method == "item/started":
+                elif item["text"].strip():
+                    await emit(Commentary(item["text"]))
+            elif method == "turn/plan/updated":
+                plan = params.get("plan") or []
+                if plan:
+                    done = sum(step.get("status") == "completed" for step in plan)
+                    await emit(f"Plan · {done} of {len(plan)} steps done")
+            elif method == "item/started":
+                item = params["item"]
                 label = {
                     "commandExecution": "Running a command…",
                     "fileChange": "Editing files…",
                     "webSearch": "Searching the web…",
-                }.get(params["item"]["type"])
+                    "mcpToolCall": "Using a tool…",
+                    "collabAgentToolCall": "Working with another agent…",
+                }.get(item["type"])
+                if item["type"] == "commandExecution":
+                    # Only use the action category. Commands and arguments may contain secrets.
+                    actions = item.get("commandActions") or []
+                    if len(actions) == 1:
+                        label = {
+                            "read": "Reading a file…",
+                            "listFiles": "Listing files…",
+                            "search": "Searching files…",
+                        }.get(actions[0].get("type"), label)
                 if label:
                     await emit(label)
+            elif method == "item/completed":
+                item = params["item"]
+                if item["type"] == "commandExecution":
+                    await emit(
+                        "Checking command results…"
+                        if item.get("exitCode") == 0
+                        else "Reviewing command output…"
+                    )
+                elif item["type"] == "fileChange":
+                    await emit("Checking edits…")
     raise RunnerError("Codex interactive session failed. Check CLI version and login.")
 
 

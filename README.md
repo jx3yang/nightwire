@@ -82,7 +82,7 @@ Use `/ask name:Roblox prompt:Review the inventory system` to create a thread cal
 
 ### Follow up during a Codex turn
 
-In a solo Codex thread, send a normal text reply while work is running. For example, “Why that approach?” or “Keep the current schema.” Nightwire confirms when Codex accepts it into the active turn and forwards the next available Codex commentary update. A tool already running may need to finish before Codex responds. Check `/status` for **live replies**.
+In a solo Codex thread, send a normal text reply while work is running. For example, “Why that approach?” or “Keep the current schema.” Nightwire confirms when Codex accepts it into the active turn. Codex progress notes appear automatically as quiet messages in the thread, even before you reply. The status card shows tool activity and plan progress when available. A tool already running may need to finish before Codex responds. Check `/status` for **live replies**.
 
 Interactive Codex threads support this automatically. To enable it for other solo Codex threads, including read-only chats and resumed sessions, set `codex_steering = true` above `[projects]` in config.toml and restart. This uses the [Codex app server](https://developers.openai.com/codex/app-server/) with local CLI configuration. Review [interactive permissions](docs/interactive.md) first. Write access stays within the original thread’s scope. **Follow-ups in an approved writable turn share its approval.**
 

@@ -506,6 +506,15 @@ class Manager(Backlog):
                     options["steering"] = self.live[tid]
 
             async def emit(label):
+                if isinstance(label, runners.Commentary):
+                    try:
+                        async with asyncio.timeout(5):
+                            await deliver(
+                                send, "commentary", f"**{icons.AGENTS[agent]} · Update**\n{label}"
+                            )
+                    except Exception as exc:
+                        log.warning("Could not deliver agent update (%s)", type(exc).__name__)
+                    return
                 await progress(f"{agent.title()} · {label}" if strategy != "solo" else label)
 
             return await runner(agent, Path(row["cwd"]), text, previous, emit, **options)

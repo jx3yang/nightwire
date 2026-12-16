@@ -69,6 +69,23 @@ print({stream!r}, flush=True)
         await run("codex", self.cwd, PROMPT, None, self.emit, network=True)
         self.assertNotIn("sandbox_workspace_write.network_access=true", self.args())
 
+    async def test_codex_commentary_is_separate_from_final(self):
+        self.fake(
+            "codex",
+            [
+                {"type": "thread.started", "thread_id": SID},
+                {
+                    "type": "item.completed",
+                    "item": {"type": "agent_message", "phase": "commentary", "text": "Update"},
+                },
+                {"type": "item.completed", "item": {"type": "reasoning", "text": "PRIVATE"}},
+                {"type": "item.completed", "item": {"type": "agent_message", "text": "Answer"}},
+                {"type": "turn.completed"},
+            ],
+        )
+        self.assertEqual(await run("codex", self.cwd, PROMPT, None, self.emit), (SID, "Answer"))
+        self.emit.assert_awaited_once_with("Update")
+
     async def test_claude(self):
         self.fake(
             "claude",
