@@ -9,7 +9,7 @@ When the agent sends a structured question, pick one of the displayed choices. E
 | Codex | One entire writable turn, including commands and edits in the workspace sandbox. Declining stops that turn. Nightwire refuses native sandbox escalations. |
 | Claude Code | One restricted Edit or Write permission request within the project. The prompt shows the file path and omits contents. Claude's managed policy may allow some operations without a prompt. |
 
-The ordinary read-only setting still allows access to readable data. Use only trusted repositories, CLI configuration, and a dedicated account free of sensitive data. The Codex app-server loads local config, including configured MCP integrations. Disable external tools locally before using this mode. Nightwire disables Codex hooks and plugins via CLI flags. Claude runs with restricted tools. Ordinary final replies still work if a model asks questions as text.
+The ordinary read-only setting still allows access to readable data. Use only trusted repositories, CLI configuration, and a dedicated account free of sensitive data. The Codex app-server loads local config, including configured MCP integrations. Disable external tools locally before using this mode. Nightwire disables Codex hooks and plugins via CLI flags. It requests network-off workspace writes when starting or resuming a thread and checks the returned sandbox before sending the prompt. This override leaves the terminal CLI configuration unchanged. Claude runs with restricted tools. Ordinary final replies still work if a model asks questions as text.
 
 ## Live Codex replies
 

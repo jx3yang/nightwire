@@ -170,6 +170,17 @@ async def _codex(
                     "approvalPolicy": "never",
                     "sandbox": "workspace-write" if writable else "read-only",
                 }
+                if writable:
+                    # thread/start and thread/resume apply local defaults before
+                    # turn/start. Pin the same restrictions at both boundaries.
+                    settings["config"] = {
+                        "sandbox_workspace_write": {
+                            "network_access": False,
+                            "writable_roots": [],
+                            "exclude_tmpdir_env_var": True,
+                            "exclude_slash_tmp": True,
+                        }
+                    }
                 if model:
                     settings["model"] = model
                 if session:
@@ -178,14 +189,18 @@ async def _codex(
             elif expected == 2:
                 current = _session_id(result["thread"]["id"])
                 sb = result["sandbox"]
-                if (
-                    (session and session != current)
-                    or result["approvalPolicy"] != "never"
-                    or Path(result["cwd"]).resolve() != cwd.resolve()
-                    or sb["type"] != ("workspaceWrite" if writable else "readOnly")
-                    or sb["networkAccess"]
-                ):
-                    raise RunnerError("Codex returned unexpected session or sandbox settings.")
+                if session and session != current:
+                    raise RunnerError("Codex returned a different session. No prompt sent.")
+                if result["approvalPolicy"] != "never":
+                    raise RunnerError("Codex returned a different approval policy. No prompt sent.")
+                if Path(result["cwd"]).resolve() != cwd.resolve():
+                    raise RunnerError("Codex returned a different workspace. No prompt sent.")
+                if sb["type"] != ("workspaceWrite" if writable else "readOnly"):
+                    raise RunnerError("Codex returned a different sandbox mode. No prompt sent.")
+                if sb.get("networkAccess") is not False:
+                    raise RunnerError(
+                        "Codex did not confirm network access was disabled. No prompt sent."
+                    )
                 sandbox = {"type": sb["type"], "networkAccess": False}
                 if writable:
                     sandbox.update(

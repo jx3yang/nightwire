@@ -79,6 +79,7 @@ assert read()["method"] == "initialized"
 req = read()
 assert req["method"] == "thread/resume" and req["params"]["threadId"] == sid
 assert req["params"]["sandbox"] == "workspace-write"
+assert req["params"]["config"]["sandbox_workspace_write"]["network_access"] is False
 send(id=2,result=dict(thread=dict(id=sid),approvalPolicy="never",cwd=os.getcwd(),
                       sandbox=dict(type="workspaceWrite",networkAccess=False)))
 turn = read()["params"]
@@ -92,6 +93,54 @@ send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="t",status="c
         self.assertEqual(await self.execute("codex", writable=True), (SID, "OK"))
         self.ask.assert_awaited_once()
         self.assertEqual(self.ask.await_args.args[1], ["Deny", "Allow once"])
+
+    async def test_new_writable_thread_overrides_network_default(self):
+        self.ask.return_value = "Allow once"
+        self.executable(
+            "codex",
+            """
+read()
+send(id=1,result={})
+read()
+req = read()
+assert req["method"] == "thread/start"
+cfg = req["params"]["config"]["sandbox_workspace_write"]
+assert cfg["writable_roots"] == []
+assert cfg["exclude_tmpdir_env_var"] and cfg["exclude_slash_tmp"]
+send(id=2,result=dict(thread=dict(id=sid),approvalPolicy="never",cwd=os.getcwd(),
+                      sandbox=dict(type="workspaceWrite",networkAccess=cfg.get("network_access",True))))
+turn=read()["params"]
+assert turn["sandboxPolicy"] == dict(type="workspaceWrite",networkAccess=False,
+    writableRoots=[os.getcwd()],excludeTmpdirEnvVar=True,excludeSlashTmp=True)
+send(id=3,result=dict(turn=dict(id="t")))
+send(method="item/completed",params=dict(threadId=sid,turnId="t",item=dict(type="agentMessage",text="OK")))
+send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="t",status="completed")))
+""",
+        )
+        result = await api.run(
+            "codex", self.cwd, "hello", None, self.emit, ask=self.ask, writable=True
+        )
+        self.assertEqual(result, (SID, "OK"))
+
+    async def test_network_mismatch_never_sends_prompt(self):
+        self.ask.return_value = "Allow once"
+        self.executable(
+            "codex",
+            """
+read()
+send(id=1,result={})
+read()
+read()
+send(id=2,result=dict(thread=dict(id=sid),approvalPolicy="never",cwd=os.getcwd(),
+                      sandbox=dict(type="workspaceWrite",networkAccess=True)))
+""",
+        )
+        with patch.object(api, "_send", wraps=api._send) as send:
+            with self.assertRaisesRegex(api.RunnerError, "network access"):
+                await self.execute("codex", writable=True)
+            self.assertNotIn(
+                "turn/start", [call.args[1].get("method") for call in send.await_args_list]
+            )
 
     async def test_claude(self):
         self.executable(
