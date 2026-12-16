@@ -47,7 +47,7 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(self.run.await_args.kwargs["writable"])
 
-    async def test_same_directory_writers_overlap_up_to_capacity(self):
+    async def test_independent_writers_start_without_waiting_for_other_threads(self):
         self.manager.config = Config(1, 2, 3, {"app": self.folder}, frozenset({"app"}))
         started = asyncio.Queue()
         release = asyncio.Event()
@@ -59,21 +59,22 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             return session or f"session-{prompt}", "done"
 
         self.run.side_effect = hold
-        for tid in range(1, 6):
+        tids = range(1, 13)
+        for tid in tids:
             await self.manager.start(tid, "codex", "app", str(tid), self.send)
         await self.manager.reply(1, "follow-up", self.send)
         tasks = list(self.manager.tasks.values())
         try:
             async with asyncio.timeout(2):
-                first = {await started.get() for _ in range(4)}
-            self.assertEqual(first, {"1", "2", "3", "4"})
+                first = {await started.get() for _ in tids}
+            self.assertEqual(first, {str(tid) for tid in tids})
             self.assertTrue(started.empty())
-            self.assertIn("waiting for a free slot", self.manager.status(5))
             self.assertEqual(self.manager.pending_count(1), 1)
         finally:
             release.set()
             await asyncio.gather(*tasks)
-        self.assertEqual({started.get_nowait(), started.get_nowait()}, {"5", "follow-up"})
+        self.assertEqual(started.get_nowait(), "follow-up")
+        self.assertTrue(started.empty())
         follow = next(c for c in self.run.await_args_list if c.args[2] == "follow-up")
         self.assertEqual(follow.args[3], "session-1")
 

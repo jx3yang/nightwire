@@ -38,7 +38,6 @@ class Manager(Backlog):
         self.open_queue()
         self.live: dict[int, Steering] = {}
         self.started: dict[int, float] = {}
-        self.slots = asyncio.Semaphore(4)
         self.closed = False
         self.terminating: set[int] = set()
 
@@ -542,51 +541,43 @@ class Manager(Backlog):
         try:
             while self.pending_count(tid) and not self.draining:
                 self.record(tid, "Queued")
-                async with self.slots:
-                    if self.draining:
-                        return
-                    # A terminal may have reclaimed the conversation while this reply
-                    # waited for capacity or while the bot was restarting.
-                    if history.codex_busy(row["agent"], session):
-                        self.record(tid, "Queue held")
-                        notify = next(iter(self.queues[tid].values()))
-                        await notify(
-                            f"{history.CODEX_BUSY} Replies saved. Then use /queue resume:True."
-                        )
-                        return False
-                    item = self._take(tid)
-                    if not item:
-                        self.record(tid, "Idle")
-                        return
-                    prompt, send = item
-                    in_flight = True
-                    self.started[tid] = monotonic()
-                    mode = self.access_label(row) if writable else "read-only"
-                    if hasattr(type(send), "identity"):
-                        send.identity(row["agent"], prefs["strategy"])
-                    if (
-                        row["agent"] == "codex"
-                        and prefs["strategy"] == "solo"
-                        and (
-                            self.config.codex_steering or row["project"] in self.config.interactive
-                        )
-                    ):
-                        self.live[tid] = Steering(self, tid, send)
-                        # Do not add instructions before the owner sees the write prompt.
-                        self.live[tid].paused = bool(
-                            writable and self.permission_mode(row) == "ask"
-                        )
-                    await deliver(
-                        send, "start", f"**{row['agent']}** · {row['project']} · {mode} · Working…"
+                # A terminal may have reclaimed the session while this reply was queued.
+                if history.codex_busy(row["agent"], session):
+                    self.record(tid, "Queue held")
+                    notify = next(iter(self.queues[tid].values()))
+                    await notify(
+                        f"{history.CODEX_BUSY} Replies saved. Then use /queue resume:True."
                     )
-                    async with asyncio.timeout(1800):
-                        session, answer = await self._turn(row, prompt, session, send)
-                    self.live.pop(tid, None)
-                    self.db.execute("UPDATE threads SET session=? WHERE id=?", (session, str(tid)))
-                    await deliver(send, "finish", answer or "Finished without a text response.")
-                    self.record(tid, "Done")
-                    in_flight = False
-                    self.started.pop(tid)
+                    return False
+                item = self._take(tid)
+                if not item:
+                    self.record(tid, "Idle")
+                    return
+                prompt, send = item
+                in_flight = True
+                self.started[tid] = monotonic()
+                mode = self.access_label(row) if writable else "read-only"
+                if hasattr(type(send), "identity"):
+                    send.identity(row["agent"], prefs["strategy"])
+                if (
+                    row["agent"] == "codex"
+                    and prefs["strategy"] == "solo"
+                    and (self.config.codex_steering or row["project"] in self.config.interactive)
+                ):
+                    self.live[tid] = Steering(self, tid, send)
+                    # Do not add instructions before the owner sees the write prompt.
+                    self.live[tid].paused = bool(writable and self.permission_mode(row) == "ask")
+                await deliver(
+                    send, "start", f"**{row['agent']}** · {row['project']} · {mode} · Working…"
+                )
+                async with asyncio.timeout(1800):
+                    session, answer = await self._turn(row, prompt, session, send)
+                self.live.pop(tid, None)
+                self.db.execute("UPDATE threads SET session=? WHERE id=?", (session, str(tid)))
+                await deliver(send, "finish", answer or "Finished without a text response.")
+                self.record(tid, "Done")
+                in_flight = False
+                self.started.pop(tid)
         except asyncio.CancelledError:
             if tid in self.terminating:
                 raise
@@ -637,8 +628,6 @@ class Manager(Backlog):
         state = state[0] if state else "Idle"
         if thread_id in self.started:
             state += f" for {int(monotonic() - self.started[thread_id])}s"
-        elif thread_id in self.tasks and state == "Queued" and self.slots.locked():
-            state += " · waiting for a free slot"
         elif thread_id not in self.tasks:
             state = f"Idle · {state}" if state != "Idle" else state
         prefs = self.prefs(thread_id)
