@@ -137,7 +137,23 @@ Account limits come from the signed-in [Codex app server](https://developers.ope
 
 Nightwire listens for thread deletions and checks uncached threads at startup and every five minutes. A confirmed deletion clears queued messages, schedules, thread settings, activity and session mappings. Local CLI history and existing edits remain. Reopening a closed thread does not restart the agent. Use /resume in the parent channel to reconnect saved history.
 
-Each thread can have up to five pending follow-ups. Nightwire places no cap on concurrent threads, even when they can all edit the same directory. Host resources and provider rate limits can still affect response times. Separate threads share the files and Git index in a checkout. Use separate worktrees for overlapping edits or Git operations. Turns time out after 30 minutes. Pending prompts and images are stored in the local sessions database until claimed or discarded. Ordinary turn failures clear follow-ups. A graceful restart drains active turns and resumes pending replies after checking permissions. Interrupted turns are never replayed automatically. Check `/board inbox:True`, then inspect `/queue` and use `/queue resume:True` or `/stop`. Messages sent while disconnected may be missed.
+Each thread can have up to five pending follow-ups. Nightwire places no cap on concurrent threads, even when they can all edit the same directory. Host resources and provider rate limits can still affect response times. Separate threads share the files and Git index in a checkout. Use separate worktrees for overlapping edits or Git operations. Turns time out after 30 minutes. Pending prompts and images are stored in the local sessions database until claimed or discarded. Failed turns leave pending follow-ups available for review. A graceful restart drains active turns and resumes pending replies after checking permissions. Interrupted turns are never replayed automatically. Check `/board inbox:True`, then inspect `/queue` and use `/queue resume:True` or `/stop`.
+
+### Sleep, reconnects and overnight work
+
+Nightwire automatically requests that the host stay awake while agents are working. One request covers all active threads. It releases when the last agent finishes, fails, stops or waits for a Discord decision. The display can turn off. This leaves your usual power settings in place.
+
+| Command | What it does |
+| --- | --- |
+| `/awake test:True` | Checks that the host accepts a temporary sleep request. Run this before the first overnight job. |
+| `/awake` | Shows whether a request is active, idle, starting, unavailable or disabled. |
+| `/awake enabled:False` | Disables automatic sleep prevention across threads. Use `True` to re-enable it. The choice survives restarts. |
+| `/health` | Shows the power request, last history scan, number of recovered messages and threads needing a retry. |
+| `/recover` | Checks linked threads for missed owner replies immediately. |
+
+Windows under WSL uses [SetThreadExecutionState](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate) through Windows PowerShell. Native Linux uses systemd-inhibit and macOS uses caffeinate. Leave the lid open. Closing it, selecting sleep or a low battery can still suspend the computer. A sleeping machine cannot wake itself in response to Discord. Normal turn timeouts and approval deadlines still apply.
+
+Nightwire checks private thread history on startup, after reconnects, on detecting a sleep gap and about once a minute. It can recover normal owner messages and supported attachments that Discord still retains. It cannot reconstruct offline slash commands or button clicks. On first installation of this feature, tracking starts at startup so old messages cannot unexpectedly execute. See [recovery behavior](docs/maintenance.md#recovering-missed-replies).
 
 Schedules are checked every 30 seconds while connected. A thread has one schedule. New schedules replace old ones. A missed interval leads to one catch-up run when the thread is idle. The scheduler consumes the run before launching it to avoid duplicates after a crash. /stop does not cancel future runs. Scheduled prompts are stored in plaintext in the local SQLite database. Only schedule work you are comfortable sending to the model later.
 

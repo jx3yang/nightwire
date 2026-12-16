@@ -1,0 +1,151 @@
+"""Reconcile gateway events with Discord history without replaying claimed work."""
+
+import asyncio
+import logging
+from time import time
+from weakref import WeakValueDictionary
+
+import discord
+
+from .presentation import AttachmentError, with_attachments
+from .state import UserError
+
+log = logging.getLogger(__name__)
+
+
+class Inbox:
+    def __init__(self, client):
+        self.client = client
+        self.manager = client.manager
+        self.wake = asyncio.Event()
+        self.scanning = asyncio.Lock()
+        self.locks = WeakValueDictionary()
+        self.last_scan = None
+        self.failed = set()
+        self.recovered = 0
+
+    def status(self):
+        last = f"<t:{self.last_scan}:R>" if self.last_scan else "pending"
+        held = " ".join(f"<#{tid}>" for tid in sorted(self.failed)[:6])
+        return (
+            f"History check · {last} · {self.recovered} recovered since startup"
+            f" · {len(self.failed)} threads awaiting retry {held}"
+        )
+
+    def eligible(self, message):
+        from .discord_bot import valid_thread
+
+        cfg = self.client.config
+        return (
+            message.author.id == cfg.owner_id
+            and not message.author.bot
+            and message.webhook_id is None
+            and message.type in (discord.MessageType.default, discord.MessageType.reply)
+            and valid_thread(message.channel, cfg)
+        )
+
+    async def accept(self, message, *, recovered=False):
+        if not self.eligible(message):
+            return False
+        tid = message.channel.id
+        mid = getattr(message, "id", None)
+        m = self.manager
+        async with self.locks.setdefault(tid, asyncio.Lock()):
+            if mid is not None and m.seen(tid, mid):
+                return False
+            send = self.client.card(message.channel)
+            try:
+                prompt = await with_attachments(
+                    message.content,
+                    message.attachments,
+                    voice_model=getattr(self.client.config, "voice_model", None),
+                )
+            except AttachmentError as exc:
+                await send(str(exc))
+                if mid is not None:
+                    m.receipt(tid, mid)
+                return False
+            if not self.eligible(message):
+                raise UserError("Thread access changed. Check /status.")
+            await m.reply(
+                tid,
+                prompt,
+                send,
+                steer=not recovered and not message.attachments,
+                mid=mid,
+                recovered=recovered,
+            )
+            return True
+
+    async def scan_thread(self, tid):
+        from .discord_bot import valid_thread
+
+        m = self.manager
+        cursor = m.cursor(tid)
+        if cursor is None:
+            return 0
+        thread = self.client.get_channel(tid) or await self.client.fetch_channel(tid)
+        if not valid_thread(thread, self.client.config) or thread.id != tid or thread.locked:
+            raise UserError("Cannot check thread history.")
+        count = 0
+        scanned = 0
+        async for message in thread.history(
+            after=discord.Object(id=cursor), oldest_first=True, limit=100
+        ):
+            if m.closed or m.draining or m.cursor(tid) is None:
+                break
+            if message.channel.id != tid or not valid_thread(message.channel, self.client.config):
+                raise UserError("Thread access changed.")
+            if await self.accept(message, recovered=True):
+                count += 1
+                self.recovered += 1
+            m.advance(tid, message.id)
+            scanned += 1
+        if scanned == 100:
+            self.wake.set()
+        return count
+
+    async def scan(self):
+        from .discord_bot import private_parent
+
+        async with self.scanning:
+            cfg = self.client.config
+            if not private_parent(self.client.get_channel(cfg.channel_id), cfg):
+                raise UserError("Check private parent access.")
+            m = self.manager
+            if m.closed or m.draining:
+                return 0
+            failed = set(await m.recover(self.client, retry=True))
+            before = self.recovered
+            for tid in m.thread_ids():
+                if m.closed or m.draining:
+                    break
+                try:
+                    async with asyncio.timeout(30):
+                        await self.scan_thread(tid)
+                except Exception as exc:
+                    failed.add(tid)
+                    log.warning("History check deferred (%s)", type(exc).__name__)
+            self.failed = failed
+            self.last_scan = int(time())
+            return self.recovered - before
+
+    async def watch(self):
+        await self.client.maintenance.booted.wait()
+        # Wall time advances during laptop suspend even on platforms where
+        # asyncio's monotonic clock pauses. REST also works during gateway resume.
+        last = next_scan = 0
+        while True:
+            now = time()
+            if self.wake.is_set() or now >= next_scan or not 0 <= now - last < 15:
+                self.wake.clear()
+                try:
+                    await self.scan()
+                except Exception as exc:
+                    log.warning("Inbox check deferred (%s)", type(exc).__name__)
+                next_scan = time() + 60
+            last = time()
+            try:
+                await asyncio.wait_for(self.wake.wait(), 5)
+            except TimeoutError:
+                pass

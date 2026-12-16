@@ -27,6 +27,8 @@ with (home / 'events').open('a') as stream:
         trial=os.getenv('NIGHTWIRE_TRIAL'), control=str(control), pid=os.getpid(),
         notice=json.loads(notice.read_text()) if notice.exists() else None)
     stream.write(json.dumps(event) + '\\n')
+if next_action == 'offline':
+    raise SystemExit(76)
 if next_action == 'crash':
     raise SystemExit(1)
 if next_action == 'stall':
@@ -136,6 +138,11 @@ class SupervisorTests(unittest.TestCase):
         rows = self.run_actions("update", "die", "die", "exit")
         self.assertEqual(rows[-1]["release"], rows[0]["release"])
         self.assertEqual(rows[-1]["notice"]["outcome"], "rollback")
+
+    def test_offline_retries_outlast_crash_budget(self):
+        rows = self.run_actions(*(["offline"] * 6), "exit")
+        self.assertEqual(len(rows), 7)
+        self.assertEqual({row["release"] for row in rows}, {self.initial.name})
 
     def test_crash_budget_and_cold_start(self):
         self.s.state.unlink()

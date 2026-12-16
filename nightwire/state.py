@@ -22,6 +22,8 @@ class State:
         CREATE TABLE IF NOT EXISTS prefs (
             tid TEXT PRIMARY KEY, model TEXT, effort TEXT, persona TEXT DEFAULT 'default',
             notify INTEGER DEFAULT 0, strategy TEXT DEFAULT 'solo');
+        CREATE TABLE IF NOT EXISTS power_preferences (
+            owner TEXT PRIMARY KEY, enabled INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS codex_defaults (
             owner TEXT, guild TEXT, channel TEXT, mode TEXT NOT NULL,
             PRIMARY KEY(owner, guild, channel));

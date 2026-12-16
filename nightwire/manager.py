@@ -10,6 +10,7 @@ from .backlog import Backlog, Send
 from .config import GENERAL, GENERAL_WRITE, Config
 from .history import SavedSession
 from .media import Screenshot
+from .power import Power
 from .state import PERSONAS, UserError
 from .steering import Steering
 
@@ -34,6 +35,10 @@ class Manager(Backlog):
             id TEXT PRIMARY KEY, owner TEXT, agent TEXT, project TEXT,
             cwd TEXT, writable INTEGER, session TEXT)""")
         self.initialize()
+        power = self.db.execute(
+            "SELECT enabled FROM power_preferences WHERE owner=?", (str(config.owner_id),)
+        ).fetchone()
+        self.power = Power(enabled=power is None or bool(power[0]))
         self.tasks: dict[int, asyncio.Task] = {}
         self.open_queue()
         self.live: dict[int, Steering] = {}
@@ -41,6 +46,14 @@ class Manager(Backlog):
         self.active_network: dict[int, bool] = {}
         self.closed = False
         self.terminating: set[int] = set()
+
+    def keep_awake(self, enabled):
+        self.db.execute(
+            "INSERT OR REPLACE INTO power_preferences VALUES (?,?)",
+            (str(self.config.owner_id), enabled),
+        )
+        self.power.enabled = enabled
+        self.power.changed.set()
 
     def _owned(self, thread_id):
         if self.closed:
@@ -367,6 +380,7 @@ class Manager(Backlog):
             and (default := self.codex_default())
         ):
             self.permissions(thread_id, default, explicit=False)
+        self.reset_cursor(thread_id)
         self.record(thread_id, "Idle")
 
     async def start(
@@ -385,14 +399,38 @@ class Manager(Backlog):
         self.bind(thread_id, agent, project, strategy=strategy, mode=mode)
         await self.reply(thread_id, prompt, send)
 
-    async def reply(self, thread_id: int, prompt: str | Screenshot, send: Send, *, steer=False):
+    async def reply(
+        self,
+        thread_id: int,
+        prompt: str | Screenshot,
+        send: Send,
+        *,
+        steer=False,
+        mid=None,
+        recovered=False,
+    ):
         row = self._validate(thread_id)
+        if mid is not None and self.seen(thread_id, mid):
+            return
         if not (prompt.text if isinstance(prompt, Screenshot) else prompt).strip():
             raise UserError("Please enter a text prompt.")
         active = self.tasks.get(thread_id)
         count = self.pending_count(thread_id)
         if not active and not count and history.codex_busy(row["agent"], row["session"]):
             raise UserError(f"{history.CODEX_BUSY} Then resend your message here.")
+        if recovered and not active and not self.draining:
+            state = self.db.execute(
+                "SELECT state FROM activity WHERE tid=?", (str(thread_id),)
+            ).fetchone()
+            if state and state[0] in ("Interrupted by restart", "Failed"):
+                if count >= 5:
+                    raise UserError("Queue full. Check /queue.")
+                self._enqueue(thread_id, row, prompt, send, mid=mid)
+                if not count:
+                    await send(
+                        "Recovered a missed reply after an interrupted or failed turn. Review /queue, then /queue resume:True or /stop."
+                    )
+                return
         if count and not active and not self.draining:
             raise UserError("Pending replies held. Review /queue and resume or /stop first.")
         live = self.live.get(thread_id)
@@ -400,7 +438,7 @@ class Manager(Backlog):
             count += 1
         if (active and (active.cancelling() or thread_id not in self.queues)) or count >= 5:
             raise UserError("Busy. Try again in a moment.")
-        seq = self._enqueue(thread_id, row, prompt, send)
+        seq = self._enqueue(thread_id, row, prompt, send, mid=mid)
         if (
             steer
             and isinstance(prompt, str)
@@ -464,6 +502,7 @@ class Manager(Backlog):
                     )
 
         async def invoke(agent, text, previous, writable):
+            work = object()
             options = {"writable": writable}
             if agent == "codex" and writable and self.active_network.get(tid):
                 options["network"] = True
@@ -479,6 +518,7 @@ class Manager(Backlog):
                 runner = interactive.run
 
                 async def ask(question, choices):
+                    self.power.busy(work, False)
                     async with waiting:
                         self.record(tid, "Needs input")
                         live = self.live.get(tid)
@@ -498,6 +538,7 @@ class Manager(Backlog):
                             if live:
                                 live.paused = False
                             self.record(tid, "Running")
+                            self.power.busy(work, True)
 
                 options["ask"] = ask
                 if agent == "codex":
@@ -517,7 +558,11 @@ class Manager(Backlog):
                     return
                 await progress(f"{agent.title()} · {label}" if strategy != "solo" else label)
 
-            return await runner(agent, Path(row["cwd"]), text, previous, emit, **options)
+            self.power.busy(work, True)
+            try:
+                return await runner(agent, Path(row["cwd"]), text, previous, emit, **options)
+            finally:
+                self.power.busy(work, False)
 
         persona = PERSONAS[prefs["persona"]]
         text = f"{persona}\n\n{prompt}" if persona else prompt
@@ -591,12 +636,10 @@ class Manager(Backlog):
                         f"{history.CODEX_BUSY} Replies saved. Then use /queue resume:True."
                     )
                     return False
-                item = self._take(tid)
-                if not item:
-                    self.record(tid, "Idle")
-                    return
-                prompt, send = item
-                in_flight = True
+                # Keep the request durable until Discord accepts the working card.
+                # A dead connection here is safe to retry, before any agent is run.
+                seq = self.head(tid)
+                send = self.queues[tid][seq]
                 self.started[tid] = monotonic()
                 # Keep one policy for the whole turn, including live follow-ups.
                 self.active_network[tid] = bool(
@@ -613,9 +656,22 @@ class Manager(Backlog):
                     self.live[tid] = Steering(self, tid, send)
                     # Do not add instructions before the owner sees the write prompt.
                     self.live[tid].paused = bool(writable and self.permission_mode(row) == "ask")
-                await deliver(
-                    send, "start", f"**{row['agent']}** · {row['project']} · {mode} · Working…"
-                )
+                try:
+                    await deliver(
+                        send, "start", f"**{row['agent']}** · {row['project']} · {mode} · Working…"
+                    )
+                except Exception as exc:
+                    log.warning("Start delivery deferred (%s)", type(exc).__name__)
+                    self.queues.pop(tid, None)
+                    self.record(tid, "Queue held")
+                    return False
+                if self.head(tid) != seq:
+                    # A queue action may have removed the prompt during delivery.
+                    self.live.pop(tid, None)
+                    await deliver(send, "stop")
+                    continue
+                prompt, send = self._take(tid)
+                in_flight = True
                 async with asyncio.timeout(1800):
                     session, answer = await self._turn(row, prompt, session, send)
                 self.live.pop(tid, None)
@@ -645,9 +701,6 @@ class Manager(Backlog):
             if live := self.live.pop(tid, None):
                 await live.uncertain()
             queued = self.pending_count(tid)
-            preserve = self.draining or self.closed or not in_flight
-            if not preserve:
-                self._clear(tid)
             self.record(tid, "Failed")
             log.error("Thread %s failed (%s)", tid, type(exc).__name__)
             reason = "Turn failed. Check the local service."
@@ -658,7 +711,7 @@ class Manager(Backlog):
             if not in_flight:
                 return False
             if queued:
-                reason += " Queued replies held." if preserve else " Queued replies cleared."
+                reason += " Queued replies held. Review /queue, then /queue resume:True or /stop."
             try:
                 await deliver(send, "fail", reason)
             except Exception as delivery_error:
@@ -698,6 +751,7 @@ class Manager(Backlog):
         task = self.tasks.get(thread_id)
         count = self.pending_count(thread_id)
         self._clear(thread_id)
+        self.reset_cursor(thread_id)
         if not task:
             if count:
                 self.record(thread_id, "Stopped")
@@ -750,6 +804,8 @@ class Manager(Backlog):
                     "interactive_threads",
                     "read_only_threads",
                     "codex_modes",
+                    "discord_cursor",
+                    "discord_receipts",
                 ):
                     self.db.execute(f"DELETE FROM {table} WHERE tid=?", (str(tid),))
                 self.db.execute("DELETE FROM threads WHERE id=? AND owner=?", key)
@@ -767,6 +823,7 @@ class Manager(Backlog):
         self.unschedule(thread_id)
         self.db.execute("DELETE FROM peers WHERE tid=?", (str(thread_id),))
         self.db.execute("UPDATE threads SET session=NULL WHERE id=?", (str(thread_id),))
+        self.reset_cursor(thread_id)
         self.record(thread_id, "Idle")
         return "Fresh session. Schedule cleared. Thread history remains visible."
 

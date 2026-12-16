@@ -47,12 +47,9 @@ class Steering:
             return
         if self.tid in m.terminating or m.tasks[self.tid].cancelling():
             return
-        head = m.db.execute(
-            "SELECT seq FROM backlog WHERE tid=? ORDER BY seq LIMIT 1", (str(self.tid),)
-        ).fetchone()
-        if not head or head[0] not in self.eligible:
+        seq = m.head(self.tid)
+        if seq not in self.eligible:
             return
-        seq = head[0]
         prompt, send = m._take(self.tid)
         self.eligible.remove(seq)
         self.request_id += 1

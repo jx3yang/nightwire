@@ -39,9 +39,19 @@ Use `/restart`, wait for the online notice, then open `/ask project:nightwire pr
 
 ## During a restart
 
-Nightwire waits for active turns, saves pending replies, then disconnects for the build and reconnect. Answer any outstanding approvals while it waits. Wait for the **back online** notice before sending new messages. Discord messages sent while offline may be missed. Nightwire reports the outcome to the requesting thread or the private parent if the thread disappeared.
+Nightwire waits for active turns, saves pending replies, then disconnects for the build and reconnect. Answer any outstanding approvals while it waits. Wait for the **back online** notice before using slash commands. The history check catches ordinary thread messages sent while offline once tracking has started. Nightwire reports the outcome to the requesting thread or the private parent if the thread disappeared.
 
-A replacement must connect, sync commands, check SQLite and verify channel permissions before activation. Failed builds keep the current version. Failed trial startup restores it. Repeated early crashes can trigger an automatic rollback. The supervisor limits retries. A network outage or invalid credentials can keep every version offline.
+A replacement must connect, sync commands, check SQLite and verify channel permissions before activation. Failed builds keep the current version. Failed trial startup restores it. Repeated early crashes can trigger an automatic rollback. The supervisor limits repeated crashes. A refreshed launcher retries recognized connection outages, HTTP 429 and server errors on a known-good release with backoff up to one minute. Bad login credentials or persistent configuration errors still require intervention.
+
+## Recovering missed replies
+
+After upgrading, use `/health` to check the last history scan. The bot needs Read Message History on the private parent and access to each thread. `/recover` checks immediately. A locked thread, full queue or temporary Discord failure defers that thread. Resolve the issue, then wait for the next check or use `/recover`. Messages deleted from Discord before receipt are unavailable.
+
+Nightwire tracks a per-thread position in SQLite. A live reply gets a Discord message ID receipt in the same transaction as the queued prompt. History scans run oldest first and discard receipts once they pass them. A newer live delivery cannot hide an earlier missing reply. Missed replies become separate turns. A live turn that already started can finish before earlier missed messages are found. `/stop` and `/reset` start a new recovery boundary for the thread. Closing a thread deletes its tracking state.
+
+A prompt stays queued until Discord accepts the working card. If that send fails, the next scan retries before launching the agent. Once work starts, Nightwire never repeats the claimed request automatically, even if its final answer fails to reach Discord. Follow-ups after a failure or interruption are held for review. A recovered prompt can edit files under the thread's current grants, just like a normal message.
+
+The power helper receives a heartbeat every 20 seconds while work continues. It exits when the pipe closes or after 90 seconds without a heartbeat. With WSL, run `/awake test:True` from the deployed bot to verify Windows interop in its launch environment. The ordinary Discord update activates history recovery and power management. To install the supervisor outage retry logic as well, wait for active turns to finish, stop the running launcher and run `./start --refresh-launcher --refresh` once from a trusted checkout.
 
 Check `/board inbox:True` for interrupted work. Inspect the files before continuing. Nightwire removes each prompt from the queue before execution so a crash cannot automatically repeat edits. For held follow-ups, review `/queue`, then choose `/queue resume:True` or `/stop`. Changed permissions or missing directories can prevent resumption.
 

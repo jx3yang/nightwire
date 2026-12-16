@@ -7,6 +7,7 @@ import signal
 import sys
 from pathlib import Path
 
+import aiohttp
 import discord
 
 from . import config
@@ -50,7 +51,16 @@ async def serve(path):
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     async with client:
-        await client.start(token)
+        try:
+            await client.start(token)
+        except (aiohttp.ClientConnectionError, discord.GatewayNotFound, TimeoutError):
+            logging.warning("Discord connection unavailable. Retry when online.")
+            return 76
+        except discord.HTTPException as exc:
+            if exc.status != 429 and exc.status < 500:
+                raise
+            logging.warning("Discord temporarily unavailable (HTTP %d).", exc.status)
+            return 76
     return client.maintenance.exit_code
 
 

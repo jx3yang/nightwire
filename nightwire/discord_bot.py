@@ -21,6 +21,7 @@ from .manager import Manager, UserError
 from .media import Screenshot
 from .presentation import AttachmentError, with_attachments
 from .presentation import chunks as chunks
+from .recovery import Inbox
 
 log = logging.getLogger(__name__)
 Agent = Literal["claude", "codex"]
@@ -51,11 +52,17 @@ class NightwireClient(discord.Client):
         self.clock = None
         self.sweeper = None
         self.maintenance = Maintenance(self)
+        self.inbox = Inbox(self)
+        self.reconnecting = False
+        self.catchup = None
+        self.power_task = None
 
     async def setup_hook(self):
         await self.tree.sync(guild=self.guild_scope)
         self.clock = asyncio.create_task(self.poll())
         self.sweeper = asyncio.create_task(self.watch_threads())
+        self.catchup = asyncio.create_task(self.inbox.watch())
+        self.power_task = asyncio.create_task(self.manager.power.watch())
 
     async def on_raw_thread_delete(self, payload: discord.RawThreadDeleteEvent):
         if payload.guild_id == self.config.guild_id and payload.parent_id == self.config.channel_id:
@@ -103,7 +110,19 @@ class NightwireClient(discord.Client):
                 log.error("Schedule check failed (%s)", type(exc).__name__)
             await asyncio.sleep(30)
 
+    async def on_disconnect(self):
+        self.reconnecting = True
+        # discord.py may retry gateway establishment until the startup watchdog fires.
+        if self.maintenance.control and not self.maintenance.booted.is_set():
+            (self.maintenance.control / "disconnected").touch()
+
+    async def on_resumed(self):
+        self.reconnecting = False
+        self.inbox.wake.set()
+
     async def on_ready(self):
+        self.reconnecting = False
+        self.inbox.wake.set()
         try:
             await self.maintenance.ready()
         except Exception as exc:
@@ -119,7 +138,13 @@ class NightwireClient(discord.Client):
     async def close(self):
         workers = [
             task
-            for task in (self.clock, self.sweeper, self.maintenance.task)
+            for task in (
+                self.clock,
+                self.sweeper,
+                self.catchup,
+                self.power_task,
+                self.maintenance.task,
+            )
             if task
             and task is not asyncio.current_task()
             and not task.done()
@@ -138,32 +163,25 @@ class NightwireClient(discord.Client):
         return Card(thread, self.config, self.manager, notify=bool(prefs["notify"]))
 
     async def on_message(self, message: discord.Message):
-        if (
-            message.author.bot
-            or message.webhook_id is not None
-            or message.author.id != self.config.owner_id
-            or message.type not in (discord.MessageType.default, discord.MessageType.reply)
-            or not valid_thread(message.channel, self.config)
-        ):
+        if not self.inbox.eligible(message):
+            return
+        if self.reconnecting:
+            # Discord can replay gateway events before RESUMED. Read them in
+            # history order instead of steering an old message into a new turn.
+            self.inbox.wake.set()
             return
         if self.maintenance.control and not self.maintenance.booted.is_set():
             await self.maintenance.booted.wait()
         send = Card(message.channel, self.config, self.manager)
         try:
-            send = self.card(message.channel)
-            prompt = await with_attachments(
-                message.content,
-                message.attachments,
-                voice_model=getattr(self.config, "voice_model", None),
-            )
-            await self.manager.reply(
-                message.channel.id, prompt, send, steer=not message.attachments
-            )
-        except (UserError, AttachmentError) as exc:
+            await self.inbox.accept(message)
+        except UserError as exc:
+            if getattr(message, "id", None) and self.manager.cursor(message.channel.id) is not None:
+                self.manager.receipt(message.channel.id, message.id)
             await send(str(exc))
         except Exception as exc:
-            log.error("Reply failed (%s)", type(exc).__name__)
-            await send("Couldn’t process that reply. Check /status and try again.")
+            log.error("Reply deferred (%s)", type(exc).__name__)
+            self.inbox.wake.set()
 
     async def on_error(self, event_method, *args, **kwargs):
         log.error("Discord event failed (%s)", event_method)
@@ -757,7 +775,42 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
     )
     async def health(interaction: discord.Interaction):
         if await begin(interaction, "either"):
-            await interaction.edit_original_response(content=client.maintenance.health())
+            await interaction.edit_original_response(
+                content=client.maintenance.health()
+                + "\n"
+                + client.inbox.status()
+                + "\n"
+                + manager.power.status()
+            )
+
+    @tree.command(
+        guild=scope,
+        description="Check all linked threads for missed replies and retry unavailable queues.",
+    )
+    async def recover(interaction: discord.Interaction):
+        if await begin(interaction, "either"):
+            if manager.draining:
+                raise UserError("Recovery resumes after maintenance.")
+            count = await client.inbox.scan()
+            await interaction.edit_original_response(
+                content=f"Recovered {count} missed replies. {client.inbox.status()}\nCheck /board inbox:True for interrupted work."
+            )
+
+    @tree.command(
+        guild=scope,
+        description="Prevent idle sleep only while agents work. Omit enabled to check status.",
+    )
+    @app_commands.describe(test="Briefly request and release a sleep block to verify this host.")
+    async def awake(
+        interaction: discord.Interaction, enabled: bool | None = None, test: bool = False
+    ):
+        if await begin(interaction, "either"):
+            if enabled is not None:
+                manager.keep_awake(enabled)
+            result = await manager.power.probe() if test else ""
+            await interaction.edit_original_response(
+                content=(manager.power.status() + "\n" + result).strip()
+            )
 
     async def maintenance_request(i, action, force=False):
         if not await begin(i, "either"):
@@ -898,7 +951,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                     "**Private channel** · /ask one agent · /sessions to browse · /resume by ID · /swarm both agents\n"
                     "**General chat** · /ask prompt:… starts Codex in ~/Projects. Use /permissions scope:codex-default to check the default.\n"
                     "**Compare** gets two read-only answers. **Review** lets the lead work, then asks the other to check it.\n"
-                    "**Service** · /health · /restart · /update · /ship · /rollback · /avatar\n"
+                    "**Service** · /health · /recover · /awake · /restart · /update · /ship · /rollback · /avatar\n"
                     "**Overview** · /board · /board inbox:True · /digest · /context · /usage hourly:True\n"
                     "**Thread** · reply to steer live Codex work · /queue prompt:… for a separate turn · /status · /permissions · /diff · /queue · /redirect · /stop · /reset · /close\n"
                     "**Customize** · /tune · /switch with a brief · /handback to terminal · /schedule · /unschedule"

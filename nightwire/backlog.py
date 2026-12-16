@@ -2,7 +2,10 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
+
+from discord.utils import time_snowflake
 
 from .media import Screenshot
 from .state import State, UserError
@@ -19,12 +22,64 @@ class Backlog(State):
             tid TEXT NOT NULL, guild TEXT NOT NULL, channel TEXT NOT NULL,
             interactive INTEGER NOT NULL, prompt TEXT NOT NULL,
             image BLOB, extension TEXT);
+        CREATE TABLE IF NOT EXISTS discord_cursor (
+            tid TEXT PRIMARY KEY, guild TEXT, channel TEXT, last_id INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS discord_receipts (
+            tid TEXT, mid INTEGER, PRIMARY KEY(tid,mid));
         CREATE INDEX IF NOT EXISTS backlog_thread ON backlog(tid,seq);
         """)
+        # Upgrade existing installations without interpreting pre-upgrade chat as work.
+        for tid in self.thread_ids():
+            if self.cursor(tid) is None:
+                self.reset_cursor(tid)
         self.queues: dict[int, dict[int, Send]] = {}
         self.draining = False
         self._snapshot = None
         self.recovery = asyncio.Lock()
+
+    def cursor(self, tid):
+        row = self.db.execute(
+            "SELECT last_id FROM discord_cursor WHERE tid=? AND guild=? AND channel=?",
+            (str(tid), str(self.config.guild_id), str(self.config.channel_id)),
+        ).fetchone()
+        return row[0] if row else None
+
+    def reset_cursor(self, tid):
+        self.db.execute(
+            "INSERT OR REPLACE INTO discord_cursor VALUES (?,?,?,?)",
+            (
+                str(tid),
+                str(self.config.guild_id),
+                str(self.config.channel_id),
+                time_snowflake(datetime.now(UTC), high=True),
+            ),
+        )
+
+        self.db.execute(
+            "DELETE FROM discord_receipts WHERE tid=? AND mid<=?", (str(tid), self.cursor(tid))
+        )
+
+    def seen(self, tid, mid):
+        cursor = self.cursor(tid)
+        return cursor is not None and (
+            mid <= cursor
+            or bool(
+                self.db.execute(
+                    "SELECT 1 FROM discord_receipts WHERE tid=? AND mid=?", (str(tid), mid)
+                ).fetchone()
+            )
+        )
+
+    def advance(self, tid, mid):
+        # Only an oldest-first history scan can move this boundary. A newer gateway
+        # event may arrive before an older message missing from the same thread.
+        self.db.execute(
+            "UPDATE discord_cursor SET last_id=max(last_id,?) WHERE tid=?", (mid, str(tid))
+        )
+        self.db.execute("DELETE FROM discord_receipts WHERE tid=? AND mid<=?", (str(tid), mid))
+
+    def receipt(self, tid, mid):
+        self.db.execute("INSERT OR IGNORE INTO discord_receipts VALUES (?,?)", (str(tid), mid))
 
     def pending_count(self, tid=None):
         if tid is None:
@@ -37,9 +92,18 @@ class Backlog(State):
             0
         ]
 
-    def _enqueue(self, tid, row, prompt, send, *, seq=None):
+    def _enqueue(self, tid, row, prompt, send, *, seq=None, mid=None):
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if mid is not None:
+                self.receipt(tid, mid)
+            seq = self._insert(tid, row, prompt, seq)
+        self.queues.setdefault(tid, {})[seq] = send
+        return seq
+
+    def _insert(self, tid, row, prompt, seq):
         image = prompt if isinstance(prompt, Screenshot) else None
-        seq = self.db.execute(
+        return self.db.execute(
             """INSERT INTO backlog
             (seq,tid,guild,channel,interactive,prompt,image,extension)
             VALUES (?,?,?,?,?,?,?,?)""",
@@ -54,8 +118,6 @@ class Backlog(State):
                 image.extension if image else None,
             ),
         ).lastrowid
-        self.queues.setdefault(tid, {})[seq] = send
-        return seq
 
     def _validate(self, tid):
         row = self._thread(tid)
@@ -113,6 +175,12 @@ class Backlog(State):
     def _clear(self, tid):
         self.db.execute("DELETE FROM backlog WHERE tid=?", (str(tid),))
         self.queues.pop(tid, None)
+
+    def head(self, tid):
+        row = self.db.execute(
+            "SELECT seq FROM backlog WHERE tid=? ORDER BY seq LIMIT 1", (str(tid),)
+        ).fetchone()
+        return row[0] if row else None
 
     def _take(self, tid):
         self._validate(tid)
@@ -182,17 +250,20 @@ class Backlog(State):
         self._spawn(tid, row)
         return "Resuming pending replies. Interrupted work will not be replayed."
 
-    async def recover(self, client) -> dict[int, str]:
+    async def recover(self, client, *, retry=False) -> dict[int, str]:
         from .discord_bot import valid_thread
 
         failures = {}
         async with self.recovery:
-            self.draining = False
-            self._snapshot = None
+            if not retry:
+                self.draining = False
+                self._snapshot = None
             for tid in self.thread_ids():
                 if self.closed or self.draining:
                     break
                 if tid in self.tasks:
+                    continue
+                if retry and len(self.queues.get(tid, {})) == self.pending_count(tid):
                     continue
                 state = self.db.execute(
                     "SELECT state FROM activity WHERE tid=?", (str(tid),)

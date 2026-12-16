@@ -18,6 +18,7 @@ from releases import BuildError, build
 
 LOG = logging.getLogger("nightwire.supervisor")
 MAINTENANCE = 75
+OFFLINE = 76
 ACTIONS = ("restart", "local", "update", "rollback")
 
 
@@ -250,7 +251,8 @@ class Supervisor:
                             ready = now
                         elif now - started >= self.startup:
                             LOG.error("Release %s exceeded its startup timeout", target)
-                            return False, 1, None, 0
+                            code = OFFLINE if (control / "disconnected").exists() else 1
+                            return False, code, None, 0
                     code = proc.poll()
                     # Keep maintenance details across crashes until Discord delivery
                     # succeeds and the worker removes the notice.
@@ -282,9 +284,21 @@ class Supervisor:
             else:
                 target, notice = self.current, self.pending
             failures = 0
+            offline_attempts = 0
             fallback_attempted = False
             while True:
                 healthy, code, request, uptime = self.boot(target, notice)
+                if code == OFFLINE and (healthy or target == self.current or not self.current):
+                    # Outages are not evidence of a broken build. Keep the known-good
+                    # release and do not spend the crash budget waiting for Wi-Fi.
+                    delay = min(60, self.backoff * 2 ** min(offline_attempts, 8))
+                    offline_attempts += 1
+                    LOG.warning("Discord offline. Retrying in %s seconds.", delay)
+                    if healthy:
+                        notice = self.pending
+                    time.sleep(delay)
+                    continue
+                offline_attempts = 0
                 if request:
                     failures = 0
                     fallback_attempted = False
