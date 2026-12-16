@@ -60,6 +60,16 @@ Use these as Discord slash command examples. Replace `app` with a configured ali
 
 **Compare** runs both agents read-only in parallel and preserves both conversations for follow-ups. **Review** runs the lead first and gives a fresh read-only reviewer the request, current working tree and up to 24,000 characters of the answer. Both providers receive the prompt and attachments. Only the lead can edit, and only if its project permits it. Each follow-up repeats the chosen strategy. Each agent consumes its own quota.
 
+### Follow up during a Codex turn
+
+In a solo Codex thread, send a normal text reply while work is running. For example, “Why that approach?” or “Keep the current schema.” Nightwire confirms when Codex accepts it into the active turn and forwards the next available Codex commentary update. A tool already running may need to finish before Codex responds. Check `/status` for **live replies**.
+
+Interactive Codex threads support this automatically. To enable it for other solo Codex threads, including read-only chats and resumed sessions, set `codex_steering = true` above `[projects]` in config.toml and restart. This uses the [Codex app server](https://developers.openai.com/codex/app-server/) with local CLI configuration. Review [interactive permissions](docs/interactive.md) first. Write access stays within the original thread’s scope. **Follow-ups in an approved writable turn share its approval.**
+
+- Use `/queue prompt:Run the full test suite afterwards` to request a separate turn. It starts immediately if idle.
+- Use `/redirect` to cancel and replace active work. This clears pending replies.
+- Attachments, replies during button prompts or maintenance, Claude turns and multi-agent workflows use the queue. Subsequent messages respect an existing queue boundary.
+
 ### Bot avatar and agent icons
 
 Use `/avatar` for a private preview of the Nightwire waveform. Choose `style:nightwire` (cyan), `style:aurora` (mint) or `style:sunset` (gold), or supply your own PNG or JPEG up to 4 MiB with `image`. Add `apply:True` to set the bot’s public profile picture across all servers. For example, `/avatar style:aurora apply:True`. Only the configured owner can change it. The bot never changes your personal avatar.
@@ -107,7 +117,7 @@ Account limits come from the signed-in [Codex app server](https://developers.ope
 
 Nightwire listens for thread deletions and checks uncached threads at startup and every five minutes. A confirmed deletion clears queued messages, schedules, thread settings, activity and session mappings. Local CLI history and existing edits remain. Reopening a closed thread does not restart the agent. Use /resume in the parent channel to reconnect saved history.
 
-A running thread queues up to five follow-ups. Nightwire allows four simultaneous threads and serializes its own writers for the same resolved path. Other processes, nested directories and separate checkouts have independent access. Turns time out after 30 minutes. Pending prompts and images are stored in the local sessions database until claimed or discarded. Ordinary turn failures clear follow-ups. A graceful restart drains active turns and resumes pending replies after checking permissions. Interrupted turns are never replayed automatically. Check `/board inbox:True`, then inspect `/queue` and use `/queue resume:True` or `/stop`. Messages sent while disconnected may be missed.
+Each thread can have up to five pending follow-ups. Nightwire allows four simultaneous threads and serializes its own writers for the same resolved path. Other processes, nested directories and separate checkouts have independent access. Turns time out after 30 minutes. Pending prompts and images are stored in the local sessions database until claimed or discarded. Ordinary turn failures clear follow-ups. A graceful restart drains active turns and resumes pending replies after checking permissions. Interrupted turns are never replayed automatically. Check `/board inbox:True`, then inspect `/queue` and use `/queue resume:True` or `/stop`. Messages sent while disconnected may be missed.
 
 Schedules are checked every 30 seconds while connected. A thread has one schedule. New schedules replace old ones. A missed interval leads to one catch-up run when the thread is idle. The scheduler consumes the run before launching it to avoid duplicates after a crash. /stop does not cancel future runs. Scheduled prompts are stored in plaintext in the local SQLite database. Only schedule work you are comfortable sending to the model later.
 

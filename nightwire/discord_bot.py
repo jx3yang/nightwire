@@ -155,7 +155,9 @@ class NightwireClient(discord.Client):
                 message.attachments,
                 voice_model=getattr(self.config, "voice_model", None),
             )
-            await self.manager.reply(message.channel.id, prompt, send)
+            await self.manager.reply(
+                message.channel.id, prompt, send, steer=not message.attachments
+            )
         except (UserError, AttachmentError) as exc:
             await send(str(exc))
         except Exception as exc:
@@ -545,15 +547,28 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 content=manager.unschedule(interaction.channel.id)
             )
 
-    @tree.command(guild=scope, description="View pending replies or drop one by number.")
+    @tree.command(
+        guild=scope,
+        description="Inspect pending replies or queue a separate turn without steering current work.",
+    )
+    @app_commands.describe(
+        prompt="Run this as a separate turn after current work, or immediately if idle."
+    )
     async def queue(
         interaction: discord.Interaction,
         drop: app_commands.Range[int, 1, 5] | None = None,
         resume: bool = False,
+        prompt: str | None = None,
     ):
         if await begin(interaction):
             tid = interaction.channel.id
             manager._thread(tid)
+            if prompt is not None:
+                if drop is not None or resume:
+                    raise UserError("Choose only one of prompt, drop or resume.")
+                await manager.reply(tid, prompt, client.card(interaction.channel))
+                await interaction.edit_original_response(content="Submitted as a separate turn.")
+                return
             if resume:
                 if drop is not None:
                     raise UserError("Choose either drop or resume.")
@@ -823,7 +838,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                     "**Compare** gets two read-only answers. **Review** lets the lead work, then asks the other to check it.\n"
                     "**Service** · /health · /restart · /update · /ship · /rollback · /avatar\n"
                     "**Overview** · /board · /board inbox:True · /digest · /context · /usage hourly:True\n"
-                    "**Thread** · reply with text or source files · /status · /permissions · /diff · /queue · /redirect · /stop · /reset · /close\n"
+                    "**Thread** · reply to steer live Codex work · /queue prompt:… for a separate turn · /status · /permissions · /diff · /queue · /redirect · /stop · /reset · /close\n"
                     "**Customize** · /tune · /switch with a brief · /handback to terminal · /schedule · /unschedule"
                 )
             )

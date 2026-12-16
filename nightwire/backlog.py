@@ -37,13 +37,14 @@ class Backlog(State):
             0
         ]
 
-    def _enqueue(self, tid, row, prompt, send):
+    def _enqueue(self, tid, row, prompt, send, *, seq=None):
         image = prompt if isinstance(prompt, Screenshot) else None
         seq = self.db.execute(
             """INSERT INTO backlog
-            (tid,guild,channel,interactive,prompt,image,extension)
-            VALUES (?,?,?,?,?,?,?)""",
+            (seq,tid,guild,channel,interactive,prompt,image,extension)
+            VALUES (?,?,?,?,?,?,?,?)""",
             (
+                seq,
                 str(tid),
                 str(self.config.guild_id),
                 str(self.config.channel_id),
@@ -54,6 +55,7 @@ class Backlog(State):
             ),
         ).lastrowid
         self.queues.setdefault(tid, {})[seq] = send
+        return seq
 
     def _validate(self, tid):
         row = self._thread(tid)
@@ -102,6 +104,8 @@ class Backlog(State):
             raise UserError("No such queued reply.")
         self.db.execute("DELETE FROM backlog WHERE seq=?", (row[0],))
         self.queues.get(tid, {}).pop(row[0], None)
+        if tid in self.live:
+            self.live[tid].eligible.discard(row[0])
         if tid not in self.tasks and not self.pending_count(tid):
             self.queues.pop(tid, None)
             self.record(tid, "Idle")

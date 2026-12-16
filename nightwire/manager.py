@@ -11,6 +11,7 @@ from .config import GENERAL, GENERAL_WRITE, Config
 from .history import SavedSession
 from .media import Screenshot
 from .state import PERSONAS, UserError
+from .steering import Steering
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +36,7 @@ class Manager(Backlog):
         self.initialize()
         self.tasks: dict[int, asyncio.Task] = {}
         self.open_queue()
+        self.live: dict[int, Steering] = {}
         self.started: dict[int, float] = {}
         self.slots = asyncio.Semaphore(4)
         self.locks = {}
@@ -265,7 +267,7 @@ class Manager(Backlog):
         self.bind(thread_id, agent, project, strategy=strategy)
         await self.reply(thread_id, prompt, send)
 
-    async def reply(self, thread_id: int, prompt: str | Screenshot, send: Send):
+    async def reply(self, thread_id: int, prompt: str | Screenshot, send: Send, *, steer=False):
         row = self._validate(thread_id)
         if not (prompt.text if isinstance(prompt, Screenshot) else prompt).strip():
             raise UserError("Please enter a text prompt.")
@@ -275,9 +277,22 @@ class Manager(Backlog):
             raise UserError(f"{history.CODEX_BUSY} Then resend your message here.")
         if count and not active and not self.draining:
             raise UserError("Pending replies held. Review /queue and resume or /stop first.")
+        live = self.live.get(thread_id)
+        if live and live.pending:
+            count += 1
         if (active and (active.cancelling() or thread_id not in self.queues)) or count >= 5:
             raise UserError("Busy. Try again in a moment.")
-        self._enqueue(thread_id, row, prompt, send)
+        seq = self._enqueue(thread_id, row, prompt, send)
+        if (
+            steer
+            and isinstance(prompt, str)
+            and live
+            and not live.paused
+            and not live.disabled
+            and not self.draining
+        ):
+            if live.offer(seq):
+                return
         if self.draining:
             if not active and not count:
                 self.record(thread_id, "Queued")
@@ -292,6 +307,7 @@ class Manager(Backlog):
     def _cleanup(self, thread_id, task):
         if self.tasks.get(thread_id) is task:
             self.tasks.pop(thread_id)
+            self.live.pop(thread_id, None)
             if self.closed or not self.pending_count(thread_id):
                 self.queues.pop(thread_id, None)
             self.started.pop(thread_id, None)
@@ -335,7 +351,7 @@ class Manager(Backlog):
             runner = runners.run
             if agent == lead:
                 options.update({k: prefs[k] for k in ("model", "effort") if prefs[k]})
-            if row["project"] in self.config.interactive:
+            if row["project"] in self.config.interactive or tid in self.live:
                 from . import interactive
 
                 runner = interactive.run
@@ -343,6 +359,9 @@ class Manager(Backlog):
                 async def ask(question, choices):
                     async with waiting:
                         self.record(tid, "Needs input")
+                        live = self.live.get(tid)
+                        if live:
+                            live.paused = True
                         try:
                             if choices == ["Deny", "Allow once"]:
                                 if row["project"] == GENERAL_WRITE:
@@ -354,9 +373,13 @@ class Manager(Backlog):
                                 question = f"{question}\n\nTask preview · {preview}"
                             return await send.ask(f"{agent.title()} · {question}", choices)
                         finally:
+                            if live:
+                                live.paused = False
                             self.record(tid, "Running")
 
                 options["ask"] = ask
+                if tid in self.live:
+                    options["steering"] = self.live[tid]
 
             async def emit(label):
                 await progress(f"{agent.title()} · {label}" if strategy != "solo" else label)
@@ -449,11 +472,22 @@ class Manager(Backlog):
                     mode = "edits enabled" if writable else "read-only"
                     if hasattr(type(send), "identity"):
                         send.identity(row["agent"], prefs["strategy"])
+                    if (
+                        row["agent"] == "codex"
+                        and prefs["strategy"] == "solo"
+                        and (
+                            self.config.codex_steering or row["project"] in self.config.interactive
+                        )
+                    ):
+                        self.live[tid] = Steering(self, tid, send)
+                        # Do not add instructions before the owner sees the write prompt.
+                        self.live[tid].paused = bool(writable)
                     await deliver(
                         send, "start", f"**{row['agent']}** · {row['project']} · {mode} · Working…"
                     )
                     async with asyncio.timeout(1800):
                         session, answer = await self._turn(row, prompt, session, send)
+                    self.live.pop(tid, None)
                     self.db.execute("UPDATE threads SET session=? WHERE id=?", (session, str(tid)))
                     await deliver(send, "finish", answer or "Finished without a text response.")
                     self.record(tid, "Done")
@@ -476,6 +510,8 @@ class Manager(Backlog):
                 log.warning("Status delivery failed (%s)", type(delivery_error).__name__)
             raise
         except Exception as exc:
+            if live := self.live.pop(tid, None):
+                await live.uncertain()
             queued = self.pending_count(tid)
             preserve = self.draining or self.closed or not in_flight
             if not preserve:
@@ -517,6 +553,9 @@ class Manager(Backlog):
             and prefs["persona"] not in ("reviewer", "architect")
             else "read-only"
         )
+        live = self.live.get(thread_id)
+        if live and not (live.disabled or live.paused or self.draining):
+            state += " · live replies" if live.proc else " · connecting"
         return (
             f"**{row['agent']}** · {row['project']} · {mode} · {state} · "
             f"{self.pending_count(thread_id)} queued\n{self.settings(thread_id)}"

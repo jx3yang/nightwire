@@ -22,6 +22,7 @@ class Config:
     voice_model: str | None = None
     discovery: Discovery | None = None
     codex_hourly: bool = False
+    codex_steering: bool = False
 
 
 def load(path: Path) -> Config:
@@ -81,8 +82,18 @@ def load(path: Path) -> Config:
     hourly = data.get("codex_hourly", False)
     if type(hourly) is not bool:
         raise ValueError("codex_hourly must be true or false.")
+    steering = data.get("codex_steering", False)
+    if type(steering) is not bool:
+        raise ValueError("codex_steering must be true or false.")
     return Config(
-        *ids, projects, frozenset(writable), frozenset(interactive), voice, discovery, hourly
+        *ids,
+        projects,
+        frozenset(writable),
+        frozenset(interactive),
+        voice,
+        discovery,
+        hourly,
+        steering,
     )
 
 

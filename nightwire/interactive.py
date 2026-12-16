@@ -119,7 +119,9 @@ async def _claude(proc, cwd, prompt, session, emit, writable, ask, image_path):
     raise RunnerError("Claude interactive session failed. Check CLI version and login.")
 
 
-async def _codex(proc, cwd, prompt, session, emit, writable, ask, image_path, effort, model):
+async def _codex(
+    proc, cwd, prompt, session, emit, writable, ask, image_path, effort, model, steering=None
+):
     async def call(number, method, params):
         await _send(proc, {"id": number, "method": method, "params": params})
 
@@ -156,6 +158,8 @@ async def _codex(proc, cwd, prompt, session, emit, writable, ask, image_path, ef
             else:
                 raise RunnerError("Unsupported Codex permission or input request. Stopped.")
         elif "id" in msg:
+            if steering and await steering.acknowledge(msg):
+                continue
             if msg["id"] != expected or "error" in msg:
                 break
             result = msg["result"]
@@ -200,11 +204,15 @@ async def _codex(proc, cwd, prompt, session, emit, writable, ask, image_path, ef
                 await call(3, "turn/start", data)
             elif expected in (3, 4):
                 turn = result["turn"]["id"]
+                if steering and expected == 3:
+                    steering.start(proc, current, turn)
             else:
                 break
             expected += 1
         elif turn and params.get("threadId") == current:
             if method == "turn/completed" and params["turn"]["id"] == turn:
+                if steering:
+                    await steering.complete()
                 if params["turn"]["status"] == "completed":
                     if pending:
                         # Recent Codex builds can finish a turn with structured questions
@@ -245,6 +253,9 @@ async def _codex(proc, cwd, prompt, session, emit, writable, ask, image_path, ef
                     pending.extend(item["questions"])
                 if item["text"].strip() and item.get("phase") != "commentary":
                     answer = item["text"]
+                elif item["text"].strip() and steering and steering.commentary:
+                    steering.commentary = False
+                    await steering.notice("🔷 **Codex · Update**\n" + item["text"])
             if method == "item/started":
                 label = {
                     "commandExecution": "Running a command…",
@@ -268,11 +279,14 @@ async def run(
     model: str | None = None,
     effort: str | None = None,
     image_path: Path | None = None,
+    steering=None,
 ) -> tuple[str, str]:
     args = _command(agent, session, writable, model=model, effort=effort)
     if agent == "codex":
         if writable:
             question = "Allow Codex to run commands and edit this workspace for this entire turn?"
+            if steering:
+                question += " Live text follow-ups share this approval."
             if await _choice(ask, question, ["Deny", "Allow once"]) != "Allow once":
                 raise RunnerError("Writable turn declined.")
         args = [
@@ -301,7 +315,7 @@ async def run(
     try:
         params = (proc, cwd, prompt, session, emit, writable, ask, image_path)
         sid, answer = await (
-            _codex(*params, effort, model) if agent == "codex" else _claude(*params)
+            _codex(*params, effort, model, steering) if agent == "codex" else _claude(*params)
         )
         if (session and sid != session) or not isinstance(answer, str) or not answer.strip():
             raise RunnerError("Invalid interactive session or missing answer.")

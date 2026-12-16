@@ -16,6 +16,7 @@ Nightwire runs local coding agents for one Discord owner. Work from the Git chec
 | Discord command checks, buttons and output | `nightwire/discord_bot.py`, `controls.py`, `presentation.py` | `test_discord_bot`, `test_presentation`, `test_tables` |
 | Saved sessions and access changes | `nightwire/history.py`, `session_browser.py`, `manager.py` | `test_history`, `test_sessions`, `test_termination` |
 | Child processes and approvals | `nightwire/runners.py`, `interactive.py`, `guard.py` | `test_runners`, `test_interactive` |
+| Live Codex follow-ups | `nightwire/steering.py`, `interactive.py`, `manager.py` | `test_steering` |
 | SQLite, queue and schedules | `nightwire/state.py`, `backlog.py`, `clockwork.py` | `test_manager`, `test_backlog`, `test_workflows` |
 | Session context and account limits | `nightwire/usage.py`, `clockwork.py` | `test_usage` |
 | Deployment and recovery | `start`, `supervisor.py`, `releases.py`, `nightwire/maintenance.py` | `test_maintenance`, `test_supervisor`, `test_releases` |
