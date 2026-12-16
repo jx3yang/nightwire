@@ -1,0 +1,135 @@
+import json
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+import discord
+
+from nightwire.presentation import AttachmentError, TurnCard, chunks, with_attachments
+from nightwire.runners import RunnerError, _command, _progress
+
+
+def file(name="demo.py", data=b"print('hi')"):
+    return SimpleNamespace(filename=name, size=len(data), read=AsyncMock(return_value=data))
+
+
+class TestInput(unittest.IsolatedAsyncioTestCase):
+    async def test_text_data(self):
+        result = await with_attachments("review", [file(), file("diff.txt", "🎨".encode())])
+        self.assertTrue(result.startswith("review"))
+        self.assertEqual(json.loads(result.splitlines()[-1])[1]["content"], "🎨")
+
+    async def test_rejections(self):
+        for files in (
+            [file("test.exe")],
+            [file("../app.py")],
+            [file(data=b"\0")],
+            [file(data=b"\xff")],
+            [file()] * 5,
+            [file("hello.ogg")],
+            [file(data=b"a" * 40000)] * 2,
+        ):
+            with self.assertRaises(AttachmentError):
+                await with_attachments("review", files)
+        with self.assertRaises(AttachmentError):
+            await with_attachments("", [file()])
+
+    async def test_voice_opt_in(self):
+        audio = file("note.ogg", b"audio")
+        with patch("nightwire.presentation._transcribe", return_value="explain") as transcribe:
+            result = await with_attachments("", [audio], voice_model="/models/demo")
+            transcribe.assert_called_once_with(b"audio", "/models/demo")
+            self.assertEqual(result, "explain")
+
+
+class TestCard(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.thread = Mock(spec=discord.Thread)
+        self.thread.send.return_value = Mock(spec=discord.Message)
+        self.controls = Mock()
+        self.card = TurnCard(
+            self.thread, SimpleNamespace(owner_id=123), notify=True, controls=self.controls
+        )
+        guard = patch("nightwire.discord_bot.valid_thread", return_value=True)
+        self.guard = guard.start()
+        self.addCleanup(guard.stop)
+
+    async def test_single_card(self):
+        await self.card.start("Codex")
+        await self.card.progress("Inspecting…")
+        await self.card.progress("Inspecting more…")
+        await self.card.finish("@everyone <@123>")
+        self.controls.stop.assert_called_once()
+        edits = self.thread.send.return_value.edit.await_args_list
+        self.assertEqual(len(edits), 2)
+        self.assertIsNone(edits[-1].kwargs["view"])
+        initial, ping, reply = self.thread.send.await_args_list
+        self.assertEqual(initial.kwargs["view"], self.controls)
+        self.assertEqual(ping.kwargs["allowed_mentions"].users[0].id, 123)
+        self.assertFalse(reply.kwargs["allowed_mentions"].users)
+        self.assertFalse(reply.kwargs["allowed_mentions"].everyone)
+
+    async def test_stop_and_guard(self):
+        from nightwire.manager import UserError
+
+        await self.card.start("Codex")
+        await self.card.stop()
+        self.thread.send.assert_awaited_once()
+        self.guard.return_value = False
+        with self.assertRaises(UserError):
+            await self.card("answer")
+        self.thread.send.assert_awaited_once()
+
+    async def test_long_answer(self):
+        source = "@everyone " * 1500
+        self.thread.permissions_for.return_value.attach_files = True
+
+        async def inspect(preview, *, file, allowed_mentions, **options):
+            self.assertEqual(file.fp.read().decode(), source)
+            self.assertLess(len(preview), 2000)
+            self.assertFalse(allowed_mentions.everyone)
+
+        self.thread.send.side_effect = inspect
+        await self.card(source)
+        self.thread.send.assert_awaited_once()
+        self.thread.permissions_for.return_value.attach_files = False
+        self.thread.send.side_effect = None
+        await self.card(source)
+        self.assertGreater(self.thread.send.await_count, 2)
+
+    async def test_no_ping_default(self):
+        card = TurnCard(self.thread, SimpleNamespace(owner_id=123))
+        await card.start("start")
+        await card.fail("failed")
+        self.assertEqual(self.thread.send.await_count, 2)
+        self.assertFalse(self.thread.send.await_args.kwargs["allowed_mentions"].users)
+
+
+class TestOutput(unittest.TestCase):
+    def test_fences(self):
+        parts = list(chunks("```py\n" + "🎨" * 3300 + "\n```"))
+        self.assertEqual(sum(part.count("🎨") for part in parts), 3300)
+        for part in parts:
+            self.assertLessEqual(len(part.encode("utf-16-le")), 4000)
+            self.assertTrue(part.startswith("```py\n") and part.endswith("```"))
+
+    def test_override_and_plan(self):
+        for agent in ("codex", "claude"):
+            args = _command(agent, None, False, model="model-id", effort="high")
+            self.assertIn("model-id", args)
+            self.assertIn("high", " ".join(args))
+            with self.assertRaises(RunnerError):
+                _command(agent, None, False, model="--flag")
+            with self.assertRaises(RunnerError):
+                _command(agent, None, False, effort="unsafe")
+        label = _progress(
+            {
+                "type": "item.completed",
+                "item": {
+                    "type": "todo_list",
+                    "items": [{"completed": True, "text": "private"}, {}],
+                },
+            }
+        )
+        self.assertIn("1 of 2", label)
+        self.assertNotIn("private", label)

@@ -1,0 +1,114 @@
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from nightwire.runners import RunnerError, run
+
+SID = "0199a213-81c0-7800-8aa1-bbab2a035a53"
+PROMPT = "--flag\n$(ls) 🪴"
+
+
+class RunnerTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cwd = Path(tmp.name)
+        env = patch.dict(os.environ, PATH=str(self.cwd), DISCORD_TOKEN="private")
+        env.start()
+        self.addCleanup(env.stop)
+        self.emit = AsyncMock()
+
+    def fake(self, agent, events, ending=""):
+        path = self.cwd / agent
+        stream = "\n".join(json.dumps(e) for e in events)
+        path.write_text(f"""#!{sys.executable}
+import sys, json, os
+assert 'DISCORD_TOKEN' not in os.environ
+assert sys.stdin.buffer.read() == {PROMPT.encode()!r}
+with open('args', 'w') as f:
+    json.dump(sys.argv[1:], f)
+print({stream!r}, flush=True)
+{ending}
+""")
+        path.chmod(0o700)
+
+    def args(self):
+        args = json.loads((self.cwd / "args").read_text())
+        self.assertNotIn(PROMPT, args)
+        return args
+
+    async def test_codex(self):
+        self.fake(
+            "codex",
+            [
+                {"type": "thread.started", "thread_id": SID},
+                {
+                    "type": "item.started",
+                    "item": {"type": "command_execution", "command": "private"},
+                },
+                {"type": "item.completed", "item": {"type": "agent_message", "text": "Answer"}},
+                {"type": "turn.completed"},
+            ],
+        )
+        result = await run("codex", self.cwd, PROMPT, None, self.emit)
+        self.assertEqual(result, (SID, "Answer"))
+        self.emit.assert_awaited_once_with("Running a command…")
+        self.assertIn("read-only", self.args())
+        await run("codex", self.cwd, PROMPT, SID, self.emit, writable=True)
+        self.assertIn("workspace-write", self.args())
+        self.assertEqual(self.args()[-3:], ["resume", SID, "-"])
+
+    async def test_claude(self):
+        self.fake(
+            "claude",
+            [
+                {
+                    "type": "assistant",
+                    "message": {
+                        "content": [
+                            {"type": "thinking", "thinking": "private"},
+                            {"type": "tool_use", "name": "Read"},
+                        ]
+                    },
+                },
+                {"type": "result", "subtype": "success", "session_id": SID, "result": "OK"},
+            ],
+        )
+        result = await run("claude", self.cwd, PROMPT, SID, self.emit)
+        self.assertEqual(result, (SID, "OK"))
+        self.emit.assert_awaited_once_with("Inspecting files…")
+        self.assertEqual(self.args()[-2:], ["--resume", SID])
+        self.assertIn("Read,Glob,Grep", self.args())
+        await run("claude", self.cwd, PROMPT, None, self.emit, writable=True)
+        self.assertIn("Read,Glob,Grep,Edit,Write", self.args())
+
+    async def test_safe_failure(self):
+        self.fake(
+            "claude",
+            [{"type": "result", "is_error": True, "result": "private"}],
+            "print('private', file=sys.stderr)",
+        )
+        with self.assertRaises(RunnerError) as error:
+            await run("claude", self.cwd, PROMPT, None, self.emit)
+        self.assertNotIn("private", str(error.exception))
+        self.emit.assert_not_awaited()
+
+    async def test_cancellation(self):
+        started = asyncio.Event()
+        self.fake(
+            "codex",
+            [{"type": "item.started", "item": {"type": "command_execution"}}],
+            "import time; time.sleep(30)",
+        )
+        task = asyncio.create_task(
+            run("codex", self.cwd, PROMPT, None, AsyncMock(side_effect=lambda _: started.set()))
+        )
+        await asyncio.wait_for(started.wait(), 3)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 3)

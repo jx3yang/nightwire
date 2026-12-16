@@ -1,0 +1,81 @@
+import json
+import os
+import re
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
+
+from nightwire.history import discover, handback, resolve
+
+
+class HistoryTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        patch_home = patch.dict(os.environ, HOME=str(self.home))
+        patch_home.start()
+        self.addCleanup(patch_home.stop)
+        self.cwd = self.home / "private app"
+        self.cwd.mkdir()
+        self.claude = self.home / ".claude/projects" / re.sub("[^a-zA-Z0-9]", "-", str(self.cwd))
+        self.codex = self.home / ".codex/sessions/2026/01/01"
+        self.codex.mkdir(parents=True)
+        self.claude.mkdir(parents=True)
+
+    def rollout(self, **kw):
+        sid = str(uuid4())
+        path = self.codex / f"rollout-2026-01-01T00-00-00-{sid}.jsonl"
+        meta = dict(cwd=str(self.cwd), id=sid, source="cli", title="private content")
+        meta.update(kw)
+        path.write_text(json.dumps(dict(type="session_meta", payload=meta)) + "\n")
+        return sid, path
+
+    async def test_codex(self):
+        older, path = self.rollout()
+        os.utime(path, (123, 123))
+        latest, recent = self.rollout()
+        self.rollout(cwd=str(self.cwd / "subdir"))
+        self.rollout(id=str(uuid4()))
+        self.rollout(source={"subagent": {}})
+        listing = await discover("codex", self.cwd)
+        self.assertEqual([row.id for row in listing], [latest, older])
+        self.assertNotIn("private", listing[0].label)
+        self.assertEqual(len(await discover("codex", self.cwd, 1)), 1)
+        self.assertEqual(await resolve("codex", self.cwd, older), older)
+        recent.unlink()
+        with self.assertRaisesRegex(ValueError, "No matching"):
+            await resolve("codex", self.cwd, latest)
+
+    async def test_claude(self):
+        sid = str(uuid4())
+        path = self.claude / f"{sid}.jsonl"
+        row = dict(cwd=str(self.cwd), sessionId=sid, message="private content")
+        path.write_text("{}\n" + json.dumps(row) + "\n")
+        self.assertEqual(await resolve("claude", self.cwd, sid), sid)
+        row["isSidechain"] = True
+        path.write_text(json.dumps(row) + "\n")
+        self.assertFalse(await discover("claude", self.cwd))
+        row.update(isSidechain=False, cwd=str(self.home / "private-app"))
+        path.write_text(json.dumps(row) + "\n")
+        self.assertFalse(await discover("claude", self.cwd))
+
+    async def test_ignore_malformed_and_redirects(self):
+        _, path = self.rollout()
+        real = path.rename(self.home / "away")
+        path.symlink_to(real)
+        _, bad = self.rollout()
+        bad.write_bytes(b"[broken\n")
+        self.assertFalse(await discover("codex", self.cwd))
+
+    async def test_invalid_id_and_commands(self):
+        sid, _ = self.rollout()
+        self.assertEqual(handback("codex", sid), f"codex resume {sid}")
+        self.assertEqual(handback("claude", sid), f"claude --resume {sid}")
+        for agent, value in [("bad", sid), ("codex", sid + ";echo"), ("claude", "../")]:
+            with self.assertRaises(ValueError):
+                handback(agent, value)
+            with self.assertRaises(ValueError):
+                await resolve(agent, self.cwd, value)

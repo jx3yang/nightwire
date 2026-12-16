@@ -1,0 +1,135 @@
+import asyncio
+import os
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, patch
+
+from nightwire import interactive as api
+
+SID = "0199a213-81c0-7800-8aa1-bbab2a035a53"
+
+
+class InteractiveTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cwd = Path(tmp.name)
+        env = patch.dict(os.environ, PATH=str(self.cwd), DISCORD_TOKEN="private")
+        env.start()
+        self.addCleanup(env.stop)
+        self.ask = AsyncMock(return_value="Blue")
+        self.emit = AsyncMock()
+
+    def executable(self, name, script):
+        path = self.cwd / name
+        path.write_text(
+            f"""#!{sys.executable}
+import sys, json, os
+assert 'DISCORD_TOKEN' not in os.environ
+def send(**msg): print(json.dumps(msg), flush=True)
+def read(): return json.loads(input())
+sid = '{SID}'
+questions = [dict(id='color',question='Color?',options=[dict(label='Blue'),dict(label='Red')])]
+"""
+            + script
+        )
+        path.chmod(0o700)
+
+    async def execute(self, name, writable=False):
+        async with asyncio.timeout(3):
+            return await api.run(
+                name, self.cwd, "hello", SID, self.emit, ask=self.ask, writable=writable
+            )
+
+    async def test_codex(self):
+        self.executable(
+            "codex",
+            """
+assert read()['method'] == 'initialize'
+send(id=1,result={})
+assert read()['method'] == 'initialized'
+req = read()
+assert req['method'] == 'thread/resume' and req['params']['threadId'] == sid
+assert req['params']['sandbox'] == 'read-only'
+send(id=2,result=dict(thread=dict(id=sid),approvalPolicy='never',cwd=os.getcwd(),
+                      sandbox=dict(type='readOnly',networkAccess=False)))
+assert read()['params']['input'][0]['text']=='hello'
+send(id=3,result=dict(turn=dict(id='t')))
+send(id=4,method='item/commandExecution/requestApproval',params={})
+assert read()['result']['decision']=='decline'
+send(id=5,method='item/tool/requestUserInput',params=dict(threadId=sid,turnId='t',questions=questions))
+assert read()['result']['answers']['color']['answers']==['Blue']
+send(method='item/completed',params=dict(threadId=sid,turnId='t',item=dict(type='agentMessage',text='ok')))
+send(method='turn/completed',params=dict(threadId=sid,turn=dict(id='t',status='completed')))
+""",
+        )
+        self.assertEqual(await self.execute("codex"), (SID, "ok"))
+        self.ask.assert_awaited_once_with("Color?", ["Blue", "Red"])
+
+    async def test_claude(self):
+        self.executable(
+            "claude",
+            """
+assert '--restricted' in sys.argv and read()['request']['subtype']=='initialize'
+send(type='control_response',response=dict(request_id='init',subtype='success'))
+assert read()['message']['content']=='hello'
+send(type='control_request',request_id='a',request=dict(subtype='can_use_tool',
+     tool_name='AskUserQuestion',input=dict(questions=questions)))
+assert read()['response']['response']['updatedInput']['answers']['Color?']=='Blue'
+send(type='result',session_id=sid,subtype='success',result='ok')
+""",
+        )
+        self.assertEqual(await self.execute("claude"), (SID, "ok"))
+
+    async def test_approval_bounds(self):
+        request = dict(subtype="can_use_tool", tool_name="Edit", input={"file_path": "/other"})
+        self.ask.return_value = "Allow once"
+
+        async def decision(writable):
+            return (await api._permission(request, self.cwd, writable, self.ask))["behavior"]
+
+        self.assertEqual(await decision(True), "deny")
+        request["input"]["file_path"] = str(self.cwd / "app.py")
+        self.assertEqual(await decision(False), "deny")
+        self.ask.assert_not_called()
+        self.assertEqual(await decision(True), "allow")
+        self.ask.side_effect = TimeoutError
+        self.assertEqual(await decision(True), "deny")
+        with self.assertRaisesRegex(api.RunnerError, "declined"):
+            await self.execute("codex", True)
+
+    async def test_secret(self):
+        self.assertIsNone(await api._questions([{"isSecret": True}], self.ask, codex=True))
+        self.ask.assert_not_called()
+
+    async def test_completed_question_followed_by_empty_message(self):
+        self.executable(
+            "codex",
+            """
+read()
+send(id=1,result={})
+read()
+read()
+send(id=2,result=dict(thread=dict(id=sid),approvalPolicy='never',cwd=os.getcwd(),
+                      sandbox=dict(type='readOnly',networkAccess=False)))
+read()
+send(id=3,result=dict(turn=dict(id='t')))
+def agent(t,text,qs=None):
+    send(method='item/completed',params=dict(threadId=sid,turnId=t,
+         item=dict(type='agentMessage',text=text,phase='final_answer',questions=qs)))
+def end(t):
+    send(method='turn/completed',params=dict(threadId=sid,turn=dict(id=t,status='completed')))
+agent('t','Your choice?', [dict(title='Color?',options=['Blue','Red'])])
+agent('t','')
+end('t')
+req=read()
+assert req['id']==4 and 'Blue' in req['params']['input'][0]['text']
+send(id=4,result=dict(turn=dict(id='u')))
+agent('u','Blue')
+end('u')
+""",
+        )
+        self.assertEqual(await self.execute("codex"), (SID, "Blue"))
+        self.ask.assert_awaited_once_with("Color?", ["Blue", "Red"])

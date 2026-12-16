@@ -1,0 +1,102 @@
+import asyncio
+
+import discord
+
+from .presentation import TurnCard
+
+
+class OwnerView(discord.ui.View):
+    def __init__(self, card, timeout):
+        super().__init__(timeout=timeout)
+        self.card = card
+
+    async def interaction_check(self, interaction):
+        from .discord_bot import valid_thread
+
+        config = self.card.config
+        if (
+            interaction.user.id != config.owner_id
+            or interaction.user.bot
+            or interaction.channel_id != self.card.thread.id
+            or not valid_thread(interaction.channel, config)
+            or self.card.done
+            or self.card.manager.tasks.get(interaction.channel_id) is not self.card.task
+        ):
+            await interaction.response.send_message("This action is unavailable.", ephemeral=True)
+            return False
+        return True
+
+
+class StopView(OwnerView):
+    @discord.ui.button(label="Stop", style=discord.ButtonStyle.danger)
+    async def cancel(self, interaction, button):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        if (
+            self.card.done
+            or self.card.manager.tasks.get(interaction.channel_id) is not self.card.task
+        ):
+            result = "This turn already ended."
+        else:
+            result = await self.card.manager.stop(interaction.channel_id)
+        await interaction.edit_original_response(content=result)
+
+
+class Decision(OwnerView):
+    def __init__(self, card, choices):
+        super().__init__(card, 290)
+        self.selected = None
+        for label in choices:
+            style = discord.ButtonStyle.secondary
+            if choices == ["Deny", "Allow once"] and label == "Allow once":
+                style = discord.ButtonStyle.danger
+            button = discord.ui.Button(label=label, style=style)
+
+            async def pick(interaction, value=label):
+                if self.is_finished():
+                    return
+                self.selected = value
+                self.stop()
+                await interaction.response.defer()
+
+            button.callback = pick
+            self.add_item(button)
+
+
+class Card(TurnCard):
+    def __init__(self, thread, config, manager, *, notify=False):
+        super().__init__(thread, config, notify=notify)
+        self.manager = manager
+        self.task = None
+
+    async def start(self, text):
+        self.task = asyncio.current_task()
+        self.controls = StopView(self, 1810)
+        await super().start(text)
+
+    async def ask(self, question, choices):
+        self._guard()
+        view = Decision(self, choices)
+        message = None
+        try:
+            await self("**Waiting for your decision**\n" + question)
+            mentions = discord.AllowedMentions.none()
+            label = "Choose within five minutes. No response declines the request."
+            if self.notify:
+                mentions.users = [discord.Object(id=self.config.owner_id)]
+                label = f"<@{self.config.owner_id}> " + label
+            message = await self.thread.send(label, view=view, allowed_mentions=mentions)
+            await view.wait()
+            self._guard()
+            return view.selected
+        finally:
+            view.stop()
+            if message:
+                result = (
+                    f"Selected · {view.selected}" if view.selected else "Closed without approval."
+                )
+                try:
+                    await message.edit(
+                        content=result, view=None, allowed_mentions=discord.AllowedMentions.none()
+                    )
+                except discord.HTTPException:
+                    pass

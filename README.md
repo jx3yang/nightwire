@@ -1,0 +1,98 @@
+# Nightwire
+
+Talk to local Codex and Claude Code sessions from a private Discord channel. Start one thread per task. You can have several going at once, including multiple conversations with the same agent.
+
+## Connect Discord once
+
+1. Create a dedicated application in the [Discord Developer Portal](https://discord.com/developers/applications). On **Bot**, enable **Message Content Intent** and generate a bot token. Keep it private. Leave the Interactions Endpoint URL empty. Nightwire connects outbound over Discord's Gateway.
+2. In **Installation**, use **Guild Install** with the `bot` and `applications.commands` scopes. Install it in a server you control using the install link. [Discord setup guide](https://docs.discord.com/developers/quick-start/getting-started)
+3. Make a private **text channel**. Deny **View Channel** to `@everyone`. Give only yourself and the bot access. Allow **View Channel**, **Send Messages**, **Read Message History**, **Create Public Threads**, and **Send Messages in Threads**. Optionally allow **Attach Files** for long Markdown answers. No administrator permission is needed. Nightwire checks the default role's visibility. **Anyone who can view this channel, including server admins, can read its threads.**
+4. Enable Discord **User Settings → Advanced → Developer Mode**. Right-click the server, channel, and your own account to copy their respective IDs.
+5. On the machine with your signed-in CLIs, run the following once.
+
+```sh
+cd ~/Projects/nightwire
+./start
+```
+
+The launcher uses the existing virtual environment or creates one with Python 3.11+ and venv on Linux/macOS. The wizard asks for the three Discord IDs and reads the bot token with hidden input. Wait for “Connected to Discord”. The machine needs to stay awake and online.
+
+The wizard writes `~/.config/nightwire/config.toml` and optionally `~/.config/nightwire/token` with owner-only permissions. You can supply `DISCORD_TOKEN` instead. Edit the config directly after setup. Restart to apply changes. Run `.venv/bin/nightwire doctor` for local checks.
+
+## Automatic project discovery
+
+Nightwire checks the immediate folders in `~/Projects` for Git repositories and worktrees at startup, every 30 seconds and when you open Discord project autocomplete. New projects start read-only. Hidden folders, symlinks, folders without a .git entry and projects containing Nightwire's credentials are skipped. Only keep trusted checkouts here.
+
+Choose the project from the suggestions in /ask. For example, `LAM` becomes `lam` and `My App` becomes `my-app`. Collisions get a numeric suffix. A local alias registry (`config.aliases.sqlite`) keeps those assignments stable across restarts so a new folder cannot take over an old alias. Run `.venv/bin/nightwire doctor` to see the mapping.
+
+Existing entries under `[projects]` take priority. You can still add a custom alias or a directory outside the scan there. Set `discover = false` above `[projects]` for manual-only access. Restart after editing the configuration.
+
+## Try it
+
+Use these as Discord slash command examples. Replace `app` with a configured alias. Choose **notify** for owner pings when the bot finishes, fails or needs a decision.
+
+```text
+/ask agent:codex project:app prompt:Which tests cover sign-in? topic:Login tests notify:True
+/swarm lead:claude project:app strategy:compare prompt:Where could the login race originate?
+/swarm lead:codex project:app strategy:review prompt:Fix the race and test it.
+```
+
+**Compare** runs both agents read-only in parallel and preserves both conversations for follow-ups. **Review** runs the lead first and gives a fresh read-only reviewer the request, current working tree and up to 24,000 characters of the answer. Both providers receive the prompt and attachments. Only the lead can edit, and only if its project permits it. Each follow-up repeats the chosen strategy. Each agent consumes its own quota.
+
+### From your phone
+
+| Goal | Discord action |
+|---|---|
+| Follow progress | Open the thread. The status card updates in place. Reply normally or tap a question button when prompted. |
+| See everything running | /board shows recent threads, current activity and upcoming jobs. Use /board inbox:True for structured questions, failures and interrupted tasks. |
+| Take over a terminal conversation | Exit the terminal CLI, then use /resume in the private channel. Choose an agent, project and saved session. Use /handback for a local resume command. [Handoff details](docs/handoff.md) |
+| Change course | /queue lists pending messages. /queue drop:1 removes the first. /redirect cancels the active turn, clears the queue and sends a replacement prompt. |
+| Stop or reset | Tap Stop or use /stop. Existing edits remain. /reset starts fresh on the next reply and clears the schedule. Discord and CLI history remain. |
+| Check a project | /status shows elapsed time and settings. /diff shows Git branch and changed filenames, including pre-existing changes. |
+| Adjust the lead | /tune accepts a model ID, effort, persona and notification switch when idle. Use default to clear overrides. Reviewer and architect personas enforce read-only access. |
+| Change provider | /switch takes a new lead and a brief. It clears the schedule, sessions, model and effort, preserves the thread and strategy, and sends only your brief to the new session. |
+| Send context | Reply with instructions and up to four UTF-8 files, one screenshot or an optional voice note. [Limits and local transcription](docs/presentation.md) |
+| Set a check-in | /schedule in a read-only project starts after a delay in minutes. Choose once, daily or weekly and 1–30 total runs. /unschedule cancels future runs. |
+| Get a daily summary | /digest privately shows 24-hour counts and up to ten recent threads. /digest hour:13 posts daily at 13:00 UTC in the parent channel. Use hour:-1 to turn it off. |
+| See the command list | /help works in either the channel or a thread. |
+
+A running thread queues up to five follow-ups. Nightwire allows four simultaneous threads and serializes its own writers for the same resolved path. Other processes, nested directories and separate checkouts have independent access. Turns time out after 30 minutes. Failed turns clear the queue. Active work and queued replies are lost on shutdown. Saved session mappings survive. Messages sent while disconnected may be missed.
+
+Schedules are checked every 30 seconds while connected. A thread has one schedule. New schedules replace old ones. A missed interval leads to one catch-up run when the thread is idle. The scheduler consumes the run before launching it to avoid duplicates after a crash. /stop does not cancel future runs. Scheduled prompts are stored in plaintext in the local SQLite database. Only schedule work you are comfortable sending to the model later.
+
+See the [project comparison and remaining gaps](docs/comparison.md).
+
+## Keep it running on Linux
+
+After setup, stop the foreground process with Ctrl+C. With a working systemd user session, the included unit starts at login and restarts on failure. It assumes this checkout is at `~/Projects/nightwire`, the wizard saved the token, and the CLIs are on the unit's PATH. Adjust the unit if needed.
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp nightwire.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now nightwire
+journalctl --user -u nightwire -f
+```
+
+Use `systemctl --user restart nightwire` after config changes. Use `systemctl --user disable --now nightwire` to turn it off. Run only one instance. Without a user service manager, keep `./start` running in a persistent terminal or process supervisor.
+
+## Permissions and privacy
+
+Use your own authenticated [Codex CLI](https://developers.openai.com/codex/noninteractive/) or [Claude Code](https://code.claude.com/docs/en/cli-reference) installation. Codex was tested with 0.177.4. Claude requires 2.1.248+ for restricted mode. Each CLI uses its normal local login. The runner passes only HOME, absolute PATH entries and locale variables, so API-key-only shell setups won't work. Normal model usage charges or quotas apply.
+
+Both agents start read-only. To enable structured questions for a project, add the first setting **above** `[projects]` in config.toml. Add the second only if edits are desired. Replace app with the project alias, restart and use a new thread.
+
+```toml
+interactive = ["app"]
+writable = ["app"]
+```
+
+In interactive mode Codex asks once per writable turn. Claude can ask per file operation. Decisions expire after five minutes. Codex app-server reads local configuration including configured MCP integrations. Use trusted configuration with external tools disabled. See [interactive permissions](docs/interactive.md). **A writable project without interactive mode can make edits without a Discord approval.**
+
+Codex uses read-only or workspace-write sandboxing and can run commands. Claude uses restricted mode with Read, Glob and Grep, plus Edit and Write for writable projects. Changing a project path or write access invalidates existing thread mappings for that project.
+
+Project aliases select working directories. **Read-only still allows disclosure of readable files.** Codex in particular may read outside the repository. Use a dedicated account or isolated machine with only the files and credentials you trust the agents to access. Keep secrets and the bot installation out of writable projects. Protect the owner account with MFA. Prompts and replies are visible to Discord and the model provider. The bot stores thread mappings beside the config, and the CLIs may save transcripts.
+
+## Checks
+
+Run `.venv/bin/python -m unittest discover -v` for offline tests. If no slash commands appear, check the server ID and guild installation. If ordinary replies fail, check [Message Content Intent](https://docs.discord.com/developers/events/gateway#message-content-intent). If an agent fails, verify the CLI version and local login under the service account, check the repo path and use /reset if the session history was removed.

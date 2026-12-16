@@ -1,0 +1,443 @@
+"""Discord commands. Every entry point checks both identity and channel."""
+
+import asyncio
+import logging
+from time import time
+from typing import Literal
+
+import discord
+from discord import app_commands
+
+from . import history
+from .changes import changes
+from .clockwork import tick
+from .config import Config
+from .controls import Card
+from .manager import Manager, UserError
+from .media import Screenshot
+from .presentation import AttachmentError, with_attachments
+from .presentation import chunks as chunks
+
+log = logging.getLogger(__name__)
+Agent = Literal["claude", "codex"]
+
+
+def private_parent(channel, config: Config) -> bool:
+    return (
+        isinstance(channel, discord.TextChannel)
+        and channel.guild.id == config.guild_id
+        and channel.id == config.channel_id
+        and not channel.permissions_for(channel.guild.default_role).view_channel
+    )
+
+
+def valid_thread(channel, config: Config) -> bool:
+    return isinstance(channel, discord.Thread) and private_parent(channel.parent, config)
+
+
+class NightwireClient(discord.Client):
+    def __init__(self, config: Config, manager: Manager):
+        intents = discord.Intents.none()
+        intents.guilds = intents.guild_messages = intents.message_content = True
+        super().__init__(intents=intents, allowed_mentions=discord.AllowedMentions.none())
+        self.manager = manager
+        self.config = config
+        self.guild_scope = discord.Object(id=config.guild_id)
+        self.tree = app_commands.CommandTree(self)
+        self.clock = None
+
+    async def setup_hook(self):
+        await self.tree.sync(guild=self.guild_scope)
+        self.clock = asyncio.create_task(self.poll())
+
+    async def refresh_projects(self):
+        if discovery := getattr(self.config, "discovery", None):
+            await discovery.refresh(self.config.projects)
+
+    async def poll(self):
+        while True:
+            await self.wait_until_ready()
+            try:
+                await self.refresh_projects()
+                await tick(self)
+            except Exception as exc:
+                log.error("Schedule check failed (%s)", type(exc).__name__)
+            await asyncio.sleep(30)
+
+    async def on_ready(self):
+        log.info("Connected to Discord as %s", self.user)
+
+    async def close(self):
+        if self.clock:
+            self.clock.cancel()
+            await asyncio.gather(self.clock, return_exceptions=True)
+        try:
+            await self.manager.close()
+        finally:
+            await super().close()
+
+    def card(self, thread):
+        prefs = self.manager.prefs(thread.id)
+        return Card(thread, self.config, self.manager, notify=bool(prefs["notify"]))
+
+    async def on_message(self, message: discord.Message):
+        if (
+            message.author.bot
+            or message.webhook_id is not None
+            or message.author.id != self.config.owner_id
+            or message.type not in (discord.MessageType.default, discord.MessageType.reply)
+            or not valid_thread(message.channel, self.config)
+        ):
+            return
+        send = Card(message.channel, self.config, self.manager)
+        try:
+            send = self.card(message.channel)
+            prompt = await with_attachments(
+                message.content,
+                message.attachments,
+                voice_model=getattr(self.config, "voice_model", None),
+            )
+            await self.manager.reply(message.channel.id, prompt, send)
+        except (UserError, AttachmentError) as exc:
+            await send(str(exc))
+        except Exception as exc:
+            log.error("Reply failed (%s)", type(exc).__name__)
+            await send("Couldn’t process that reply. Check /status and try again.")
+
+    async def on_error(self, event_method, *args, **kwargs):
+        log.error("Discord event failed (%s)", event_method)
+
+
+def create_client(config: Config, manager: Manager) -> discord.Client:
+    client = NightwireClient(config, manager)
+    tree = client.tree
+    scope = client.guild_scope
+
+    def owner(i):
+        return i.guild_id == config.guild_id and i.user.id == config.owner_id and not i.user.bot
+
+    async def begin(i, where="thread"):
+        allowed = (
+            where != "parent"
+            and valid_thread(i.channel, config)
+            or where != "thread"
+            and private_parent(i.channel, config)
+        )
+        if not owner(i) or not allowed:
+            await i.response.send_message(
+                "Owner only. Use the private channel for new tasks and a task thread for controls.",
+                ephemeral=True,
+            )
+            return False
+        await i.response.defer(ephemeral=True, thinking=True)
+        return True
+
+    async def launch(i, agent, project, prompt, topic, strategy="solo", session=None, notify=False):
+        if not await begin(i, "parent"):
+            return
+        await client.refresh_projects()
+        if project not in config.projects or (session is None and not prompt.strip()):
+            raise UserError("Choose a configured project and enter a message.")
+        if session is not None:
+            try:
+                session = await history.resolve(agent, config.projects[project], session)
+            except ValueError as exc:
+                raise UserError(str(exc)) from None
+            if manager.bound(session):
+                raise UserError("Session already in use. Open /board to find its thread.")
+        title = f"{agent.title()} · {project}"
+        if strategy != "solo":
+            title = f"{strategy.title()} · {title}"
+        suffix = " ".join(topic.split()) or i.created_at.strftime("%b %d %H:%M UTC")
+        name = f"{title} · {suffix}".encode("utf-16-le")[:200].decode("utf-16-le", "ignore")
+        thread = await i.channel.create_thread(name=name, type=discord.ChannelType.public_thread)
+        await thread.add_user(i.user)
+        send = Card(thread, config, manager, notify=notify)
+        if session:
+            manager.bind(thread.id, agent, project, session=session)
+            await send(
+                f"**{title}** · Saved session connected. Reply to continue or /handback to release."
+            )
+        else:
+            await send(
+                f"**{title}** · Reply to continue. /tune for settings. /help for controls.\n\n{prompt}"
+            )
+            if strategy == "solo":
+                await manager.start(thread.id, agent, project, prompt, send)
+            else:
+                await manager.start(thread.id, agent, project, prompt, send, strategy=strategy)
+        if notify:
+            manager.db.execute("UPDATE prefs SET notify=1 WHERE tid=?", (str(thread.id),))
+        await i.edit_original_response(content=f"Follow progress and reply in {thread.mention}.")
+
+    @tree.command(guild=scope, description="Start a conversation in a new thread.")
+    async def ask(
+        interaction: discord.Interaction,
+        agent: Agent,
+        project: str,
+        prompt: str,
+        topic: str = "",
+        notify: bool = False,
+    ):
+        await launch(interaction, agent, project, prompt, topic, notify=notify)
+
+    @tree.command(
+        guild=scope, description="Compare independent answers or have one agent review the other."
+    )
+    async def swarm(
+        interaction: discord.Interaction,
+        lead: Agent,
+        project: str,
+        strategy: Literal["compare", "review"],
+        prompt: str,
+        topic: str = "",
+        notify: bool = False,
+    ):
+        await launch(interaction, lead, project, prompt, topic, strategy, notify=notify)
+
+    @tree.command(
+        guild=scope, description="Connect a saved session. Close the terminal agent first."
+    )
+    async def resume(interaction: discord.Interaction, agent: Agent, project: str, session: str):
+        await launch(interaction, agent, project, "", "Resumed", session=session)
+
+    @resume.autocomplete("session")
+    async def session_choices(i: discord.Interaction, current: str):
+        if not owner(i) or not private_parent(i.channel, config):
+            return []
+        await client.refresh_projects()
+        agent, project = i.namespace.agent, i.namespace.project
+        if agent not in ("codex", "claude") or project not in config.projects:
+            return []
+        rows = await history.discover(agent, config.projects[project])
+        return [
+            app_commands.Choice(name=r.label, value=r.id)
+            for r in rows
+            if current.lower() in r.id and not manager.bound(r.id)
+        ]
+
+    @ask.autocomplete("project")
+    @resume.autocomplete("project")
+    @swarm.autocomplete("project")
+    async def project_names(i: discord.Interaction, current: str):
+        if not owner(i) or not private_parent(i.channel, config):
+            return []
+        await client.refresh_projects()
+        return [
+            app_commands.Choice(name=name, value=name)
+            for name in config.projects
+            if current.casefold() in name.casefold()
+        ][:25]
+
+    @tree.command(
+        guild=scope, description="Release a saved session and get the local resume command."
+    )
+    async def handback(interaction: discord.Interaction):
+        if await begin(interaction):
+            tid = interaction.channel.id
+            row = manager.idle(tid)
+            peer = "claude" if row["agent"] == "codex" else "codex"
+            sessions = [(row["agent"], row["session"]), (peer, manager.peer_session(tid))]
+            if not any(session for _, session in sessions):
+                raise UserError("No completed session to release yet.")
+            command = "` or `".join(history.handback(name, sid) for name, sid in sessions if sid)
+            await manager.reset(tid)
+            await interaction.edit_original_response(
+                content=(
+                    f"Released. From the **{row['project']}** folder run `{command}`. "
+                    "Next reply here starts fresh. Schedule cleared."
+                )
+            )
+
+    @tree.command(guild=scope, description="Change lead agent in this thread with a handoff brief.")
+    async def switch(interaction: discord.Interaction, agent: Agent, brief: str):
+        if await begin(interaction):
+            tid = interaction.channel.id
+            row = manager.idle(tid)
+            if agent == row["agent"] or not brief.strip():
+                raise UserError("Choose a different lead and provide a handoff brief.")
+            await manager.reset(tid)
+            manager.db.execute("UPDATE threads SET agent=? WHERE id=?", (agent, str(tid)))
+            manager.tune(tid, model="default", effort="default")
+            card = client.card(interaction.channel)
+            await card(f"**New lead · {agent.title()}**\n{brief}")
+            await manager.reply(tid, brief, card)
+            await interaction.edit_original_response(
+                content="Started a new session with your brief. Schedule cleared."
+            )
+
+    @tree.command(
+        guild=scope,
+        description="Change model, effort, persona or notification settings for this thread.",
+    )
+    async def tune(
+        interaction: discord.Interaction,
+        model: str | None = None,
+        effort: Literal["default", "low", "medium", "high"] | None = None,
+        persona: Literal["default", "architect", "reviewer", "tester", "debugger", "performance"]
+        | None = None,
+        notify: bool | None = None,
+    ):
+        if await begin(interaction):
+            result = manager.tune(
+                interaction.channel.id, model=model, effort=effort, persona=persona, notify=notify
+            )
+            await interaction.edit_original_response(content=result)
+
+    @tree.command(
+        guild=scope, description="See active and recent tasks or only those needing attention."
+    )
+    async def board(
+        interaction: discord.Interaction,
+        inbox: bool = False,
+        page: app_commands.Range[int, 1, 10000] = 1,
+    ):
+        if await begin(interaction, "either"):
+            rows = manager.board(inbox=inbox)
+            pages = max(1, (len(rows) + 9) // 10)
+            head = "Needs attention" if inbox else "Nightwire"
+            result = "\n".join(rows[(page - 1) * 10 : page * 10]) or "No tasks on this page."
+            await interaction.edit_original_response(
+                content=f"**{head} · {page}/{pages}**\n{result}"
+            )
+
+    @tree.command(
+        guild=scope,
+        description="Show the last 24 hours. Optionally set a daily UTC posting hour or -1 to disable.",
+    )
+    async def digest(
+        interaction: discord.Interaction, hour: app_commands.Range[int, -1, 23] | None = None
+    ):
+        if await begin(interaction, "either"):
+            now = int(time())
+            extra = ""
+            if hour == -1:
+                manager.db.execute("DELETE FROM digest WHERE owner=?", (str(config.owner_id),))
+                extra = "\nDaily digest disabled."
+            elif hour is not None:
+                manager.db.execute(
+                    "INSERT OR REPLACE INTO digest VALUES (?,?,?)",
+                    (str(config.owner_id), hour, (now - hour * 3600) // 86400),
+                )
+                extra = f"\nDaily digest enabled for {hour:02d}:00 UTC in the parent channel."
+            await interaction.edit_original_response(content=manager.summary(now) + extra)
+
+    @tree.command(
+        guild=scope,
+        description="Set or replace this read-only thread’s schedule. Stores the prompt locally.",
+    )
+    async def schedule(
+        interaction: discord.Interaction,
+        prompt: str,
+        minutes: app_commands.Range[int, 1, 525600],
+        repeat: Literal["once", "daily", "weekly"] = "once",
+        runs: app_commands.Range[int, 1, 30] = 1,
+    ):
+        if await begin(interaction):
+            period = {"once": 0, "daily": 86400, "weekly": 604800}[repeat]
+            result = manager.schedule(
+                interaction.channel.id, prompt, int(time()) + minutes * 60, period, runs
+            )
+            await interaction.edit_original_response(content=result)
+
+    @tree.command(guild=scope, description="Cancel future scheduled turns in this thread.")
+    async def unschedule(interaction: discord.Interaction):
+        if await begin(interaction):
+            await interaction.edit_original_response(
+                content=manager.unschedule(interaction.channel.id)
+            )
+
+    @tree.command(guild=scope, description="View pending replies or drop one by number.")
+    async def queue(
+        interaction: discord.Interaction, drop: app_commands.Range[int, 1, 5] | None = None
+    ):
+        if await begin(interaction):
+            tid = interaction.channel.id
+            manager._thread(tid)
+            pending = manager.queues.get(tid, [])
+            if drop is not None:
+                if drop > len(pending):
+                    raise UserError("No such queued reply.")
+                del pending[drop - 1]
+            lines = []
+            for n, (text, _) in enumerate(pending, 1):
+                preview = text.text if isinstance(text, Screenshot) else text
+                lines.append(f"{n}. {' '.join(preview.split())[:125]}")
+            await interaction.edit_original_response(
+                content="\n".join(lines) or "No pending replies."
+            )
+
+    @tree.command(
+        guild=scope,
+        description="Stop this turn, discard queued messages and send a replacement prompt.",
+    )
+    async def redirect(interaction: discord.Interaction, prompt: str):
+        if await begin(interaction):
+            if not prompt.strip():
+                raise UserError("Include a replacement prompt.")
+            tid = interaction.channel.id
+            await manager.stop(tid)
+            card = client.card(interaction.channel)
+            await card(f"**Redirected**\n{prompt}")
+            await manager.reply(tid, prompt, card)
+            await interaction.edit_original_response(content="Sent the replacement prompt.")
+
+    @tree.command(
+        guild=scope, description="Show Git branch and changed files without using a model."
+    )
+    async def diff(interaction: discord.Interaction):
+        if await begin(interaction):
+            row = manager._thread(interaction.channel.id)
+            await interaction.edit_original_response(content=await changes(row["cwd"]))
+
+    @tree.command(guild=scope, description="Show this conversation’s current state.")
+    async def status(interaction: discord.Interaction):
+        if await begin(interaction):
+            await interaction.edit_original_response(content=manager.status(interaction.channel.id))
+
+    @tree.command(guild=scope, description="Cancel active and queued requests in this thread.")
+    async def stop(interaction: discord.Interaction):
+        if await begin(interaction):
+            await interaction.edit_original_response(
+                content=await manager.stop(interaction.channel.id)
+            )
+
+    @tree.command(
+        guild=scope, description="Start fresh and clear the schedule. Discord history remains."
+    )
+    async def reset(interaction: discord.Interaction):
+        if await begin(interaction):
+            try:
+                result = await manager.reset(interaction.channel.id)
+            except UserError as exc:
+                result = str(exc)
+            await interaction.edit_original_response(content=result)
+
+    @tree.command(guild=scope, description="Quick guide to Nightwire.")
+    async def help(interaction: discord.Interaction):
+        if await begin(interaction, "either"):
+            await interaction.edit_original_response(
+                content=(
+                    "**Private channel** · /ask one agent · /resume a closed session · /swarm both agents\n"
+                    "**Compare** gets two read-only answers. **Review** lets the lead work, then asks the other to check it.\n"
+                    "**Overview** · /board · /board inbox:True · /digest\n"
+                    "**Thread** · reply with text or source files · /status · /diff · /queue · /redirect · /stop · /reset\n"
+                    "**Customize** · /tune · /switch with a brief · /handback to terminal · /schedule · /unschedule"
+                )
+            )
+
+    @tree.error
+    async def command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
+        cause = getattr(error, "original", error)
+        log.error("Discord command failed (%s)", type(cause).__name__)
+        message = (
+            str(cause)
+            if isinstance(cause, UserError)
+            else "Command failed. Check bot permissions and try again."
+        )
+        if interaction.response.is_done():
+            await interaction.edit_original_response(content=message)
+        else:
+            await interaction.response.send_message(message, ephemeral=True)
+
+    return client

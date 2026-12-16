@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+if [ ! -x .venv/bin/nightwire ]; then
+    python3 -m venv .venv
+    .venv/bin/python -m pip install -e .
+fi
+if [ ! -f "$HOME/.config/nightwire/config.toml" ]; then
+    .venv/bin/nightwire setup
+fi
+.venv/bin/nightwire doctor
+exec .venv/bin/nightwire run

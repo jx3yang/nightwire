@@ -1,0 +1,27 @@
+# Following a turn from Discord
+
+[Agentcord](https://github.com/radu2lupu/agentcord) edits live updates in place, offers a task board and hides tool output by default. [Discode](https://github.com/siisee11/discode) forwards agent events with hooks and uses project channels. Nightwire uses one changing status message per turn in the conversation thread. Progress edits are limited to one every two seconds. The CLI adapters expose activity labels and, when Codex emits a checklist, completed step counts. Final answers arrive as normal messages. Raw command output, intermediate reasoning and token-by-token drafts stay off the status card.
+
+The owner can opt into a separate mention on completion or failure. Agent text cannot ping users, roles or everyone. Ordinary triple-backtick code blocks reopen across [Discord message limits](https://docs.discord.com/developers/resources/message). If the bot can **Attach Files**, responses over 10,000 UTF-16 units get a preview and a Markdown file. Otherwise the answer comes in multiple messages.
+
+## Sending files
+
+Reply with instructions and up to four UTF-8 source or text files totaling at most 64 KiB. Nightwire rejects binary content and unexpected filenames, then sends the contents to the model as JSON alongside your prompt. Treat attachments as untrusted input. Do not include secrets. Files are never saved directly to your project by the uploader.
+
+## Optional voice notes
+
+Install [faster-whisper](https://github.com/SYSTRAN/faster-whisper) into the bot environment with `.venv/bin/python -m pip install faster-whisper`. Supply a local converted Whisper model directory containing `tokenizer.json`. Add the following setting above `[projects]` and restart the bot.
+
+```toml
+voice_model = "/absolute/path/to/faster-whisper-small"
+```
+
+Send one Ogg or Opus recording in an Ogg container, up to 2 MiB and two minutes long. Decoding and transcription run locally on CPU. The transcript is sent directly to the selected coding agent as your instruction. Discord receives the recording. Recognition can make mistakes, so use text for precise filenames and consequential actions. Omit the setting to disable voice input.
+
+## Model settings
+
+[Claude Code](https://code.claude.com/docs/en/cli-reference) and [Codex](https://developers.openai.com/codex/config-reference/) have model-specific effort options. The CLI may reject a value even when it is valid for another model. Clear overrides to return to the CLI's inherited settings.
+
+## Screenshots
+
+Send one PNG or JPEG with a text instruction, up to 4 MiB. Nightwire checks file signatures and uses a private temporary directory during the turn. Codex receives a local image path and Claude receives base64 image content. The temporary copy is removed when the turn exits normally or is cancelled. Discord, CLI history and providers may retain the image. Use a vision-capable model and remove sensitive content first.

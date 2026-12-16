@@ -1,0 +1,20 @@
+# Answer questions and approve work from Discord
+
+Add `interactive = ["app"]` above `[projects]` in the configuration, substituting your project alias. Restart Nightwire. This switches that project to bidirectional CLI protocols. Keep it read-only until you are ready to grant edits through the separate `writable` setting.
+
+When the agent sends a structured question, pick one of the displayed choices. Each question can have up to five labels (80 characters each). A batch can contain four questions. Each choice expires after at most five minutes. A regular message queues a follow-up. The interactive clients decline unsupported requests, including multi-select, free text and Codex questions marked secret. Never put credentials in Discord.
+
+| Client | Scope of “Allow once” |
+| --- | --- |
+| Codex | One entire writable turn, including commands and edits in the workspace sandbox. Declining stops that turn. Nightwire refuses native sandbox escalations. |
+| Claude Code | One restricted Edit or Write permission request within the project. The prompt shows the file path and omits contents. Claude's managed policy may allow some operations without a prompt. |
+
+The ordinary read-only setting still allows access to readable data. Use only trusted repositories, CLI configuration, and a dedicated account free of sensitive data. The Codex app-server loads local config, including configured MCP integrations. Disable external tools locally before using this mode. Nightwire disables Codex hooks and plugins via CLI flags. Claude runs with restricted tools. Ordinary final replies still work if a model asks questions as text.
+
+## Implementation and limits
+
+[discord-coding-agent](https://github.com/xsobhi/discord-coding-agent) maps both engines' questions and approvals to Discord buttons. Nightwire uses the same interaction pattern and keeps Codex permission grants at the sandboxed turn level. The [Codex app-server](https://developers.openai.com/codex/app-server/) client initializes, opens or resumes a thread, checks sandbox and working directory, and handles `item/tool/requestUserInput`. This feature is experimental. Protocol schemas and initialization were checked with Codex 0.177.4. The [Claude CLI](https://code.claude.com/docs/en/cli-reference) client follows the [SDK control protocol](https://github.com/anthropics/claude-agent-sdk-python/blob/main/src/claude_agent_sdk/_internal/query.py) for [permission requests and clarifications](https://code.claude.com/docs/en/agent-sdk/user-input). It needs restricted mode support, available from 2.1.248 onward.
+
+Offline tests use two scripted subprocesses to check the request and response formats. Validate live questions on a scratch project with your installed CLI versions before relying on interactive mode. Remove the project from `interactive` and restart to return to the standard client.
+
+Codex 0.177.4 also emits questions in completed assistant messages. Nightwire accepts one batch of those questions and continues with your choices in a follow-up turn. A writable follow-up needs another confirmation. Further questions fall back to ordinary replies. The completed-message flow was exercised against a live read-only Codex session with the selection supplied by a test callback. The blocking RPC flow and Claude protocol were exercised with synthetic subprocesses. Discord button delivery still needs a connected bot.
