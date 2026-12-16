@@ -79,3 +79,29 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
                 handback(agent, value)
             with self.assertRaises(ValueError):
                 await resolve(agent, self.cwd, value)
+
+    async def test_direct_lookup_outside_picker_and_filters(self):
+        from nightwire.history import locate, recent
+
+        sid, path = self.rollout()
+        os.utime(path, (1, 1))
+        for _ in range(26):
+            self.rollout()
+        self.assertNotIn(sid, [item.id for item in await discover("codex", self.cwd)])
+        saved = await locate(f" `{sid.upper()}` ")
+        self.assertEqual((saved.agent, saved.cwd, saved.id), ("codex", self.cwd, sid))
+        self.assertEqual((await recent("codex", {self.cwd}, sid))[0].id, sid)
+        for invalid in (sid[:8], "../" + sid, self.rollout(source={"subagent": {}})[0]):
+            with self.assertRaises(ValueError):
+                await locate(invalid)
+
+    async def test_ambiguous_id(self):
+        from nightwire.history import locate
+
+        sid, _ = self.rollout()
+        (self.claude / f"{sid}.jsonl").write_text(
+            json.dumps({"sessionId": sid, "cwd": str(self.cwd)})
+        )
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            await locate(sid)
+        self.assertEqual((await locate(sid, "claude")).agent, "claude")

@@ -45,9 +45,11 @@ Use these as Discord slash command examples. Replace `app` with a configured ali
 |---|---|
 | Follow progress | Open the thread. The status card updates in place. Reply normally or tap a question button when prompted. |
 | See everything running | /board shows recent threads, current activity and upcoming jobs. Use /board inbox:True for structured questions, failures and interrupted tasks. |
-| Take over a terminal conversation | Exit the terminal CLI, then use /resume in the private channel. Choose an agent, project and saved session. Use /handback for a local resume command. [Handoff details](docs/handoff.md) |
+| Find a session | Use `/sessions` in the private channel for a list visible only to you. Filter by project, agent or a query. Choose a numbered button to resume a session or find its existing thread. |
+| Take over a terminal conversation | Exit the terminal CLI. In the private channel use `/resume session:<full UUID>`. Agent and project are optional filters. Use /handback for a local resume command. [Handoff details](docs/handoff.md) |
 | Change course | /queue lists pending messages. /queue drop:1 removes the first. /redirect cancels the active turn, clears the queue and sends a replacement prompt. |
 | Stop or reset | Tap Stop or use /stop. Existing edits remain. /reset starts fresh on the next reply and clears the schedule. Discord and CLI history remain. |
+| End a session | Use /close to terminate all work, release the session and archive the thread. Deleting the thread also terminates it. Archiving alone preserves the session and schedules. |
 | Check a project | /status shows elapsed time and settings. /diff shows Git branch and changed filenames, including pre-existing changes. |
 | Adjust the lead | /tune accepts a model ID, effort, persona and notification switch when idle. Use default to clear overrides. Reviewer and architect personas enforce read-only access. |
 | Change provider | /switch takes a new lead and a brief. It clears the schedule, sessions, model and effort, preserves the thread and strategy, and sends only your brief to the new session. |
@@ -55,6 +57,8 @@ Use these as Discord slash command examples. Replace `app` with a configured ali
 | Set a check-in | /schedule in a read-only project starts after a delay in minutes. Choose once, daily or weekly and 1–30 total runs. /unschedule cancels future runs. |
 | Get a daily summary | /digest privately shows 24-hour counts and up to ten recent threads. /digest hour:13 posts daily at 13:00 UTC in the parent channel. Use hour:-1 to turn it off. |
 | See the command list | /help works in either the channel or a thread. |
+
+Nightwire listens for thread deletions and checks uncached threads at startup and every five minutes. A confirmed deletion clears queued messages, schedules, thread settings, activity and session mappings. Local CLI history and existing edits remain. Reopening a closed thread does not restart the agent. Use /resume in the parent channel to reconnect saved history.
 
 A running thread queues up to five follow-ups. Nightwire allows four simultaneous threads and serializes its own writers for the same resolved path. Other processes, nested directories and separate checkouts have independent access. Turns time out after 30 minutes. Failed turns clear the queue. Active work and queued replies are lost on shutdown. Saved session mappings survive. Messages sent while disconnected may be missed.
 

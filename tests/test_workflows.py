@@ -282,3 +282,55 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         await commands["reset"].callback(interaction)
         self.assertIsNone(self.m._thread(4)["session"])
         self.assertFalse(list(self.m.due(9999999999)))
+
+    async def test_id_only_resume_and_duplicate(self):
+        from uuid import uuid4
+
+        from nightwire.discord_bot import create_client
+        from nightwire.history import SavedSession
+
+        client = create_client(self.config, self.m)
+        self.addAsyncCleanup(client.close)
+        self.channel.create_thread.return_value = self.thread
+        self.thread.mention = "<#4>"
+        i = SimpleNamespace(
+            channel=self.channel,
+            guild_id=1,
+            user=SimpleNamespace(id=3, bot=False),
+            response=AsyncMock(),
+            edit_original_response=AsyncMock(),
+        )
+        cmd = client.tree.get_command("resume", guild=client.guild_scope)
+        self.assertEqual([p.name for p in cmd.parameters if p.required], ["session"])
+        sid = str(uuid4())
+        self.config.projects.pop("edit")
+        with patch("nightwire.history.locate", return_value=SavedSession(sid, "codex", self.root)):
+            await cmd.callback(i, sid)
+            self.assertEqual(self.m._thread(4)["session"], sid)
+            await cmd.callback(i, sid)
+            self.channel.create_thread.assert_awaited_once()
+            self.assertIn("<#4>", i.edit_original_response.await_args.kwargs["content"])
+            with self.assertRaises(UserError):
+                await cmd.callback(i, sid, project="wrong")
+            await self.m.reply(4, "continue", self.send)
+            await self.m.tasks[4]
+            self.assertEqual(self.run.await_args.args[3], sid)
+
+    async def test_unregistered_saved_session_stays_read_only(self):
+        from uuid import uuid4
+
+        from nightwire.history import SavedSession
+
+        with TemporaryDirectory() as tmp:
+            cwd = Path(tmp).resolve()
+            saved = SavedSession(str(uuid4()), "codex", cwd)
+            self.m.bind(4, "codex", "saved session", session=saved.id, saved=saved)
+            await self.m.close()
+            self.open()
+            await self.m.reply(4, "continue", self.send)
+            await self.m.tasks[4]
+            self.assertEqual(self.run.await_args.args[1], cwd)
+            self.assertFalse(self.run.await_args.kwargs["writable"])
+            self.assertNotIn(cwd, self.config.projects.values())
+            with self.assertRaises(UserError):
+                await self.m.reset(4)

@@ -54,6 +54,8 @@ def _command(
         sandbox = "workspace-write" if writable else "read-only"
         args = ["codex", "exec", "--json", "--ignore-user-config", "--sandbox", sandbox, *overrides]
         if session:
+            if not writable:
+                args.append("--skip-git-repo-check")
             args.extend(["resume", session])
         return [*args, "-"]
     if agent == "claude":

@@ -1,0 +1,134 @@
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+from uuid import uuid4
+
+import discord
+
+from nightwire.config import Config
+from nightwire.discord_bot import create_client
+from nightwire.manager import Manager
+
+
+class SessionTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        env = patch.dict(os.environ, HOME=str(self.home))
+        env.start()
+        self.addCleanup(env.stop)
+        self.app = self.home / "app"
+        self.app.mkdir()
+        self.other = self.home / "other"
+        self.other.mkdir()
+        self.storage = self.home / "state"
+        self.storage.mkdir()
+        self.config = Config(1, 2, 3, {"app": self.app})
+        self.manager = Manager(self.config, self.storage / "db")
+        self.client = create_client(self.config, self.manager)
+        self.addAsyncCleanup(self.client.close)
+        self.channel = Mock(spec=discord.TextChannel, id=2)
+        self.channel.guild = Mock(id=1)
+        self.channel.permissions_for.return_value.view_channel = False
+        self.thread = Mock(spec=discord.Thread, id=4, mention="<#4>")
+        self.thread.parent = self.channel
+        self.channel.create_thread.return_value = self.thread
+        self.i = SimpleNamespace(
+            channel=self.channel,
+            guild_id=1,
+            user=Mock(id=3, bot=False),
+            response=AsyncMock(),
+            edit_original_response=AsyncMock(),
+        )
+        self.command = self.client.tree.get_command(
+            "sessions", guild=self.client.guild_scope
+        ).callback
+        self.folder = self.home / ".codex/sessions/2026/01/01"
+        self.folder.mkdir(parents=True)
+
+    def save(self, name, stamp=123, cwd=None):
+        sid = str(uuid4())
+        path = self.folder / f"rollout-test-{sid}.jsonl"
+        path.write_text(
+            json.dumps(
+                {"type": "session_meta", "payload": {"id": sid, "cwd": str(cwd or self.app)}}
+            )
+            + '\n{"text":"PRIVATE PROMPT"}\n'
+        )
+        os.utime(path, (stamp, stamp))
+        with (self.home / ".codex/session_index.jsonl").open("a") as f:
+            print(json.dumps({"id": sid, "thread_name": name}), file=f)
+        return sid
+
+    def view(self):
+        return self.i.edit_original_response.await_args.kwargs["view"]
+
+    async def test_search_resume_then_reopen(self):
+        sid = self.save("Login issue")
+        self.save("Other")
+        await self.command(self.i, query="LOGIN")
+        self.i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        view = self.view()
+        self.assertIn("Login issue", view.content)
+        self.assertIn(sid, view.content)
+        for text in ["Other", "PRIVATE PROMPT", str(self.home)]:
+            self.assertNotIn(text, view.content)
+        self.assertTrue(await view.interaction_check(self.i))
+        await view.children[0].callback(self.i)
+        self.assertEqual(self.manager._thread(4)["session"], sid)
+        self.assertFalse(self.manager.tasks)
+        await self.command(self.i, query=sid[-8:])
+        view = self.view()
+        self.assertIn("<#4>", view.content)
+        await view.children[0].callback(self.i)
+        self.channel.create_thread.assert_awaited_once()
+        self.assertIn("<#4>", self.i.edit_original_response.await_args.kwargs["content"])
+
+    async def test_pagination_and_filters(self):
+        ids = [self.save("🎉" * 100, i) for i in range(7)]
+        outside = self.save("Outside", 99, self.other)
+        private = self.save("Blocked", 100, self.storage)
+        await self.command(self.i)
+        view = self.view()
+        self.assertIn(outside, view.content)
+        self.assertNotIn(private, view.content)
+        await self.command(self.i, project="app")
+        view = self.view()
+        self.assertLessEqual(len(view.content.encode("utf-16-le")), 4000)
+        self.assertNotIn(outside, view.content)
+        self.assertIn(ids[-1], view.content)
+        self.assertNotIn(ids[0], view.content)
+        await view.children[-1].callback(self.i)
+        page = self.i.response.edit_message.await_args.kwargs["view"]
+        self.assertIn(ids[0], page.content)
+        self.assertTrue(page.children[-1].disabled)
+        self.assertTrue(view.is_finished())
+
+    async def test_access_rechecked(self):
+        self.save("Test")
+        await self.command(self.i)
+        view = self.view()
+        self.i.user.id = 9
+        self.assertFalse(await view.interaction_check(self.i))
+        with patch("nightwire.history.browse") as browse:
+            await self.command(self.i)
+            self.i.user.id = 3
+            self.channel.permissions_for.return_value.view_channel = True
+            self.assertFalse(await view.interaction_check(self.i))
+            await self.command(self.i)
+            browse.assert_not_called()
+
+    async def test_deleted_session_and_empty_list(self):
+        self.save("old")
+        await self.command(self.i)
+        view = self.view()
+        next(self.folder.glob("*.jsonl")).unlink()
+        await view.children[0].callback(self.i)
+        self.channel.create_thread.assert_not_called()
+        await self.command(self.i)
+        self.assertIn("No matching", self.i.edit_original_response.await_args.kwargs["content"])

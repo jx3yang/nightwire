@@ -80,6 +80,12 @@ class TestCard(unittest.IsolatedAsyncioTestCase):
             await self.card("answer")
         self.thread.send.assert_awaited_once()
 
+    async def test_table_delivery(self):
+        await self.card("| Item | Status |\n|---|---|\n| Catalog | ✅ Ready |")
+        body = self.thread.send.await_args.args[0]
+        self.assertIn("**Catalog**", body)
+        self.assertNotIn("|---", body)
+
     async def test_long_answer(self):
         source = "@everyone " * 1500
         self.thread.permissions_for.return_value.attach_files = True

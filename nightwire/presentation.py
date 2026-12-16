@@ -12,6 +12,7 @@ import discord
 
 from .config import Config
 from .media import Screenshot
+from .tables import format_tables
 
 TEXT_LIMIT = 64 * 1024
 VOICE_LIMIT = 2 * 1024 * 1024
@@ -196,7 +197,7 @@ class TurnCard:
         if len(text) > 5000 and len(text.encode("utf-16-le")) > 20000:
             self._guard()
             if self.thread.permissions_for(self.thread.guild.me).attach_files:
-                preview = next(chunks(text[:700]), "")
+                preview = next(chunks(format_tables(text)[:700]), "")
                 try:
                     with io.BytesIO(text.encode()) as data:
                         file = discord.File(data, filename="nightwire-answer.md")
@@ -209,7 +210,7 @@ class TurnCard:
                     return
                 except discord.HTTPException:
                     pass  # Deliver the full answer as normal messages instead.
-        for part in chunks(text):
+        for part in chunks(format_tables(text)):
             self._guard()
             await self.thread.send(
                 part, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True

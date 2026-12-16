@@ -9,6 +9,7 @@ from time import monotonic
 
 from . import runners
 from .config import Config
+from .history import SavedSession
 from .media import Screenshot
 from .state import PERSONAS, State, UserError
 
@@ -26,6 +27,7 @@ async def deliver(send, method, *args):
 class Manager(State):
     def __init__(self, config: Config, database: Path):
         self.config = config
+        self.state_dir = database.resolve().parent
         self.db = sqlite3.connect(database, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.execute("""CREATE TABLE IF NOT EXISTS threads (
@@ -38,10 +40,13 @@ class Manager(State):
         self.slots = asyncio.Semaphore(4)
         self.locks = {}
         self.closed = False
+        self.terminating: set[int] = set()
 
     def _thread(self, thread_id):
         if self.closed:
             raise UserError("Shutting down.")
+        if thread_id in self.terminating:
+            raise UserError("This conversation is closing.")
         row = self.db.execute(
             "SELECT * FROM threads WHERE id=? AND owner=?",
             (str(thread_id), str(self.config.owner_id)),
@@ -49,6 +54,10 @@ class Manager(State):
         if not row:
             raise UserError("Start a conversation with /ask in the parent channel.")
         project = row["project"]
+        if project == "saved session":
+            if row["writable"] or not self.safe_directory(Path(row["cwd"])):
+                raise UserError("The saved working directory is unavailable.")
+            return row
         if (
             str(self.config.projects.get(project)) != row["cwd"]
             or (project in self.config.writable) != row["writable"]
@@ -65,6 +74,23 @@ class Manager(State):
                 raise UserError("Interactive permissions changed. Start a new thread with /ask.")
         return row
 
+    def safe_directory(self, cwd):
+        return (
+            cwd.is_absolute()
+            and cwd.is_dir()
+            and cwd.resolve() == cwd
+            and not self.state_dir.is_relative_to(cwd)
+            and not cwd.is_relative_to(self.state_dir)
+        )
+
+    def linked_thread(self, session):
+        row = self.db.execute(
+            """SELECT t.id FROM threads t LEFT JOIN peers p ON p.tid=t.id
+            WHERE t.owner=? AND (t.session=? OR p.session=?)""",
+            (str(self.config.owner_id), session, session),
+        ).fetchone()
+        return int(row[0]) if row else None
+
     def bound(self, session):
         return (
             self.db.execute(
@@ -78,8 +104,25 @@ class Manager(State):
         row = self.db.execute("SELECT session FROM peers WHERE tid=?", (str(tid),)).fetchone()
         return row[0] if row else None
 
-    def bind(self, thread_id, agent, project, *, session=None, strategy="solo"):
-        if self.closed or agent not in ("claude", "codex") or project not in self.config.projects:
+    def bind(
+        self,
+        thread_id,
+        agent,
+        project,
+        *,
+        session=None,
+        strategy="solo",
+        saved: SavedSession | None = None,
+    ):
+        cwd = self.config.projects.get(project)
+        if saved is not None:
+            if (agent, session) != (saved.agent, saved.id):
+                raise UserError("Session metadata mismatch.")
+            if project == "saved session" and self.safe_directory(saved.cwd):
+                cwd = saved.cwd
+            if cwd != saved.cwd:
+                raise UserError("Project does not match the saved session.")
+        if self.closed or agent not in ("claude", "codex") or cwd is None:
             raise UserError("Check the agent and project name.")
         if strategy not in ("solo", "review", "compare"):
             raise UserError("Unknown strategy.")
@@ -93,7 +136,7 @@ class Manager(State):
                     str(self.config.owner_id),
                     agent,
                     project,
-                    str(self.config.projects[project]),
+                    str(cwd),
                     project in self.config.writable,
                     session,
                 ),
@@ -279,6 +322,8 @@ class Manager(State):
                     self.record(tid, "Done")
                     self.started.pop(tid)
         except asyncio.CancelledError:
+            if tid in self.terminating:
+                raise
             self.record(tid, "Stopped")
             try:
                 async with asyncio.timeout(3):
@@ -339,8 +384,53 @@ class Manager(State):
             )
         return "Stopped and cleared queued replies. Any edits already made remain."
 
+    def thread_ids(self):
+        return [
+            int(row[0])
+            for row in self.db.execute(
+                "SELECT id FROM threads WHERE owner=?", (str(self.config.owner_id),)
+            )
+        ]
+
+    async def terminate(self, tid: int) -> bool:
+        """Stop all turns and detach even when the project was removed or reconfigured."""
+        if self.closed or tid in self.terminating:
+            return False
+        key = (str(tid), str(self.config.owner_id))
+        if not self.db.execute("SELECT 1 FROM threads WHERE id=? AND owner=?", key).fetchone():
+            return False
+        self.terminating.add(tid)
+        try:
+            task = self.tasks.get(tid)
+            if task:
+                if not task.cancelling():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                self._cleanup(tid, task)
+            if self.closed:
+                return False
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                for table in (
+                    "schedules",
+                    "peers",
+                    "prefs",
+                    "activity",
+                    "events",
+                    "interactive_threads",
+                ):
+                    self.db.execute(f"DELETE FROM {table} WHERE tid=?", (str(tid),))
+                self.db.execute("DELETE FROM threads WHERE id=? AND owner=?", key)
+            return True
+        finally:
+            self.terminating.discard(tid)
+
     async def reset(self, thread_id: int) -> str:
-        self.idle(thread_id)
+        row = self.idle(thread_id)
+        if row["project"] == "saved session":
+            raise UserError(
+                "Use /close to end this imported session, then /ask in a registered project."
+            )
         self.unschedule(thread_id)
         self.db.execute("DELETE FROM peers WHERE tid=?", (str(thread_id),))
         self.db.execute("UPDATE threads SET session=NULL WHERE id=?", (str(thread_id),))

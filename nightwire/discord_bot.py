@@ -8,7 +8,7 @@ from typing import Literal
 import discord
 from discord import app_commands
 
-from . import history
+from . import history, session_browser
 from .changes import changes
 from .clockwork import tick
 from .config import Config
@@ -45,10 +45,40 @@ class NightwireClient(discord.Client):
         self.guild_scope = discord.Object(id=config.guild_id)
         self.tree = app_commands.CommandTree(self)
         self.clock = None
+        self.sweeper = None
 
     async def setup_hook(self):
         await self.tree.sync(guild=self.guild_scope)
         self.clock = asyncio.create_task(self.poll())
+        self.sweeper = asyncio.create_task(self.watch_threads())
+
+    async def on_raw_thread_delete(self, payload: discord.RawThreadDeleteEvent):
+        if payload.guild_id == self.config.guild_id and payload.parent_id == self.config.channel_id:
+            await self.manager.terminate(payload.thread_id)
+
+    async def reconcile_threads(self):
+        # Archived threads can be absent from cache. Only Unknown Channel confirms removal.
+        if not private_parent(self.get_channel(self.config.channel_id), self.config):
+            return
+        for tid in self.manager.thread_ids():
+            if self.get_channel(tid) is not None:
+                continue
+            try:
+                await self.fetch_channel(tid)
+            except discord.NotFound as exc:
+                if exc.code == 10003:
+                    await self.manager.terminate(tid)
+            except discord.HTTPException as exc:
+                log.warning("Could not verify thread %s (HTTP %s)", tid, exc.status)
+
+    async def watch_threads(self):
+        while True:
+            await self.wait_until_ready()
+            try:
+                await self.reconcile_threads()
+            except Exception as exc:
+                log.error("Thread check failed (%s)", type(exc).__name__)
+            await asyncio.sleep(300)
 
     async def refresh_projects(self):
         if discovery := getattr(self.config, "discovery", None):
@@ -68,9 +98,10 @@ class NightwireClient(discord.Client):
         log.info("Connected to Discord as %s", self.user)
 
     async def close(self):
-        if self.clock:
-            self.clock.cancel()
-            await asyncio.gather(self.clock, return_exceptions=True)
+        workers = [task for task in (self.clock, self.sweeper) if task]
+        for task in workers:
+            task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
         try:
             await self.manager.close()
         finally:
@@ -136,15 +167,35 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         if not await begin(i, "parent"):
             return
         await client.refresh_projects()
-        if project not in config.projects or (session is None and not prompt.strip()):
-            raise UserError("Choose a configured project and enter a message.")
         if session is not None:
             try:
-                session = await history.resolve(agent, config.projects[project], session)
+                saved = await history.locate(session, agent)
             except ValueError as exc:
                 raise UserError(str(exc)) from None
+            agent, session = saved.agent, saved.id
+            if project is not None and config.projects.get(project) != saved.cwd:
+                raise UserError(
+                    "That project doesn't match this session. Leave project blank to auto-detect it."
+                )
+            linked = manager.linked_thread(session)
+            if linked:
+                await i.edit_original_response(
+                    content=f"Already connected. Continue in <#{linked}>."
+                )
+                return
+            if project is None:
+                names = [name for name, path in config.projects.items() if path == saved.cwd]
+                if len(names) > 1:
+                    raise UserError(
+                        "Multiple aliases match. Choose a project to select its permissions."
+                    )
+                project = names[0] if names else "saved session"
+            if project == "saved session" and not manager.safe_directory(saved.cwd):
+                raise UserError("This directory contains or belongs to Nightwire's private state.")
             if manager.bound(session):
-                raise UserError("Session already in use. Open /board to find its thread.")
+                raise UserError("Session already in use.")
+        elif project not in config.projects or not prompt.strip():
+            raise UserError("Choose a configured project and enter a message.")
         title = f"{agent.title()} · {project}"
         if strategy != "solo":
             title = f"{strategy.title()} · {title}"
@@ -154,9 +205,10 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         await thread.add_user(i.user)
         send = Card(thread, config, manager, notify=notify)
         if session:
-            manager.bind(thread.id, agent, project, session=session)
+            manager.bind(thread.id, agent, project, session=session, saved=saved)
+            mode = "edits enabled" if project in config.writable else "read-only"
             await send(
-                f"**{title}** · Saved session connected. Reply to continue or /handback to release."
+                f"**{title}** · Saved session connected ({mode}). Reply to continue or /handback to release."
             )
         else:
             await send(
@@ -198,7 +250,17 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
     @tree.command(
         guild=scope, description="Connect a saved session. Close the terminal agent first."
     )
-    async def resume(interaction: discord.Interaction, agent: Agent, project: str, session: str):
+    @app_commands.describe(
+        session="Paste a full local session UUID or choose from recent sessions",
+        agent="Optional provider filter",
+        project="Optional project filter",
+    )
+    async def resume(
+        interaction: discord.Interaction,
+        session: str,
+        agent: Agent | None = None,
+        project: str | None = None,
+    ):
         await launch(interaction, agent, project, "", "Resumed", session=session)
 
     @resume.autocomplete("session")
@@ -206,16 +268,48 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         if not owner(i) or not private_parent(i.channel, config):
             return []
         await client.refresh_projects()
-        agent, project = i.namespace.agent, i.namespace.project
-        if agent not in ("codex", "claude") or project not in config.projects:
+        agent, project = i.namespace.agent or "codex", i.namespace.project
+        if agent not in ("codex", "claude"):
             return []
-        rows = await history.discover(agent, config.projects[project])
+        aliases = {
+            path: name for name, path in config.projects.items() if not project or name == project
+        }
+        rows = await history.recent(agent, set(aliases), current)
         return [
-            app_commands.Choice(name=r.label, value=r.id)
+            app_commands.Choice(name=f"{aliases[r.cwd]} · {r.label}", value=r.id)
             for r in rows
-            if current.lower() in r.id and not manager.bound(r.id)
+            if not manager.bound(r.id)
         ]
 
+    @tree.command(guild=scope, description="Browse and resume your saved sessions privately.")
+    @app_commands.describe(
+        agent="Defaults to Codex",
+        project="Limit to one project",
+        query="Search by saved title, project or part of a session ID",
+    )
+    async def sessions(
+        interaction: discord.Interaction,
+        agent: Agent = "codex",
+        project: str | None = None,
+        query: str = "",
+    ):
+        if not await begin(interaction, "parent"):
+            return
+        await client.refresh_projects()
+        rows = await session_browser.entries(manager, agent, project, query)
+        if not rows:
+            await interaction.edit_original_response(
+                content=f"No matching local {agent.title()} sessions. Try another filter or /resume with a full ID."
+            )
+            return
+        view = session_browser.SessionBrowser(
+            manager, agent, rows, launch, lambda i: owner(i) and private_parent(i.channel, config)
+        )
+        await interaction.edit_original_response(
+            content=view.content, view=view, allowed_mentions=discord.AllowedMentions.none()
+        )
+
+    @sessions.autocomplete("project")
     @ask.autocomplete("project")
     @resume.autocomplete("project")
     @swarm.autocomplete("project")
@@ -241,11 +335,15 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             if not any(session for _, session in sessions):
                 raise UserError("No completed session to release yet.")
             command = "` or `".join(history.handback(name, sid) for name, sid in sessions if sid)
-            await manager.reset(tid)
+            if row["project"] == "saved session":
+                await manager.terminate(tid)
+                folder = "original"
+            else:
+                await manager.reset(tid)
+                folder = row["project"]
             await interaction.edit_original_response(
                 content=(
-                    f"Released. From the **{row['project']}** folder run `{command}`. "
-                    "Next reply here starts fresh. Schedule cleared."
+                    f"Released. From the **{folder}** folder run `{command}`. Schedule cleared."
                 )
             )
 
@@ -254,6 +352,8 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         if await begin(interaction):
             tid = interaction.channel.id
             row = manager.idle(tid)
+            if row["project"] == "saved session":
+                raise UserError("Use /ask in a registered project to switch agents.")
             if agent == row["agent"] or not brief.strip():
                 raise UserError("Choose a different lead and provide a handoff brief.")
             await manager.reset(tid)
@@ -403,6 +503,24 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             )
 
     @tree.command(
+        guild=scope, description="End this session, cancel scheduled work and archive the thread."
+    )
+    async def close(interaction: discord.Interaction):
+        if not await begin(interaction):
+            return
+        thread = interaction.channel
+        if not await manager.terminate(thread.id):
+            raise UserError("No open Nightwire session in this thread.")
+        result = "Session ended. Queued and scheduled work cleared. Local CLI history remains."
+        await interaction.edit_original_response(content=result)
+        try:
+            await thread.edit(archived=True)
+        except discord.HTTPException:
+            await interaction.edit_original_response(
+                content=result + " Archive this thread manually."
+            )
+
+    @tree.command(
         guild=scope, description="Start fresh and clear the schedule. Discord history remains."
     )
     async def reset(interaction: discord.Interaction):
@@ -418,10 +536,10 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         if await begin(interaction, "either"):
             await interaction.edit_original_response(
                 content=(
-                    "**Private channel** · /ask one agent · /resume a closed session · /swarm both agents\n"
+                    "**Private channel** · /ask one agent · /sessions to browse · /resume by ID · /swarm both agents\n"
                     "**Compare** gets two read-only answers. **Review** lets the lead work, then asks the other to check it.\n"
                     "**Overview** · /board · /board inbox:True · /digest\n"
-                    "**Thread** · reply with text or source files · /status · /diff · /queue · /redirect · /stop · /reset\n"
+                    "**Thread** · reply with text or source files · /status · /diff · /queue · /redirect · /stop · /reset · /close\n"
                     "**Customize** · /tune · /switch with a brief · /handback to terminal · /schedule · /unschedule"
                 )
             )
