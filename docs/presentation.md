@@ -2,7 +2,7 @@
 
 [Agentcord](https://github.com/radu2lupu/agentcord) edits live updates in place, offers a task board and hides tool output by default. [Discode](https://github.com/siisee11/discode) forwards agent events with hooks and uses project channels. Nightwire uses one changing status message per turn in the conversation thread. Progress edits are limited to one every two seconds. The CLI adapters expose activity labels and, when Codex emits a checklist, completed step counts. Final answers arrive as normal messages. Raw command output, intermediate reasoning and token-by-token drafts stay off the status card.
 
-The owner can opt into a separate mention on completion or failure. Agent text cannot ping users, roles or everyone. Ordinary triple-backtick code blocks reopen across [Discord message limits](https://docs.discord.com/developers/resources/message). If the bot can **Attach Files**, responses over 10,000 UTF-16 units get a preview and a Markdown file. Otherwise the answer comes in multiple messages.
+The owner can opt into a separate mention on completion or failure. Agent text cannot ping users, roles or everyone. Ordinary triple-backtick code blocks reopen across [Discord message limits](https://docs.discord.com/developers/resources/message). If the bot can **Attach Files**, responses over 50,000 characters get a preview and a Markdown file. Otherwise the answer comes in multiple messages.
 
 ## Sending files
 

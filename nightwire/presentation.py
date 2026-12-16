@@ -14,6 +14,7 @@ from .config import Config
 from .media import Screenshot
 from .tables import format_tables
 
+ANSWER_ATTACHMENT_THRESHOLD = 50_000
 TEXT_LIMIT = 64 * 1024
 VOICE_LIMIT = 2 * 1024 * 1024
 TEXT_SUFFIXES = frozenset(
@@ -195,7 +196,7 @@ class TurnCard:
             raise UserError("Thread access changed. Check the channel permissions.")
 
     async def __call__(self, text, *, heading=""):
-        if len(text) > 5000 and len(text.encode("utf-16-le")) > 20000:
+        if len(text) > ANSWER_ATTACHMENT_THRESHOLD:
             self._guard()
             if self.thread.permissions_for(self.thread.guild.me).attach_files:
                 preview = next(chunks(format_tables(text)[:700]), "")

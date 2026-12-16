@@ -99,8 +99,19 @@ class TestCard(unittest.IsolatedAsyncioTestCase):
         self.assertIn("**Catalog**", body)
         self.assertNotIn("|---", body)
 
+    async def test_attachment_threshold_counts_characters(self):
+        source = "🎨" * 50_000
+        self.thread.permissions_for.return_value.attach_files = True
+        await self.card(source)
+        messages = self.thread.send.await_args_list
+        self.assertGreater(len(messages), 1)
+        self.assertEqual("".join(call.args[0] for call in messages), source)
+        for call in messages:
+            self.assertNotIn("file", call.kwargs)
+            self.assertLessEqual(len(call.args[0].encode("utf-16-le")), 4000)
+
     async def test_long_answer(self):
-        source = "@everyone " * 1500
+        source = "@everyone " * 5000 + "!"
         self.thread.permissions_for.return_value.attach_files = True
 
         async def inspect(preview, *, file, allowed_mentions, **options):
