@@ -41,7 +41,7 @@ class Manager(Backlog):
         self.closed = False
         self.terminating: set[int] = set()
 
-    def _thread(self, thread_id):
+    def _owned(self, thread_id):
         if self.closed:
             raise UserError("Shutting down.")
         if thread_id in self.terminating:
@@ -52,6 +52,10 @@ class Manager(Backlog):
         ).fetchone()
         if not row:
             raise UserError("Start a conversation with /ask in the parent channel.")
+        return row
+
+    def _thread(self, thread_id):
+        row = self._owned(thread_id)
         project = row["project"]
         if project in (GENERAL, GENERAL_WRITE):
             if row["writable"] != (project == GENERAL_WRITE) or row["cwd"] != str(
@@ -65,9 +69,9 @@ class Manager(Backlog):
             return row
         if (
             str(self.config.projects.get(project)) != row["cwd"]
-            or (project in self.config.writable) != row["writable"]
+            or self._project_writable(thread_id, project) != row["writable"]
         ):
-            raise UserError("Project settings changed. Start a new thread with /ask.")
+            raise UserError("Project settings changed. Check /permissions before continuing.")
         if row["writable"]:
             if project in self.config.interactive:
                 self.db.execute(
@@ -78,6 +82,89 @@ class Manager(Backlog):
             ).fetchone():
                 raise UserError("Interactive permissions changed. Start a new thread with /ask.")
         return row
+
+    def _project_writable(self, tid, project):
+        return (
+            project in self.config.writable
+            and not self.db.execute(
+                "SELECT 1 FROM read_only_threads WHERE tid=?", (str(tid),)
+            ).fetchone()
+        )
+
+    def write_project(self, project, cwd):
+        """Authorize the original directory only, without inheriting a parent grant."""
+        if project in (GENERAL, GENERAL_WRITE, "saved session"):
+            if cwd == Path.home().resolve() / "Projects":
+                self.general_directory(GENERAL_WRITE)
+                return GENERAL_WRITE
+            if project != "saved session" or not self.safe_directory(cwd):
+                raise UserError("The original working directory is unavailable.")
+            names = [name for name, folder in self.config.projects.items() if folder == cwd]
+            if len(names) != 1:
+                raise UserError(
+                    "Configure a unique writable project alias for this exact folder first."
+                )
+            project = names[0]
+        if self.config.projects.get(project) != cwd or not cwd.is_dir() or cwd.resolve() != cwd:
+            raise UserError(
+                "The original project path has changed. Restore it before enabling writes."
+            )
+        if project not in self.config.writable:
+            raise UserError(
+                f"Add `{project}` to writable in config.toml and restart. Then use /permissions mode:write."
+            )
+        return project
+
+    def permissions(self, tid, mode=None):
+        row = self._owned(tid)
+        project, cwd = row["project"], Path(row["cwd"])
+        key = (str(tid),)
+        if mode is not None:
+            if mode not in ("read", "write"):
+                raise UserError("Choose read or write.")
+            if self.draining or tid in self.tasks or self.pending_count(tid):
+                raise UserError(
+                    "Wait for maintenance and active turns to finish. Resolve pending replies with /queue or /stop first."
+                )
+            write = mode == "write"
+            if write:
+                if self.db.execute("SELECT 1 FROM schedules WHERE tid=?", key).fetchone():
+                    raise UserError("Use /unschedule before enabling writes.")
+                project = self.write_project(project, cwd)
+                if (
+                    project not in self.config.interactive
+                    and self.db.execute(
+                        "SELECT 1 FROM interactive_threads WHERE tid=?", key
+                    ).fetchone()
+                ):
+                    raise UserError(
+                        "Restore interactive approvals for this project before enabling writes."
+                    )
+            elif project == GENERAL_WRITE:
+                project = GENERAL
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                self.db.execute("DELETE FROM read_only_threads WHERE tid=?", key)
+                if not write and project in self.config.writable:
+                    self.db.execute("INSERT INTO read_only_threads VALUES (?)", key)
+                self.db.execute(
+                    "UPDATE threads SET project=?, writable=? WHERE id=? AND owner=?",
+                    (project, write, str(tid), str(self.config.owner_id)),
+                )
+                self._thread(tid)
+        row = self._thread(tid)
+        scope = "all of ~/Projects" if cwd == Path.home().resolve() / "Projects" else project
+        if not row["writable"]:
+            return f"**Read-only** · {scope}. Use /permissions mode:write to enable edits here."
+        approval = (
+            "Discord approvals enabled"
+            if project in self.config.interactive
+            else "Edits can run without approval"
+        )
+        prefs = self.prefs(tid)
+        if prefs["strategy"] == "compare" or prefs["persona"] in ("architect", "reviewer"):
+            return f"**Write enabled** · {scope}. Current strategy or persona still restricts edits. {approval}."
+        return f"**Write enabled** · {scope}. {approval}. Use /permissions mode:read to turn off edits."
 
     def general_directory(self, project):
         if project == GENERAL_WRITE and (
@@ -488,6 +575,7 @@ class Manager(Backlog):
                     "activity",
                     "events",
                     "interactive_threads",
+                    "read_only_threads",
                 ):
                     self.db.execute(f"DELETE FROM {table} WHERE tid=?", (str(tid),))
                 self.db.execute("DELETE FROM threads WHERE id=? AND owner=?", key)

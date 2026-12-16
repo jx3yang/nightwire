@@ -195,13 +195,13 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         return True
 
     async def launch(
-        i, agent, project, prompt, topic, strategy="solo", session=None, notify=False, write=False
+        i, agent, project, prompt, topic, strategy="solo", session=None, notify=False, write=None
     ):
         if not await begin(i, "parent"):
             return
         if getattr(manager, "draining", False):
             raise UserError("Maintenance pending. Wait for the online notice.")
-        if write and project is not None:
+        if session is None and write and project is not None:
             raise UserError(
                 "The write option is for general chats only. Named projects use their configured permissions."
             )
@@ -220,8 +220,23 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             linked = manager.linked_thread(session)
             if linked:
                 message = f"Already connected. Continue in <#{linked}>."
+                if write is not None:
+                    channel = client.get_channel(linked) or await client.fetch_channel(linked)
+                    if not valid_thread(channel, config) or channel.id != linked:
+                        raise UserError("Cannot verify the original private thread.")
+                    row = manager._owned(linked)
+                    if (
+                        row["session"] != session
+                        or row["cwd"] != str(saved.cwd)
+                        or (project is not None and row["project"] != project)
+                    ):
+                        raise UserError(
+                            f"Use /permissions inside <#{linked}> to change its access."
+                        )
+                    result = manager.permissions(linked, "write" if write else "read")
+                    message = f"<#{linked}> · {result}"
                 if linked not in manager.tasks and history.codex_busy(agent, session):
-                    message = f"{history.CODEX_BUSY} Then reply in <#{linked}>."
+                    message += f" {history.CODEX_BUSY} Then reply in <#{linked}>."
                 await i.edit_original_response(content=message)
                 return
             if history.codex_busy(agent, session):
@@ -235,6 +250,8 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 project = names[0] if names else "saved session"
             if project == "saved session" and not manager.safe_directory(saved.cwd):
                 raise UserError("This directory contains or belongs to Nightwire's private state.")
+            if write:
+                project = manager.write_project(project, saved.cwd)
             if manager.bound(session):
                 raise UserError("Session already in use.")
         elif project is None and strategy == "solo" and prompt.strip():
@@ -256,9 +273,15 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         send = Card(thread, config, manager, notify=notify)
         if session:
             manager.bind(thread.id, agent, project, session=session, saved=saved)
-            mode = "edits enabled" if project in config.writable else "read-only"
+            if write is False:
+                manager.permissions(thread.id, "read")
+            mode = (
+                "edits enabled"
+                if write is not False and project in config.writable
+                else "read-only"
+            )
             await send(
-                f"**{title}** · Saved session connected ({mode}). Reply to continue or /handback to release."
+                f"**{title}** · Saved session connected ({mode}). Reply to continue. Change access with /permissions or release with /handback."
             )
         else:
             await send(
@@ -310,14 +333,32 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         session="Paste a full local session UUID or choose from recent sessions",
         agent="Optional provider filter",
         project="Optional project filter",
+        write="Set editing access for this session, including its existing thread. Omit to keep defaults.",
     )
     async def resume(
         interaction: discord.Interaction,
         session: str,
         agent: Agent | None = None,
         project: str | None = None,
+        write: bool | None = None,
     ):
-        await launch(interaction, agent, project, "", "Resumed", session=session)
+        await launch(interaction, agent, project, "", "Resumed", session=session, write=write)
+
+    @tree.command(
+        guild=scope,
+        description="Check or change edits in this thread while keeping the session and history.",
+    )
+    @app_commands.describe(
+        mode="Write enables host-authorized edits. Read disables them. Leave blank to check."
+    )
+    async def permissions(
+        interaction: discord.Interaction, mode: Literal["read", "write"] | None = None
+    ):
+        if await begin(interaction):
+            if mode == "write":
+                await client.refresh_projects()
+            result = manager.permissions(interaction.channel.id, mode)
+            await interaction.edit_original_response(content=result)
 
     @resume.autocomplete("session")
     async def session_choices(i: discord.Interaction, current: str):
@@ -687,7 +728,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                     "**Compare** gets two read-only answers. **Review** lets the lead work, then asks the other to check it.\n"
                     "**Service** · /health · /restart · /update · /ship · /rollback\n"
                     "**Overview** · /board · /board inbox:True · /digest\n"
-                    "**Thread** · reply with text or source files · /status · /diff · /queue · /redirect · /stop · /reset · /close\n"
+                    "**Thread** · reply with text or source files · /status · /permissions · /diff · /queue · /redirect · /stop · /reset · /close\n"
                     "**Customize** · /tune · /switch with a brief · /handback to terminal · /schedule · /unschedule"
                 )
             )

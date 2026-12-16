@@ -22,6 +22,7 @@ class State:
         CREATE TABLE IF NOT EXISTS prefs (
             tid TEXT PRIMARY KEY, model TEXT, effort TEXT, persona TEXT DEFAULT 'default',
             notify INTEGER DEFAULT 0, strategy TEXT DEFAULT 'solo');
+        CREATE TABLE IF NOT EXISTS read_only_threads (tid TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS interactive_threads (
             tid TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS peers (

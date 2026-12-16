@@ -68,6 +68,31 @@ send(method='turn/completed',params=dict(threadId=sid,turn=dict(id='t',status='c
         self.assertEqual(await self.execute("codex"), (SID, "ok"))
         self.ask.assert_awaited_once_with("Color?", ["Blue", "Red"])
 
+    async def test_writable_codex_resumes_original_session_after_approval(self):
+        self.ask.return_value = "Allow once"
+        self.executable(
+            "codex",
+            """
+assert read()["method"] == "initialize"
+send(id=1,result={})
+assert read()["method"] == "initialized"
+req = read()
+assert req["method"] == "thread/resume" and req["params"]["threadId"] == sid
+assert req["params"]["sandbox"] == "workspace-write"
+send(id=2,result=dict(thread=dict(id=sid),approvalPolicy="never",cwd=os.getcwd(),
+                      sandbox=dict(type="workspaceWrite",networkAccess=False)))
+turn = read()["params"]
+assert turn["threadId"] == sid
+assert turn["sandboxPolicy"]["writableRoots"] == [os.getcwd()]
+send(id=3,result=dict(turn=dict(id="t")))
+send(method="item/completed",params=dict(threadId=sid,turnId="t",item=dict(type="agentMessage",text="OK")))
+send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="t",status="completed")))
+""",
+        )
+        self.assertEqual(await self.execute("codex", writable=True), (SID, "OK"))
+        self.ask.assert_awaited_once()
+        self.assertEqual(self.ask.await_args.args[1], ["Deny", "Allow once"])
+
     async def test_claude(self):
         self.executable(
             "claude",

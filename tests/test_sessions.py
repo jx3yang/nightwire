@@ -184,3 +184,106 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             await self.manager.tasks[4]
             run.assert_awaited_once()
             self.assertEqual(self.manager.pending_count(4), 0)
+
+    def enable_general(self):
+        from nightwire.config import GENERAL_WRITE
+
+        self.projects = self.home / "Projects"
+        self.projects.mkdir()
+        grants = frozenset({GENERAL_WRITE})
+        self.manager.config = Config(1, 2, 3, {"app": self.app}, grants, grants)
+        self.client = create_client(self.manager.config, self.manager)
+        self.addAsyncCleanup(self.client.close)
+        self.client.get_channel = {4: self.thread}.get
+        self.resume = self.client.tree.get_command("resume", guild=self.client.guild_scope).callback
+        self.permissions = self.client.tree.get_command(
+            "permissions", guild=self.client.guild_scope
+        ).callback
+
+    async def test_existing_saved_thread_changes_mode_and_resumes_same_session(self):
+        self.enable_general()
+        sid = self.save("Legacy", cwd=self.projects)
+        await self.resume(self.i, sid)
+        self.assertEqual(self.manager._thread(4)["project"], "saved session")
+        self.i.channel = self.thread
+        await self.permissions(self.i)
+        self.assertIn("Read-only", self.i.edit_original_response.await_args.kwargs["content"])
+        self.manager.tune(4, model="demo", notify=True)
+        await self.permissions(self.i, "write")
+        self.assertIn("~/Projects", self.i.edit_original_response.await_args.kwargs["content"])
+        cfg = self.manager.config
+        await self.manager.close()
+        self.manager = Manager(cfg, self.storage / "db")
+        self.addAsyncCleanup(self.manager.close)
+        self.assertEqual(self.manager.linked_thread(sid), 4)
+        self.assertEqual(self.manager.prefs(4)["model"], "demo")
+        with patch("nightwire.interactive.run", return_value=(sid, "ok")) as run:
+            await self.manager.reply(4, "edit", AsyncMock())
+            await self.manager.tasks[4]
+            self.assertEqual(run.await_args.args[1:4], (self.projects, "edit", sid))
+            self.assertTrue(run.await_args.kwargs["writable"])
+            self.assertIn("ask", run.await_args.kwargs)
+        self.manager.permissions(4, "read")
+        self.assertFalse(self.manager._thread(4)["writable"])
+        self.assertEqual(self.manager._thread(4)["session"], sid)
+        self.channel.create_thread.assert_awaited_once()
+
+    async def test_resume_write_new_and_linked(self):
+        self.enable_general()
+        sid = self.save("Original", cwd=self.projects)
+        await self.resume(self.i, sid, write=True)
+        self.assertTrue(self.manager._thread(4)["writable"])
+        await self.resume(self.i, sid, write=False)
+        self.assertFalse(self.manager._thread(4)["writable"])
+        await self.resume(self.i, sid)
+        self.assertFalse(self.manager._thread(4)["writable"])
+        await self.resume(self.i, sid, write=True)
+        self.assertTrue(self.manager._thread(4)["writable"])
+        self.channel.create_thread.assert_awaited_once()
+        self.assertEqual(self.manager.linked_thread(sid), 4)
+
+    async def test_no_write_for_arbitrary_directory_or_unapproved_project(self):
+        self.enable_general()
+        for folder in (self.other, self.app):
+            sid = self.save("Unapproved", cwd=folder)
+            with self.assertRaises(UserError):
+                await self.resume(self.i, sid, write=True)
+        self.channel.create_thread.assert_not_called()
+        await self.resume(self.i, sid)
+        with self.assertRaises(UserError):
+            self.manager.permissions(4, "write")
+        self.assertFalse(self.manager._thread(4)["writable"])
+
+    async def test_permissions_owner_idle_and_schedule(self):
+        self.enable_general()
+        sid = self.save("Original", cwd=self.projects)
+        await self.resume(self.i, sid)
+        await self.permissions(self.i, "write")
+        self.i.channel = self.thread
+        self.i.user.id = 99
+        await self.permissions(self.i, "write")
+        self.assertFalse(self.manager._thread(4)["writable"])
+        self.manager.schedule(4, "test", 999, 0, 1)
+        with self.assertRaisesRegex(UserError, "unschedule"):
+            self.manager.permissions(4, "write")
+        self.manager.unschedule(4)
+        await self.manager.reply(4, "pending", AsyncMock())
+        with self.assertRaisesRegex(UserError, "pending"):
+            self.manager.permissions(4, "write")
+        await self.manager.stop(4)
+        self.assertFalse(self.manager._thread(4)["writable"])
+
+    async def test_named_read_override_survives_reopen(self):
+        self.manager.config = Config(1, 2, 3, {"app": self.app}, frozenset({"app"}))
+        self.manager.bind(4, "codex", "app")
+        self.manager.permissions(4, "read")
+        cfg = self.manager.config
+        await self.manager.close()
+        self.manager = Manager(cfg, self.storage / "db")
+        self.addAsyncCleanup(self.manager.close)
+        self.assertFalse(self.manager._thread(4)["writable"])
+        self.manager.permissions(4, "write")
+        self.assertTrue(self.manager._thread(4)["writable"])
+        self.manager.permissions(4, "read")
+        await self.manager.terminate(4)
+        self.assertFalse(self.manager.db.execute("SELECT * FROM read_only_threads").fetchall())

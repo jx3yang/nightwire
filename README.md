@@ -55,7 +55,8 @@ Use these as Discord slash command examples. Replace `app` with a configured ali
 | Follow progress | Open the thread. The status card updates in place. Reply normally or tap a question button when prompted. |
 | See everything running | /board shows recent threads, current activity and upcoming jobs. Use /board inbox:True for structured questions, failures and interrupted tasks. |
 | Find a session | Use `/sessions` in the private channel for a list visible only to you. Filter by project, agent or a query. Choose a numbered button to resume a session or find its existing thread. |
-| Take over a terminal conversation | Exit the terminal CLI. In the private channel use `/resume session:<full UUID>`. Agent and project are optional filters. Use /handback for a local resume command. [Handoff details](docs/handoff.md) |
+| Change thread access | In the existing thread, use `/permissions mode:write` or `/permissions mode:read`. Check the current mode with `/permissions`. The session ID and history stay in place. |
+| Take over a terminal conversation | Exit the terminal CLI. In the private channel use `/resume session:<full UUID>`. Agent and project are optional filters. Use `write:True` to request edits or `write:False` for read-only access. Use /handback for a local resume command. [Handoff details](docs/handoff.md) |
 | Change course | /queue lists pending messages. /queue drop:1 removes the first. /redirect cancels the active turn, clears the queue and sends a replacement prompt. |
 | Stop or reset | Tap Stop or use /stop. Existing edits remain. /reset starts fresh on the next reply and clears the schedule. Discord and CLI history remain. |
 | End a session | Use /close to terminate all work, release the session and archive the thread. Deleting the thread also terminates it. Archiving alone preserves the session and schedules. |
@@ -102,7 +103,7 @@ writable = ["app"]
 
 In interactive mode Codex asks once per writable turn. Claude can ask per file operation. Decisions expire after five minutes. Codex app-server reads local configuration including configured MCP integrations. Use trusted configuration with external tools disabled. See [interactive permissions](docs/interactive.md). **A writable project without interactive mode can make edits without a Discord approval.**
 
-Codex uses read-only or workspace-write sandboxing and can run commands. Claude uses restricted mode with Read, Glob and Grep, plus Edit and Write for writable projects. Changing a project path or write access invalidates existing thread mappings for that project.
+Codex uses read-only or workspace-write sandboxing and can run commands. Claude uses restricted mode with Read, Glob and Grep, plus Edit and Write for writable projects. A changed project path blocks the old mapping. After changing write grants, select an authorized mode with `/permissions` in the existing thread.
 
 Project aliases select working directories. **Read-only still allows disclosure of readable files.** Codex in particular may read outside the repository. Use a dedicated account or isolated machine with only the files and credentials you trust the agents to access. Keep secrets outside writable projects. Only grant edits to Nightwire itself if you trust the agent with the bot installation. Protect the owner account with MFA. Prompts and replies are visible to Discord and the model provider. The bot stores thread mappings beside the config, and the CLIs may save transcripts.
 
