@@ -39,7 +39,6 @@ class Manager(Backlog):
         self.live: dict[int, Steering] = {}
         self.started: dict[int, float] = {}
         self.slots = asyncio.Semaphore(4)
-        self.locks = {}
         self.closed = False
         self.terminating: set[int] = set()
 
@@ -538,12 +537,12 @@ class Manager(Backlog):
             and prefs["strategy"] != "compare"
             and prefs["persona"] not in ("reviewer", "architect")
         )
-        # Serialize writers per resolved path, including aliases of the same directory.
-        lock = self.locks.setdefault(row["cwd"], asyncio.Lock()) if writable else asyncio.Lock()
+        # Each thread already has a single drain task. Independent sessions can
+        # share a working directory, including the general ~/Projects workspace.
         try:
             while self.pending_count(tid) and not self.draining:
                 self.record(tid, "Queued")
-                async with lock, self.slots:
+                async with self.slots:
                     if self.draining:
                         return
                     # A terminal may have reclaimed the conversation while this reply
@@ -638,6 +637,8 @@ class Manager(Backlog):
         state = state[0] if state else "Idle"
         if thread_id in self.started:
             state += f" for {int(monotonic() - self.started[thread_id])}s"
+        elif thread_id in self.tasks and state == "Queued" and self.slots.locked():
+            state += " · waiting for a free slot"
         elif thread_id not in self.tasks:
             state = f"Idle · {state}" if state != "Idle" else state
         prefs = self.prefs(thread_id)

@@ -12,7 +12,7 @@ This comparison draws on the projects’ public documentation. It describes thei
 ## Additions for a solo developer
 
 - Compare two independent answers with separate saved context, or send the lead's result to a fresh read-only reviewer. A reviewer failure preserves the lead's result.
-- Serialize Nightwire writers targeting the same resolved directory. Use /diff for a Git status check without spending model tokens.
+- Run up to four independent threads concurrently, including writers in the same directory. Use /diff for a Git status check without spending model tokens.
 - See pending questions, errors and interrupted work across projects with /board inbox:True. A daily digest summarizes outcomes without publishing transcripts.
 - Set notifications per thread. Stop, drop or redirect work from a phone. A stale button cannot stop the next turn.
 - Use UTC schedules with an explicit run count. Busy threads wait. Missed intervals coalesce into a single run.

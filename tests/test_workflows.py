@@ -156,7 +156,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.m.board(inbox=True))
         self.assertIn("Done", self.m.board()[0])
 
-    async def test_one_writer_at_a_time(self):
+    async def test_one_writer_at_a_time_within_a_thread(self):
         running = 0
         max_running = 0
 
@@ -169,9 +169,10 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
             return "sid", "done"
 
         self.run.side_effect = work
-        for tid in [4, 5]:
-            await self.m.start(tid, "codex", "edit", "work", self.send)
-        await asyncio.gather(*self.m.tasks.values())
+        await self.m.start(4, "codex", "edit", "work", self.send)
+        await self.m.reply(4, "next", self.send)
+        await self.m.tasks[4]
+        self.assertEqual(self.run.await_count, 2)
         self.assertEqual(max_running, 1)
 
     async def test_compare_resumes_both_agents(self):
