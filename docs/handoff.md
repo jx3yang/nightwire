@@ -26,6 +26,8 @@ An exact match to a registered project uses that project's current permissions. 
 
 The picker checks local files under `~/.codex/sessions` and `~/.claude/projects`. It matches the recorded working directory exactly and verifies that the session UUID matches the filename. The /resume autocomplete suggestions omit titles and full paths. A resumed agent can still refer to earlier private context in its answers. Only import conversations suitable for everyone with channel access.
 
+If Nightwire reports **Open in Codex**, finish the terminal turn and type `/exit` in that Codex session. Even a read-only task writes to the conversation history. If a Discord thread already exists, resend the failed message there. When Nightwire says replies were saved, use `/queue resume:True` instead. Otherwise retry `/resume`. Nightwire checks for a live Codex writer lock when supported. A leftover lock file alone does not block a session.
+
 This resumes saved history. There is no keystroke forwarding or process takeover. A saved transcript alone cannot reliably identify a running CLI. Avoid concurrent clients, including background agents. Custom storage directories, expired records, archived sessions, malformed logs and unrecognized formats may be absent. Discovery reads bounded transcript headers and depends on local formats that may change across CLI releases.
 
 ## Design references

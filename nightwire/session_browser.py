@@ -65,6 +65,8 @@ class SessionBrowser(discord.ui.View):
             item = entry.session
             linked = manager.linked_thread(item.id)
             status = f" · <#{linked}>" if linked else ""
+            if not linked and history.codex_busy(agent, item.id):
+                status = " · Open in Codex"
             title = _plain(entry.title, 60) or "Untitled"
             label = _plain(entry.label, 32)
             lines.append(

@@ -219,10 +219,13 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 )
             linked = manager.linked_thread(session)
             if linked:
-                await i.edit_original_response(
-                    content=f"Already connected. Continue in <#{linked}>."
-                )
+                message = f"Already connected. Continue in <#{linked}>."
+                if linked not in manager.tasks and history.codex_busy(agent, session):
+                    message = f"{history.CODEX_BUSY} Then reply in <#{linked}>."
+                await i.edit_original_response(content=message)
                 return
+            if history.codex_busy(agent, session):
+                raise UserError(f"{history.CODEX_BUSY} Then retry /resume.")
             if project is None:
                 names = [name for name, path in config.projects.items() if path == saved.cwd]
                 if len(names) > 1:

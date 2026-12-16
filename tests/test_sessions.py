@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 import tempfile
@@ -11,7 +12,7 @@ import discord
 
 from nightwire.config import Config
 from nightwire.discord_bot import create_client
-from nightwire.manager import Manager
+from nightwire.manager import Manager, UserError
 
 
 class SessionTests(unittest.IsolatedAsyncioTestCase):
@@ -132,3 +133,54 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.channel.create_thread.assert_not_called()
         await self.command(self.i)
         self.assertIn("No matching", self.i.edit_original_response.await_args.kwargs["content"])
+
+    def writer(self, sid):
+        folder = self.home / ".codex/thread-writer-locks"
+        folder.mkdir(exist_ok=True)
+        lock = (folder / f"{sid}.lock").open("a")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock
+
+    async def test_live_writer_prevents_resume_but_stale_file_does_not(self):
+        sid = self.save("Terminal session", cwd=self.other)
+        resume = self.client.tree.get_command("resume", guild=self.client.guild_scope).callback
+        with self.writer(sid):
+            await self.command(self.i)
+            view = self.view()
+            self.assertIn("Open in Codex", view.content)
+            await view.children[0].callback(self.i)
+            self.assertIn("/exit", self.i.edit_original_response.await_args.kwargs["content"])
+            with self.assertRaisesRegex(UserError, "retry /resume"):
+                await resume(self.i, sid)
+            self.channel.create_thread.assert_not_called()
+        await resume(self.i, sid)
+        self.assertEqual(self.manager._thread(4)["session"], sid)
+        with self.writer(sid):
+            await resume(self.i, sid)
+            message = self.i.edit_original_response.await_args.kwargs["content"]
+            self.assertIn("/exit", message)
+            self.assertIn("<#4>", message)
+            with self.assertRaisesRegex(UserError, "resend"):
+                await self.manager.reply(4, "hello", AsyncMock())
+            self.assertFalse(self.manager.pending_count(4))
+        with patch("nightwire.runners.run", return_value=(sid, "ok")) as run:
+            await self.manager.reply(4, "hello", AsyncMock())
+            await self.manager.tasks[4]
+            self.assertEqual(run.await_args.args[3], sid)
+        self.channel.create_thread.assert_awaited_once()
+
+    async def test_terminal_claims_session_after_enqueue(self):
+        sid = self.save("Terminal session")
+        self.manager.bind(4, "codex", "app", session=sid)
+        notify = AsyncMock()
+        with patch("nightwire.runners.run", return_value=(sid, "ok")) as run:
+            await self.manager.reply(4, "queued", notify)
+            with self.writer(sid):
+                await self.manager.tasks[4]
+                run.assert_not_awaited()
+                self.assertEqual(self.manager.pending(4), ["queued"])
+                self.assertIn("/queue resume:True", notify.await_args.args[0])
+            self.manager.resume_queue(4)
+            await self.manager.tasks[4]
+            run.assert_awaited_once()
+            self.assertEqual(self.manager.pending_count(4), 0)

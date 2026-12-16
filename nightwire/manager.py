@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from . import runners
+from . import history, runners
 from .backlog import Backlog, Send
 from .config import GENERAL, GENERAL_WRITE, Config
 from .history import SavedSession
@@ -184,6 +184,8 @@ class Manager(Backlog):
             raise UserError("Please enter a text prompt.")
         active = self.tasks.get(thread_id)
         count = self.pending_count(thread_id)
+        if not active and not count and history.codex_busy(row["agent"], row["session"]):
+            raise UserError(f"{history.CODEX_BUSY} Then resend your message here.")
         if count and not active and not self.draining:
             raise UserError("Pending replies held. Review /queue and resume or /stop first.")
         if (active and (active.cancelling() or thread_id not in self.queues)) or count >= 5:
@@ -203,7 +205,8 @@ class Manager(Backlog):
     def _cleanup(self, thread_id, task):
         if self.tasks.get(thread_id) is task:
             self.tasks.pop(thread_id)
-            self.queues.pop(thread_id, None)
+            if self.closed or not self.pending_count(thread_id):
+                self.queues.pop(thread_id, None)
             self.started.pop(thread_id, None)
 
     async def _turn(self, row, prompt, session, send):
@@ -340,6 +343,15 @@ class Manager(Backlog):
                 async with lock, self.slots:
                     if self.draining:
                         return
+                    # A terminal may have reclaimed the conversation while this reply
+                    # waited for capacity or while the bot was restarting.
+                    if history.codex_busy(row["agent"], session):
+                        self.record(tid, "Queue held")
+                        notify = next(iter(self.queues[tid].values()))
+                        await notify(
+                            f"{history.CODEX_BUSY} Replies saved. Then use /queue resume:True."
+                        )
+                        return False
                     item = self._take(tid)
                     if not item:
                         self.record(tid, "Idle")

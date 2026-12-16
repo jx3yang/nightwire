@@ -1,7 +1,9 @@
 """Read saved CLI session metadata locally. Never return transcript messages."""
 
 import asyncio
+import fcntl
 import json
+import os
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -26,6 +28,31 @@ def _valid(value: str) -> bool:
         return isinstance(value, str) and str(UUID(value)) == value
     except ValueError:
         return False
+
+
+CODEX_BUSY = (
+    "This Codex session is open in another client. Finish the turn and use `/exit` "
+    "in the terminal running it, or close the other client."
+)
+
+
+def codex_busy(agent, sid):
+    """Best-effort check for a live Codex writer. Never create or remove a lock file."""
+    if agent != "codex" or not _valid(sid):
+        return False
+    path = Path.home() / ".codex" / "thread-writer-locks" / f"{sid}.lock"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        finally:
+            os.close(fd)
+    except OSError:
+        # Older CLI versions may have no lock directory. Codex remains authoritative.
+        pass
+    return False
 
 
 def _paths(agent: str, cwd: Path | None, target: str | None):
