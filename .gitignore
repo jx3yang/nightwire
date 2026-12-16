@@ -9,3 +9,6 @@ build/
 dist/
 
 .ruff_cache/
+
+# Local Codex conversation reference
+/.codex-session

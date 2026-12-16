@@ -1,0 +1,15 @@
+#!/bin/sh
+# Resume the development conversation from its original workspace.
+set -eu
+cd "$(dirname "$0")"
+if [ ! -s .codex-session ]; then
+    echo "Missing .codex-session. Save the local Codex session UUID there first." >&2
+    exit 1
+fi
+session=$(cat .codex-session)
+if ! printf '%s\n' "$session" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' || [ "${#session}" -ne 36 ]; then
+    echo "Expected a single Codex session UUID in .codex-session." >&2
+    exit 1
+fi
+cd ..
+exec codex resume "$session" "$@"
