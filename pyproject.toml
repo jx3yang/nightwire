@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "nightwire"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["discord.py>=2.6,<3"]
+dependencies = ["discord.py>=2.6,<3", "matplotlib>=3.9,<4"]
 
 [project.scripts]
 nightwire = "nightwire.__main__:main"

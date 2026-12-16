@@ -4,6 +4,12 @@
 
 The owner can opt into a separate mention on completion or failure. Agent text cannot ping users, roles or everyone. Ordinary triple-backtick code blocks reopen across [Discord message limits](https://docs.discord.com/developers/resources/message). If the bot can **Attach Files**, responses over 50,000 characters get a preview and a Markdown file. Otherwise the answer comes in multiple messages.
 
+## Equations
+
+In normal replies, Nightwire renders display math between `\[ … \]` or `$$ … $$` as a PNG beneath the preceding text. It uses Matplotlib MathText locally. There is no external formula service or TeX installation. Enable **Attach Files** for image delivery. If the upload fails or a formula exceeds the renderer's limits, the reply falls back to text.
+
+Inline expressions such as `$x_i^2$` or `\(\alpha \leq \beta\)` become copyable text like xᵢ² or α ≤ β. Unsupported notation stays visible as code. Use backticks or a fenced code block to show literal LaTeX. The 50,000-character Markdown attachment threshold still applies to the original reply.
+
 ## Sending files
 
 Reply with instructions and up to four UTF-8 source or text files totaling at most 64 KiB. Nightwire rejects binary content and unexpected filenames, then sends the contents to the model as JSON alongside your prompt. Treat attachments as untrusted input. Do not include secrets. Files are never saved directly to your project by the uploader.

@@ -10,6 +10,7 @@ from time import monotonic
 
 import discord
 
+from . import equations
 from .config import Config
 from .media import Screenshot
 from .tables import format_tables
@@ -212,11 +213,48 @@ class TurnCard:
                     return
                 except discord.HTTPException:
                     pass  # Deliver the full answer as normal messages instead.
-        for part in chunks(heading + format_tables(text)):
-            self._guard()
-            await self.thread.send(
-                part, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True
-            )
+        for index, (prose, formula) in enumerate(equations.sections(text), 1):
+            body = heading + format_tables(prose)
+            heading = ""
+            if formula:
+                self._guard()
+                if self.thread.permissions_for(self.thread.guild.me).attach_files:
+                    try:
+                        png = await asyncio.to_thread(equations.render, formula)
+                    except Exception:
+                        # A renderer or font failure must not lose the rest of the answer.
+                        png = None
+                    if png:
+                        parts = list(chunks(body))
+                        caption = parts.pop() if parts else None
+                        for part in parts:
+                            await self._text(part)
+                        self._guard()
+                        try:
+                            with io.BytesIO(png) as data:
+                                image = discord.File(
+                                    data,
+                                    filename=f"equation-{index}.png",
+                                    description=formula[:512],
+                                )
+                                await self.thread.send(
+                                    caption,
+                                    file=image,
+                                    allowed_mentions=discord.AllowedMentions.none(),
+                                    suppress_embeds=True,
+                                )
+                            continue
+                        except discord.HTTPException:
+                            body = caption or ""
+                body += "\n" + equations.readable(formula)
+            for part in chunks(body):
+                await self._text(part)
+
+    async def _text(self, part):
+        self._guard()
+        await self.thread.send(
+            part, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True
+        )
 
     async def _render(self, state):
         self._guard()
