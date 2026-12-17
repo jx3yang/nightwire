@@ -24,7 +24,7 @@ class Exports(unittest.IsolatedAsyncioTestCase):
         self.files = []
 
         async def send(*args, **kwargs):
-            if file := kwargs.get("file"):
+            for file in kwargs.get("files", []):
                 self.assertFalse(kwargs["allowed_mentions"].everyone)
                 self.files.append((file.filename, file.fp.read()))
             return Mock(spec=discord.Message)
@@ -64,8 +64,35 @@ class Exports(unittest.IsolatedAsyncioTestCase):
             with self.subTest(name=name), self.assertRaises(OSError):
                 snapshot(self.root, Path(name), 100)
 
+    async def test_existing_media_grouped_in_link_order(self):
+        names = ["take.wav", "demo.MP3", "clip.mp4", "cover.jpg"] + [f"{i}.ogg" for i in range(8)]
+        for name in names:
+            path = self.root / name
+            path.write_bytes(b"media")
+            os.utime(path, (1, 1))
+        await self.card.answer(" ".join(f"[play]({name})" for name in names))
+        calls = self.thread.send.await_args_list
+        self.assertEqual(len(calls), 3)
+        self.assertEqual([len(c.kwargs["files"]) for c in calls[1:]], [10, 2])
+        self.assertEqual([name for name, _ in self.files], names)
+
+    async def test_split_by_total_size_and_skip_oversized(self):
+        for name, size in [("a.wav", 6), ("big.wav", 101), ("b.wav", 4), ("c.wav", 1)]:
+            (self.root / name).write_bytes(b"x" * size)
+        with patch("nightwire.exports._BATCH_BYTES", 10):
+            await self.card.answer("[a](a.wav) [big](big.wav) [b](b.wav) [c](c.wav)")
+        self.assertEqual(
+            [
+                len(c.kwargs["files"])
+                for c in self.thread.send.await_args_list
+                if "files" in c.kwargs
+            ],
+            [2, 1],
+        )
+        self.assertIn("upload limit", self.thread.send.await_args.args[0])
+
     async def test_existing_file(self):
-        for name in ["old.wav", "changed.wav"]:
+        for name in ["old.pdf", "changed.pdf"]:
             path = self.root / name
             path.write_bytes(b"sound")
             os.utime(path, (1, 1))
@@ -77,11 +104,11 @@ class Exports(unittest.IsolatedAsyncioTestCase):
             await button.callback(i)
             i.response.defer.assert_not_awaited()
             i.user.id = 123
-            if name == "changed.wav":
+            if name == "changed.pdf":
                 path.write_bytes(b"changed")
             await button.callback(i)
             i.response.defer.assert_awaited_once()
-        self.assertEqual(self.files, [("old.wav", b"sound")])
+        self.assertEqual(self.files, [("old.pdf", b"sound")])
 
     async def test_fallback(self):
         (self.root / "big.mp4").write_bytes(b"x" * 101)

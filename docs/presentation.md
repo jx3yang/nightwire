@@ -12,9 +12,9 @@ Inline expressions such as `$x_i^2$` or `\(\alpha \leq \beta\)` become copyable 
 
 ## Receiving files on your phone
 
-Ask the agent to save its output in the thread’s working directory and include a Markdown link such as `[Listen](out/demo.mp3)` or `[View](out/plot.png)`. Nightwire keeps the answer and posts linked audio, videos, images, PDFs, Office documents and CSVs modified since the turn started as Discord attachments. It uses file timestamps, so edits by other processes in the same workspace count too. Playback depends on your Discord client and file format.
+Ask the agent to save its output in the thread’s working directory and include a Markdown link such as `[Listen](out/demo.mp3)` or `[View](out/plot.png)`. Nightwire posts linked audio, videos and images automatically, regardless of age. It groups attachments in link order, splitting them across messages as needed. PDFs, Office documents and CSVs are included automatically when modified since the turn started. It uses file timestamps, so edits by other processes in the same workspace count too. Playback depends on your Discord client and file format.
 
-Older files, Markdown, plain text and ZIP archives get an owner-only **Attach file** button. Check the displayed path before tapping. The button lasts one hour or until Nightwire restarts. If a file changes, ask for a fresh link. Uploads go to the thread and Discord stores a copy.
+Older documents, Markdown, plain text and ZIP archives get an owner-only **Attach file** button. Check the displayed path before tapping. The button lasts one hour or until Nightwire restarts. If a file changes, ask for a fresh link. Uploads go to the thread and Discord stores a copy.
 
 Enable **Attach Files** for the bot. If a file exceeds the server limit, ask for a compressed version. Relative paths and absolute paths inside the workspace work. Hidden paths, symlinks, hard links, outside paths, external URLs and code samples are excluded. Progress updates and prompts never trigger uploads.
 

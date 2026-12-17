@@ -5,6 +5,7 @@ import io
 import os
 import re
 import stat
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -13,10 +14,10 @@ import discord
 
 from .state import UserError
 
-_EXTENSIONS = set(
-    "mp3 wav ogg opus m4a aac flac mp4 mov webm mkv png jpg jpeg gif webp avif "
-    "pdf docx xlsx pptx csv txt md zip".split()
-)
+_MEDIA = set("mp3 wav ogg opus m4a aac flac mp4 mov webm mkv png jpg jpeg gif webp avif".split())
+_EXTENSIONS = _MEDIA | set("pdf docx xlsx pptx csv txt md zip".split())
+# Leave room for multipart headers in Discord's 25 MiB message request.
+_BATCH_BYTES = 25 * 1024**2 - 64 * 1024
 _LINK = re.compile(r"\[[^\[\]\n]*\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)")
 
 
@@ -80,9 +81,13 @@ def snapshot(root, path, limit, *, since=None, expected=None):
         version = (info.st_dev, info.st_ino, info.st_ctime_ns)
         if expected is not None and version != expected:
             raise OSError
-        if since is not None and (
-            not since <= info.st_mtime_ns <= info.st_ctime_ns
-            or path.suffix.lower() in {".zip", ".txt", ".md"}
+        if (
+            since is not None
+            and path.suffix[1:].lower() not in _MEDIA
+            and (
+                not since <= info.st_mtime_ns <= info.st_ctime_ns
+                or path.suffix.lower() in {".zip", ".txt", ".md"}
+            )
         ):
             return version, None
         data = stream.read(info.st_size)
@@ -120,7 +125,7 @@ class Attach(discord.ui.View):
                 self.root
             ):
                 raise UserError("Thread changed.")
-            await upload(thread, self.path, data)
+            await upload(thread, [(self.path, data)])
         except (OSError, OverflowError, UserError, discord.HTTPException, aiohttp.ClientError):
             await interaction.edit_original_response(
                 content="File changed or unavailable. Ask for a fresh link."
@@ -131,17 +136,32 @@ class Attach(discord.ui.View):
         await interaction.message.edit(view=None)
 
 
-async def upload(thread, path, data):
-    with io.BytesIO(data) as stream:
-        await thread.send(
-            file=discord.File(stream, filename=path.name),
-            allowed_mentions=discord.AllowedMentions.none(),
-            silent=True,
-        )
+async def upload(thread, batch):
+    with ExitStack() as stack:
+        files = [
+            discord.File(stack.enter_context(io.BytesIO(data)), filename=path.name)
+            for path, data in batch
+        ]
+        await thread.send(files=files, allowed_mentions=discord.AllowedMentions.none(), silent=True)
 
 
 async def deliver_files(card, answer):
     thread = card.thread
+    batch = []
+    notices = set()
+
+    async def flush():
+        if not batch:
+            return
+        card._guard()
+        if card.manager._thread(thread.id)["cwd"] != str(card.root):
+            raise UserError("Thread changed.")
+        try:
+            await upload(thread, batch)
+        except (discord.HTTPException, aiohttp.ClientError, OSError):
+            notices.add("Discord couldn't upload some files. The original links are above.")
+        batch.clear()
+
     for path in linked_files(answer, card.root):
         if path in card.offered:
             continue
@@ -167,12 +187,19 @@ async def deliver_files(card, answer):
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
             else:
-                await upload(thread, path, data)
+                if sum(len(content) for _, content in batch) + len(data) > _BATCH_BYTES:
+                    await flush()
+                batch.append((path, data))
+                if len(batch) == 10:
+                    await flush()
         except OverflowError:
-            await card(
+            notices.add(
                 "A linked file exceeds this server's upload limit. Ask for a smaller export."
             )
         except (OSError, ValueError):
-            await card("A linked file was unavailable. Ask for a regular file in this workspace.")
+            notices.add("A linked file was unavailable. Ask for a regular file in this workspace.")
         except (discord.HTTPException, aiohttp.ClientError):
-            await card("Discord couldn't upload a linked file. The original link is above.")
+            notices.add("Discord couldn't offer a linked file. The original link is above.")
+    await flush()
+    if notices:
+        await card("\n".join(sorted(notices)))
