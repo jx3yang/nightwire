@@ -172,6 +172,8 @@ async def _codex(
                 if not answers:
                     raise RunnerError("Question unanswered. Reply in the thread to continue.")
                 await _send(proc, {"id": msg["id"], "result": {"answers": answers}})
+                if steering:
+                    steering.resume()
             elif method in (
                 "item/commandExecution/requestApproval",
                 "item/fileChange/requestApproval",
@@ -243,7 +245,7 @@ async def _codex(
                 await call(3, "turn/start", data)
             elif expected >= 3:
                 turn = result["turn"]["id"]
-                if steering and expected == 3:
+                if steering:
                     steering.start(proc, current, turn)
             else:
                 break
@@ -254,6 +256,8 @@ async def _codex(
                     await steering.complete()
                 if params["turn"]["status"] == "completed":
                     if pending:
+                        if steering:
+                            steering.prepare_followup()
                         # Recent Codex builds can finish a turn with structured questions
                         # instead of sending a blocking requestUserInput RPC.
                         fallback = "\n".join([answer or ""] + [q["title"] for q in pending])
@@ -270,12 +274,15 @@ async def _codex(
                             and confirm_writes
                             and await _choice(
                                 ask,
-                                "Allow Codex commands and edits for one follow-up turn with your answers?",
+                                "Allow Codex commands and edits for one follow-up turn with your answers?"
+                                + (
+                                    " Live text follow-ups share this approval." if steering else ""
+                                ),
                                 ["Deny", "Allow once"],
                             )
                             != "Allow once"
                         ):
-                            return current, "Follow-up declined. Reply here to continue."
+                            raise RunnerError("Follow-up declined. Reply here to continue.")
                         data["input"][0]["text"] = "\n".join(responses)
                         pending.clear()
                         turn = answer = None

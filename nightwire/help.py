@@ -28,7 +28,7 @@ GUIDES = {
         "Steer, queue or stop",
         "queue redirect stop diff",
         "follow-up cancel progress steering pending",
-        """In a **task thread**, send a plain message to steer a live solo Codex turn. Attachments and messages during a decision wait in the queue. Answer decisions with the buttons.
+        """In a **task thread**, send a plain message to steer a live solo Codex turn. During a decision, plain text waits and joins the turn once you answer with the buttons and approve any required edits. Text cannot grant approval. Attachments queue separately.
 `/queue prompt:Run the full suite` requests a separate turn. `/queue` lists pending replies. `/queue page:2` shows more. `/queue drop:7` removes the seventh pending reply.
 `/diff` shows a short Git status. Check this and the queue before using `/queue resume:True` after an interruption.
 **Both stop and redirect clear queued replies.** `/stop` cancels current work. `/redirect prompt:Inspect the logs` also starts a replacement. Existing edits and future schedules remain.""",

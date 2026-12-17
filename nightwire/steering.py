@@ -23,10 +23,20 @@ class Steering:
         self.proc = proc
         self.thread = thread
         self.turn = turn
+        self.resume()
+
+    def prepare_followup(self):
+        # Completed-message questions continue under a new Codex turn ID.
+        self.proc = None
+        self.paused = True
+        self.disabled = False
+
+    def resume(self):
+        self.paused = False
         self.pump()
 
     def offer(self, seq):
-        # A forced separate turn, attachment or approval reply forms a queue boundary.
+        # A forced separate turn, attachment or recovered message forms a queue boundary.
         if self.manager.pending_count(self.tid) != len(self.eligible) + 1:
             return False
         self.eligible.add(seq)

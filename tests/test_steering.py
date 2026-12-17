@@ -4,6 +4,7 @@ import asyncio
 import os
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -191,9 +192,12 @@ done()
         )
         cmd = self.client.tree.get_command("queue", guild=self.client.guild_scope)
         await cmd.callback(interaction, prompt="later")
-        self.assertEqual(self.m.pending(4), ["later"])
+        self.m.live[4].paused = True
+        await self.reply("after separate turn")
+        self.m.live[4].resume()
+        self.assertEqual(self.m.pending(4), ["later", "after separate turn"])
         await self.finish()
-        self.assertEqual(self.lines("starts"), ["initial", "later"])
+        self.assertEqual(self.lines("starts"), ["initial", "later", "after separate turn"])
 
     async def test_restart_holds_followups(self):
         await self.start("wait('finish')\ndone()")
@@ -230,10 +234,112 @@ done()
         await self.finish()
         self.assertEqual(self.lines("starts"), ["initial", "later"])
 
-    async def test_pending_button_does_not_steer(self):
-        await self.start("wait('finish')\ndone()")
-        self.m.live[4].paused = True
-        await self.reply("not approval")
-        self.assertEqual(self.m.pending(4), ["not approval"])
+    async def test_waits_for_entire_answer_batch_before_steering_in_order(self):
+        answers = asyncio.Queue()
+
+        async def choose(*args):
+            return await answers.get()
+
+        self.card.ask.side_effect = choose
+        await self.start("""
+wait('ask')
+qs=[dict(id=k,question=k,options=[dict(label='yes'),dict(label='no')]) for k in ['a','b']]
+out(id=11,method='item/tool/requestUserInput',params=dict(threadId=sid,turnId='turn',questions=qs))
+response=json.loads(input())
+assert response == dict(id=11,result=dict(answers={'a':dict(answers=['yes']),'b':dict(answers=['no'])}))
+for _ in range(2):
+    ident=steer()
+    out(id=ident,result=dict(turnId='turn'))
+wait('finish')
+done()
+""")
+        (self.root / "ask").touch()
+        await self.wait(lambda: self.card.ask.await_count == 1)
+        await self.reply("first")
+        self.assertIn("Waiting for your decision", str(self.card.await_args_list))
+        answers.put_nowait("yes")
+        await self.wait(lambda: self.card.ask.await_count == 2)
+        await self.reply("second")
+        self.assertEqual(self.m.pending(4), ["first", "second"])
+        self.assertFalse((self.root / "received").exists())
+        answers.put_nowait("no")
+        await self.wait(
+            lambda: (
+                "Added to the current" in str(self.card.await_args_list)
+                and (self.root / "received").exists()
+                and len(self.lines("received")) == 2
+            )
+        )
+        self.assertEqual(self.lines("received"), ["first", "second"])
+        self.assertEqual(self.m.pending(4), [])
         await self.finish()
-        self.assertEqual(self.lines("starts"), ["initial", "not approval"])
+        self.assertEqual(self.lines("starts"), ["initial"])
+
+    async def test_completed_question_steers_to_new_turn_id(self):
+        release = asyncio.Event()
+
+        async def choose(*args):
+            await release.wait()
+            return "yes"
+
+        self.card.ask.side_effect = choose
+        await self.start("""
+wait('ask')
+q=dict(title='Continue?',options=['yes','no'])
+out(method='item/completed',params=dict(threadId=sid,turnId='turn',item=dict(type='agentMessage',text='Choose',questions=[q])))
+out(method='turn/completed',params=dict(threadId=sid,turn=dict(id='turn',status='completed')))
+follow=read('turn/start')
+assert 'yes' in follow['params']['input'][0]['text']
+out(id=follow['id'],result=dict(turn=dict(id='continuation')))
+msg=read('turn/steer')
+assert msg['params']['expectedTurnId']=='continuation'
+assert msg['params']['input'][0]['text']=='more'
+out(id=msg['id'],result=dict(turnId='continuation'))
+wait('finish')
+out(method='item/completed',params=dict(threadId=sid,turnId='continuation',item=dict(type='agentMessage',phase='final_answer',text='complete')))
+out(method='turn/completed',params=dict(threadId=sid,turn=dict(id='continuation',status='completed')))
+""")
+        (self.root / "ask").touch()
+        await self.wait(lambda: self.card.ask.await_count == 1)
+        await self.reply("more")
+        self.assertEqual(self.m.pending(4), ["more"])
+        release.set()
+        await self.wait(lambda: "Added to the current" in str(self.card.await_args_list))
+        await self.finish()
+        self.assertEqual(self.lines("starts"), ["initial"])
+
+    async def write_decision(self, choice):
+        await self.m.terminate(4)
+        self.m.config = replace(self.config, writable=frozenset({"demo"}))
+        self.m.bind(4, "codex", "demo", session=SID, mode="ask")
+
+        async def decide(*args):
+            await self.reply("not approval")
+            self.assertEqual(self.m.pending(4), ["not approval"])
+            self.assertFalse((self.root / "starts").exists())
+            return choice
+
+        self.card.ask.side_effect = decide
+
+    async def test_approved_writes_steer_on_start(self):
+        await self.write_decision("Allow once")
+        with patch(__name__ + ".SERVER", SERVER.replace("readOnly", "workspaceWrite")):
+            await self.start("""
+ident=steer()
+out(id=ident,result=dict(turnId='turn'))
+wait('finish')
+done()
+""")
+        await self.wait(lambda: "Added to the current" in str(self.card.await_args_list))
+        await self.finish()
+        self.assertEqual(self.lines("received"), ["not approval"])
+        self.assertEqual(self.lines("starts"), ["initial"])
+
+    async def test_denied_writes_hold_followup_without_launch(self):
+        await self.write_decision("Deny")
+        with patch("nightwire.interactive._spawn") as spawn:
+            await self.m.reply(4, "initial", self.card)
+            self.assertFalse(await self.m.tasks[4])
+            spawn.assert_not_called()
+        self.assertEqual(self.m.pending(4), ["not approval"])
+        self.assertIn("Queued replies held", str(self.card.await_args_list))

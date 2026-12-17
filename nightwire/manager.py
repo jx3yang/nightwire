@@ -495,24 +495,33 @@ class Manager(Backlog):
         if active and (active.cancelling() or thread_id not in self.queues):
             raise UserError("Busy. Try again in a moment.")
         seq = self._enqueue(thread_id, row, prompt, send, mid=mid)
-        if (
-            steer
-            and isinstance(prompt, str)
-            and live
-            and not live.paused
-            and not live.disabled
-            and not self.draining
-        ):
+        if steer and isinstance(prompt, str) and live and not live.disabled and not self.draining:
             if live.offer(seq):
+                if live.paused:
+                    log.info("Live follow-up waiting for decision")
+                    await live.notice(
+                        "Waiting for your decision. I’ll steer this reply into the turn once it continues."
+                    )
                 return
         if self.draining:
             if not active and not count:
                 self.record(thread_id, "Queued")
             await send("Queued for after the restart. /stop clears pending replies.")
         elif active:
-            await send(
-                f"Queued follow-up {count + 1}. /queue to inspect or /redirect to interrupt."
-            )
+            if recovered:
+                reason = "Recovered from Discord history"
+            elif not steer:
+                reason = (
+                    "Attachment"
+                    if mid is not None or isinstance(prompt, Screenshot)
+                    else "Separate turn requested"
+                )
+            elif not live or live.disabled:
+                reason = "Live steering unavailable for this turn"
+            else:
+                reason = "An earlier reply needs a separate turn"
+            log.info("Queued follow-up (%s)", reason)
+            await send(f"Queued follow-up {count + 1} · {reason}. Use /queue to inspect.")
         else:
             self._spawn(thread_id, row)
 
@@ -603,8 +612,8 @@ class Manager(Backlog):
                                 question = f"{question}\n\nTask preview · {preview}"
                             return await send.ask(f"{agent.title()} · {question}", choices)
                         finally:
-                            if live:
-                                live.paused = False
+                            # The adapter resumes steering only after sending the
+                            # entire answer batch or receiving the new turn ID.
                             self.record(tid, "Running")
                             self.power.busy(work, True)
 

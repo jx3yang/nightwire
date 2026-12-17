@@ -106,7 +106,8 @@ Interactive Codex threads support this automatically. To enable it for other sol
 
 - Use `/queue prompt:Run the full test suite afterwards` to request a separate turn. It starts immediately if idle.
 - Use `/redirect` to cancel and replace active work. This clears pending replies.
-- Attachments, replies during button prompts or maintenance, Claude turns and multi-agent workflows use the queue. Subsequent messages respect an existing queue boundary.
+- Plain text sent while a decision is open waits in the queue. Once you answer the questions and approve any requested edits, Nightwire sends those replies to the continuing Codex turn in order. Text never counts as approval. If you decline writes, check `/queue` for held replies.
+- Attachments, recovered messages, replies during maintenance, Claude turns and multi-agent workflows use the queue. Subsequent messages respect an existing queue boundary.
 
 ### Bot avatar and agent icons
 
