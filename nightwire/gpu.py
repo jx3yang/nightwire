@@ -33,6 +33,9 @@ def configure(args, cwd, writable):
     table = ", ".join(
         f"{key} = {json.dumps(val, ensure_ascii=False)}" for key, val in params.items()
     )
+    # With approvalPolicy=never, tools that would prompt are rejected. Grant
+    # only this isolated tool, never the entire server or other MCP servers.
+    table += ', tools.gpu_run.approval_mode = "approve"'
     args[1:1] = ["-c", f"mcp_servers.{SERVER} = {{ {table} }}"]
 
 

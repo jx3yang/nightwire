@@ -326,8 +326,8 @@ async def _codex(
             elif method == "item/completed":
                 item = params["item"]
                 if item["type"] == "mcpToolCall" and item.get("server") == gpu.SERVER:
-                    label = "Running GPU command…"
-                if item["type"] == "commandExecution":
+                    await emit("Checking GPU results…")
+                elif item["type"] == "commandExecution":
                     await emit(
                         "Checking command results…"
                         if item.get("exitCode") == 0

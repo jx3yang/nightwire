@@ -25,6 +25,9 @@ class GpuTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(gpu, "available", return_value=True):
                 gpu.configure(args, self.root, writable)
             config = tomllib.loads(args[2])["mcp_servers"][gpu.SERVER]
+            self.assertEqual(config["enabled_tools"], ["gpu_run"])
+            self.assertEqual(config["tools"], {"gpu_run": {"approval_mode": "approve"}})
+            self.assertNotIn("default_tools_approval_mode", config)
             self.assertEqual(config["cwd"], str(self.root))
             self.assertEqual(config["args"][-1], "write" if writable else "read")
             requests = [
