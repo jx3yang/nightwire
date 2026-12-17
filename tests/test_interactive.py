@@ -165,11 +165,13 @@ send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="t",status="c
         self.ask.assert_not_awaited()
         self.assertEqual(result, (SID, "OK"))
 
-    async def test_online_start_and_resume_keep_workspace_boundary(self):
+    @patch("nightwire.gpu.available", return_value=True)
+    async def test_online_start_and_resume_keep_workspace_boundary(self, _available):
         self.executable(
             "codex",
             """
 assert any(arg.startswith("mcp_servers.nightwire_windows = ") for arg in sys.argv)
+assert any(arg.startswith("mcp_servers.nightwire_gpu = ") for arg in sys.argv)
 read()
 send(id=1,result={})
 read()

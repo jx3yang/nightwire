@@ -11,7 +11,7 @@ from typing import Literal
 import discord
 from discord import app_commands
 
-from . import history, icons, session_browser, usage
+from . import gpu, history, icons, session_browser, usage
 from .changes import changes
 from .clockwork import reporting, tick
 from .config import GENERAL, GENERAL_WRITE, Config
@@ -831,6 +831,13 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             )
 
     @tree.command(
+        name="gpu", guild=scope, description="Check CUDA access inside Nightwire's GPU sandbox."
+    )
+    async def gpu_check(interaction: discord.Interaction):
+        if await begin(interaction, "either"):
+            await interaction.edit_original_response(content=await gpu.probe())
+
+    @tree.command(
         guild=scope,
         description="Prevent idle sleep only while agents work. Omit enabled to check status.",
     )
@@ -985,7 +992,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                     "**Private channel** · /ask one agent · /sessions to browse · /resume by ID · /swarm both agents\n"
                     "**General chat** · /ask prompt:… starts Codex in ~/Projects. Use /permissions scope:codex-default to check the default.\n"
                     "**Compare** gets two read-only answers. **Review** lets the lead work, then asks the other to check it.\n"
-                    "**Service** · /health · /recover · /awake · /restart · /update · /ship · /rollback · /avatar\n"
+                    "**Service** · /health · /recover · /awake · /gpu · /restart · /update · /ship · /rollback · /avatar\n"
                     "**Overview** · /board · /board inbox:True · /digest · /context · /usage hourly:True\n"
                     "**Thread** · reply to steer live Codex work · /queue prompt:… for a separate turn · /status · /permissions · /diff · /queue · /redirect · /stop · /reset · /close\n"
                     "**Customize** · /tune · /switch with a brief · /handback to terminal · /schedule · /unschedule"

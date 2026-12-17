@@ -109,64 +109,28 @@ async def probe():
         return False
 
 
-def result(text, error=False):
-    return {"content": [{"type": "text", "text": text}], "isError": error}
-
-
-def request(method, params):
-    if method == "initialize":
-        version = params.get("protocolVersion")
-        if version not in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"):
-            version = "2025-11-25"
-        return {
-            "protocolVersion": version,
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": SERVER, "version": "1.0.0"},
-        }
-    if method == "ping":
-        return {}
-    if method == "tools/list":
-        return {"tools": [TOOL]}
-    if method == "tools/call" and params.get("name") == "powershell":
-        args = params.get("arguments")
-        script = args.get("script") if isinstance(args, dict) else None
-        if (
-            not isinstance(script, str)
-            or not script.strip()
-            or len(script) > MAX_SCRIPT
-            or "\x00" in script
-            or len(args) != 1
-        ):
-            return result(
-                "Expected a single non-empty PowerShell script of up to 16384 characters.", True
-            )
-        try:
-            code, text = asyncio.run(execute(script))
-        except TimeoutError:
-            return result("PowerShell timed out. Inspect Windows state before retrying.", True)
-        except (OSError, UnicodeError):
-            return result("PowerShell unavailable. Check WSL interop in Nightwire.", True)
-        return result(f"Exit {code}\n{text}", code != 0)
-    return None
-
-
-def main():
-    for line in sys.stdin.buffer:
-        try:
-            msg = json.loads(line)
-            if not isinstance(msg, dict) or "id" not in msg:
-                continue
-            reply = {"jsonrpc": "2.0", "id": msg["id"]}
-            params = msg.get("params", {})
-            answer = request(msg.get("method"), params) if isinstance(params, dict) else None
-            if answer is None:
-                reply["error"] = {"code": -32601, "message": "Unsupported request"}
-            else:
-                reply["result"] = answer
-            print(json.dumps(reply), flush=True)
-        except (ValueError, RecursionError):
-            continue
+def run(params):
+    args = params.get("arguments")
+    script = args.get("script") if isinstance(args, dict) else None
+    if (
+        not isinstance(script, str)
+        or not script.strip()
+        or len(script) > MAX_SCRIPT
+        or "\x00" in script
+        or len(args) != 1
+    ):
+        return ("Expected a single non-empty PowerShell script of up to 16384 characters.", True)
+    try:
+        code, text = asyncio.run(execute(script))
+    except TimeoutError:
+        return ("PowerShell timed out. Inspect Windows state before retrying.", True)
+    except (OSError, UnicodeError):
+        return ("PowerShell unavailable. Check WSL interop in Nightwire.", True)
+    return (f"Exit {code}\n{text}", code != 0)
 
 
 if __name__ == "__main__":
-    main()
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from nightwire.stdio import serve
+
+    serve(SERVER, TOOL, run)

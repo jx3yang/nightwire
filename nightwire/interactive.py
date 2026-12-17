@@ -6,7 +6,7 @@ import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from . import windows
+from . import gpu, windows
 from .media import claude_content
 from .runners import (
     Commentary,
@@ -310,6 +310,8 @@ async def _codex(
                 }.get(item["type"])
                 if item["type"] == "mcpToolCall" and item.get("server") == windows.SERVER:
                     label = "Running Windows PowerShell…"
+                if item["type"] == "mcpToolCall" and item.get("server") == gpu.SERVER:
+                    label = "Running GPU command…"
                 if item["type"] == "commandExecution":
                     # Only use the action category. Commands and arguments may contain secrets.
                     actions = item.get("commandActions") or []
@@ -323,6 +325,8 @@ async def _codex(
                     await emit(label)
             elif method == "item/completed":
                 item = params["item"]
+                if item["type"] == "mcpToolCall" and item.get("server") == gpu.SERVER:
+                    label = "Running GPU command…"
                 if item["type"] == "commandExecution":
                     await emit(
                         "Checking command results…"
@@ -385,6 +389,8 @@ async def run(
         args.extend(["--input-format", "stream-json", "--permission-prompt-tool", "stdio"])
     env = {key: os.environ[key] for key in ("HOME", "LANG", "LC_ALL") if key in os.environ}
     env["PATH"] = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p)) or os.defpath
+    if agent == "codex":
+        gpu.configure(args, cwd, writable)
     if agent == "codex" and writable and windows_access:
         windows.configure(args, env, cwd)
     try:

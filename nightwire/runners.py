@@ -11,7 +11,7 @@ from contextlib import suppress
 from pathlib import Path
 from uuid import UUID
 
-from . import windows
+from . import gpu, windows
 from .media import claude_content
 
 
@@ -95,6 +95,8 @@ def _progress(event: dict) -> str | None:
             and event["item"].get("server") == windows.SERVER
         ):
             return "Running Windows PowerShell…"
+        if event["item"]["type"] == "mcp_tool_call" and event["item"].get("server") == gpu.SERVER:
+            return "Running GPU command…"
         return {
             "command_execution": "Running a command…",
             "file_change": "Editing files…",
@@ -206,6 +208,8 @@ async def run(
     paths = os.environ.get("PATH", os.defpath).split(os.pathsep)
     env = {k: os.environ[k] for k in ("HOME", "LANG", "LC_ALL") if k in os.environ}
     env["PATH"] = os.pathsep.join(p for p in paths if os.path.isabs(p)) or os.defpath
+    if agent == "codex":
+        gpu.configure(args, cwd, writable)
     if agent == "codex" and writable and windows_access:
         windows.configure(args, env, cwd)
     try:

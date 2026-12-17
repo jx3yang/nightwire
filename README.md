@@ -76,6 +76,14 @@ Use these as Discord slash command examples. Replace `app` with a configured ali
 
 **Compare** runs both agents read-only in parallel and preserves both conversations for follow-ups. **Review** runs the lead first and gives a fresh read-only reviewer the request, current working tree and up to 24,000 characters of the answer. Both providers receive the prompt and attachments. Only the lead can edit, and only if its project permits it. Each follow-up repeats the chosen strategy. Each agent consumes its own quota.
 
+### NVIDIA GPUs on WSL2
+
+Run `/gpu` to check CUDA from Nightwire. The command initializes the driver and counts visible GPUs in a disposable sandbox. It needs a working Windows NVIDIA driver, an accessible `/dev/dxg` in the worker, and `/usr/bin/bwrap` with user namespaces and `--bind-fd` support. Check `nvidia-smi` in WSL first if the probe fails.
+
+Nightwire offers the **gpu_run** tool automatically to new and resumed Codex sessions when the device and bubblewrap are present. Existing threads pick it up on the next turn after an update. The normal Codex shell can still report no GPU. Try asking “Use gpu_run to run nvidia-smi and check torch.cuda.is_available() using .venv/bin/python.”
+
+Each GPU call runs Bash offline in a fresh sandbox. The project is read-only at `/workspace`. Use a project-local Python environment with a system interpreter. Files elsewhere in your home, including Conda environments and model caches, may be unavailable. Scratch files in `/tmp` disappear after each call. Writable turns get `/output`, which persists in the project's `nightwire-gpu-output/` folder. Read-only turns receive GPU compute with no persistent output folder. Calls share GPU memory and the usual 30-minute turn deadline. The tool returns up to 32 KiB of output.
+
 ### Windows PowerShell from WSL2
 
 Windows access starts off. **This grants arbitrary PowerShell execution as your Windows user, including files outside the project and Windows networking even if Linux network access is off.** Use it only with trusted tasks, repositories and Discord access. In `write` mode there is no extra Nightwire approval per script. In `ask` mode the turn approval covers Windows access as well.

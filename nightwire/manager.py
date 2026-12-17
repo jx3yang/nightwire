@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from . import history, icons, runners, windows
+from . import gpu, history, icons, runners, windows
 from .backlog import Backlog, Send
 from .config import GENERAL, GENERAL_WRITE, Config
 from .history import SavedSession
@@ -280,6 +280,8 @@ class Manager(Backlog):
                 self.active_windows[tid] if tid in self.active_windows else self.codex_windows(tid)
             )
             label += " · Windows on" if host else " · Windows off"
+        if row["agent"] == "codex" and gpu.available():
+            label += " · GPU tool on"
         return label
 
     def permissions(self, tid, mode=None, *, explicit=True):

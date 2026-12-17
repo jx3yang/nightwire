@@ -193,3 +193,13 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         i.edit_original_response.side_effect = TimeoutError()
         await self.client.tree.on_error(i, UserError("Try again"))
         i.edit_original_response.assert_awaited_once_with(content="Try again")
+
+    async def test_gpu_probe_owner_only(self):
+        with patch("nightwire.gpu.probe", return_value="CUDA ready") as probe:
+            self.owner.id = 7
+            await self.command("gpu")(self.interaction)
+            probe.assert_not_awaited()
+            self.owner.id = 3
+            await self.command("gpu")(self.interaction)
+            probe.assert_awaited_once()
+            self.interaction.edit_original_response.assert_awaited_once_with(content="CUDA ready")
