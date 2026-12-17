@@ -2,6 +2,10 @@
 
 Nightwire runs local coding agents for one Discord owner. Work from the Git checkout. The live worker normally runs a tested snapshot under `~/.config/nightwire/runtime/`. Changes in the checkout take effect after a local update.
 
+## KISR — Keep it simple
+
+Prefer the simplest solution that preserves the user's normal workflow and existing permissions. Check the native CLI, shell and configuration first. Add an MCP server, wrapper or dependency only when a concrete requirement justifies it. Explain what the simpler approach cannot do and remove workarounds when they become unnecessary.
+
 ## Start here
 
 - For a new installation, CLI choice, Discord setup or project grants, follow [nightwire-setup](.agents/skills/nightwire-setup/SKILL.md).
