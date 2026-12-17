@@ -1,4 +1,4 @@
-"""Independent launcher. Only the child imports Nightwire or Discord."""
+"""Independent launcher. Only the child imports the bot or Discord."""
 
 import argparse
 import fcntl
@@ -14,6 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from nightwire import diagnostics
 from releases import BuildError, build
 
 LOG = logging.getLogger("nightwire.supervisor")
@@ -260,6 +261,12 @@ class Supervisor:
                         self.pending = None
                         self.save()
                     if code is not None:
+                        LOG.log(
+                            logging.INFO if code in (0, MAINTENANCE) else logging.WARNING,
+                            "Worker exit %d (negative indicates signal), ready=%s",
+                            code,
+                            healthy,
+                        )
                         request = request_from(control) if code == MAINTENANCE and healthy else None
                         return healthy, code, request, now - ready if ready else 0
                     if not healthy and ready is not None and now - ready >= self.probation:
@@ -394,6 +401,9 @@ def main():
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 
+    diagnostics.install(args.config.expanduser(), "supervisor")
+    LOG.info("Supervisor starting")
+
     def shutdown(signum, frame):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -406,10 +416,13 @@ def main():
             args.refresh
         )
     except KeyboardInterrupt:
+        LOG.info("Supervisor stopped by signal")
         return 0
     except Exception as exc:
         LOG.error(
-            "Supervisor failed (%s). Check the release files and configuration.", type(exc).__name__
+            "Supervisor failed (%s). Check the release files and configuration.",
+            type(exc).__name__,
+            extra={"failure": exc},
         )
         return 1
 

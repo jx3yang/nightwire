@@ -10,7 +10,7 @@ from pathlib import Path
 import aiohttp
 import discord
 
-from . import config
+from . import config, diagnostics
 from .discord_bot import create_client
 from .manager import Manager
 from .setup import setup
@@ -88,7 +88,7 @@ async def serve(path):
                     admin.startup_phase(admin.phase, failure)
                 if not retryable:
                     raise
-                logging.warning(
+                logging.getLogger("nightwire.worker").warning(
                     "Discord unavailable during %s (attempt %d)", admin.phase, attempt + 1
                 )
                 if (
@@ -118,7 +118,19 @@ def main():
         elif args.action == "doctor":
             doctor(path)
         else:
-            sys.exit(asyncio.run(serve(path)))
+            diagnostics.install(path, "worker")
+            log = logging.getLogger("nightwire.worker")
+            log.info("Worker starting")
+            try:
+                result = asyncio.run(serve(path))
+            except (KeyboardInterrupt, asyncio.CancelledError):
+                log.info("Worker stopped by signal")
+                raise
+            except Exception as exc:
+                log.error("Worker failed", extra={"failure": exc})
+                raise
+            log.info("Worker stopped (exit %s)", result)
+            sys.exit(result)
     except (KeyboardInterrupt, asyncio.CancelledError):
         return
     except discord.LoginFailure:

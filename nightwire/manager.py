@@ -770,7 +770,7 @@ class Manager(Backlog):
                 await live.uncertain()
             queued = self.pending_count(tid)
             self.record(tid, "Failed")
-            log.error("Thread %s failed (%s)", tid, type(exc).__name__)
+            log.error("Thread failed (%s)", type(exc).__name__, extra={"failure": exc})
             reason = "Turn failed. Check the local service."
             if isinstance(exc, runners.RunnerError):
                 reason = str(exc)

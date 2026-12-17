@@ -65,6 +65,18 @@ The power helper receives a heartbeat every 20 seconds while work continues. It 
 
 Check `/board inbox:True` for interrupted work. Inspect the files before continuing. Nightwire removes each prompt from the queue before execution so a crash cannot automatically repeat edits. For held follow-ups, review `/queue`, then choose `/queue resume:True` or `/stop`. Changed permissions or missing directories can prevent resumption.
 
+## Logs after a crash
+
+The worker and supervisor append UTC timestamps, process IDs, startup events, warnings and errors beside the selected config. The supervisor records releases, exits, retries and rollbacks. Check the end of both logs around the failure, including the previous file (`.1`) if necessary.
+
+```sh
+tail -n 100 ~/.config/nightwire/logs/{worker,supervisor}.log
+```
+
+Each file rotates at 5 MiB with four backups. The directory is private (0700) and files are owner-only (0600). Stack traces keep file names, line numbers and function names. Library messages are summarized to avoid storing credentials, Discord payloads and prompts. Console output remains available if file logging fails. A hard kill can leave only the supervisor exit record.
+
+An existing installation gets worker logging with `/update source:local`. To enable both logs, let active turns finish, stop the running launcher, then run `./start --refresh-launcher --refresh` once from the checkout. A standalone worker produces only `worker.log`.
+
 ## Local recovery
 
 If Discord stays offline, check the terminal or `journalctl --user -u nightwire -n 100`. Stop the service before running another copy. Run `.venv/bin/nightwire doctor` and check tokens, permissions and the CLI installation. A plain `./start` reuses the active release. Use `./start --refresh` to rebuild from a repaired checkout.

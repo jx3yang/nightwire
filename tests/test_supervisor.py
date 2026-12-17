@@ -233,6 +233,9 @@ class SupervisorTests(unittest.TestCase):
             pid = self.events()[0]["pid"]
             proc.terminate()
             self.assertEqual(proc.wait(timeout=4), 0)
+            log = (self.config.parent / "logs/supervisor.log").read_text()
+            self.assertIn("Starting release", log)
+            self.assertIn("Supervisor stopped by signal", log)
             with self.assertRaises(ProcessLookupError):
                 os.kill(pid, 0)
         finally:

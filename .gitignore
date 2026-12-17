@@ -12,3 +12,6 @@ dist/
 
 # Local Codex conversation reference
 /.codex-session
+
+# Local runtime diagnostics with a checkout-local config
+/logs/

@@ -13,6 +13,8 @@ python3 -I -B .agents/skills/nightwire-debug/scripts/check.py
 
 The helper reports local observations. Its PATH and environment may differ from the service. Compare with `/health`, `/status`, `/permissions` and the relevant thread's `/queue`. A recorded release can exist while the worker is offline. Summarize only relevant results. Keep raw logs, tokens, IDs, prompts and screenshots private.
 
+For a crash or reconnect, compare the last relevant UTC events in `~/.config/nightwire/logs/worker.log` and `supervisor.log` (or the logs directory beside a custom config). Check `.1` if rotation split the incident. Match the release, process exit, and retry timeline. Summarize findings without copying private logs.
+
 ## Branch on the symptom
 
 | Symptom | Evidence and next step |

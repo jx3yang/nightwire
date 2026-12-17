@@ -85,7 +85,7 @@ class NightwireClient(discord.Client):
                 if exc.code == 10003:
                     await self.manager.terminate(tid)
             except discord.HTTPException as exc:
-                log.warning("Could not verify thread %s (HTTP %s)", tid, exc.status)
+                log.warning("Could not verify thread (HTTP %s)", exc.status)
 
     async def watch_threads(self):
         while True:
@@ -141,7 +141,7 @@ class NightwireClient(discord.Client):
             self.maintenance.exit_code = 1
             await self.close()
             return
-        log.info("Connected to Discord as %s · %s", self.user, self.maintenance.release)
+        log.info("Connected to Discord · %s", self.maintenance.release)
 
     async def close(self):
         workers = [
@@ -999,7 +999,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             # An expired or already acknowledged token cannot receive another response.
             log.warning("Discord interaction unavailable (code %s)", cause.code)
             return
-        log.error("Discord command failed (%s)", type(cause).__name__)
+        log.error("Discord command failed (%s)", type(cause).__name__, extra={"failure": cause})
         message = (
             str(cause)
             if isinstance(cause, UserError)

@@ -42,7 +42,7 @@ async def tick(client, now=None):
             card = Card(thread, config, manager, notify=manager.prefs(tid)["notify"])
             await manager.reply(tid, job["prompt"], card)
         except (discord.HTTPException, UserError) as exc:
-            log.warning("Scheduled thread %s unavailable (%s)", tid, type(exc).__name__)
+            log.warning("Scheduled thread unavailable (%s)", type(exc).__name__)
 
     if not manager.draining and not manager.closed:
         await hourly_report(client, now)
