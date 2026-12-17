@@ -74,7 +74,8 @@ In an idle **read-only thread**, `/schedule minutes:60 repeat:daily runs:7 promp
         "Audio and attachments",
         "",
         "voice wav ffmpeg files image screenshot",
-        """In a **task thread**, send instructions with one PNG or JPEG up to 4 MiB, or up to four UTF-8 text files totaling 64 KiB.
+        """To receive a file on your phone, ask the agent to save it in this workspace and include a Markdown link like `[Listen](out/demo.mp3)`. New media and documents arrive as attachments. Tap **Attach file** for older files, text or ZIPs. The bot needs **Attach Files**.
+In a **task thread**, send instructions with one PNG or JPEG up to 4 MiB, or up to four UTF-8 text files totaling 64 KiB.
 Voice notes require a configured local Whisper model. Nightwire transcribes OGG or Opus notes up to 2 MiB and two minutes, then sends text to the agent.
 If a Codex tool reports `[omitted 1 audio items ...]` for a short WAV, try writing FFmpeg output to a temporary WAV file first. Wait for FFmpeg to finish before reading it. Streaming WAV headers may lack final lengths.""",
     ),

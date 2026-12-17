@@ -674,7 +674,7 @@ class Manager(Backlog):
                 )
             sid, answer = await invoke(lead, text, session, writable)
             self.db.execute("UPDATE threads SET session=? WHERE id=?", (sid, str(tid)))
-            await send(f"**{icons.AGENTS[lead]}**\n{answer}")
+            await deliver(send, "answer", f"**{icons.AGENTS[lead]}**\n{answer}")
             await progress(f"{peer.title()} · Reviewing the result…")
             review = (
                 "Independently check the work against the request. Inspect the current files. "
@@ -727,7 +727,7 @@ class Manager(Backlog):
                 )
                 mode = self.access_label(row) if writable else "read-only"
                 if hasattr(type(send), "identity"):
-                    send.identity(row["agent"], prefs["strategy"])
+                    send.identity(row["agent"], prefs["strategy"], row["cwd"])
                 if (
                     row["agent"] == "codex"
                     and prefs["strategy"] == "solo"

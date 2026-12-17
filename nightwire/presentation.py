@@ -328,7 +328,10 @@ class TurnCard:
 
     async def finish(self, answer):
         await self._end("🟢 Complete", "Your answer is ready.")
-        await self(answer, heading=self.answer_heading)
+        await self.answer(answer, heading=self.answer_heading)
+
+    async def answer(self, text, *, heading=""):
+        await self(text, heading=heading)
 
     async def fail(self, reason):
         await self._end("🔴 Failed", "This turn needs attention.")

@@ -1,8 +1,11 @@
 import asyncio
+from pathlib import Path
+from time import time_ns
 
 import aiohttp
 import discord
 
+from .exports import deliver_files
 from .icons import AGENTS
 from .presentation import TurnCard
 
@@ -71,12 +74,26 @@ class Card(TurnCard):
         self.task = None
         self.agent = None
 
-    def identity(self, agent, strategy):
+        self.root = None
+        self.offered = set()
+
+    def identity(self, agent, strategy, cwd=None):
+        self.root = Path(cwd) if cwd else None
+        self.started_ns = time_ns()
         self.agent = agent
         self.title = (
             AGENTS[agent] if strategy == "solo" else f"🔷 Codex + 🔶 Claude · {strategy.title()}"
         )
         self.answer_heading = f"**{self.title}**\n" if strategy == "solo" else ""
+
+    async def answer(self, text, *, heading=""):
+        await self(text, heading=heading)
+        if self.root:
+            try:
+                await deliver_files(self, text)
+            except (discord.HTTPException, aiohttp.ClientError, OSError):
+                # Attachment delivery is optional once the answer has arrived.
+                pass
 
     async def start(self, text):
         self.task = asyncio.current_task()

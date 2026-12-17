@@ -1,0 +1,101 @@
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+import discord
+
+from nightwire.controls import Card
+from nightwire.exports import linked_files, snapshot
+
+
+class Exports(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch("nightwire.discord_bot.valid_thread", return_value=True))
+        self.thread = Mock(spec=discord.Thread, id=42)
+        self.thread.guild.filesize_limit = 100
+        self.manager = Mock(config=SimpleNamespace(owner_id=123))
+        self.manager._thread.return_value = {"cwd": str(self.root)}
+        self.card = Card(self.thread, self.manager.config, self.manager)
+        self.card.identity("codex", "solo", self.root)
+        self.files = []
+
+        async def send(*args, **kwargs):
+            if file := kwargs.get("file"):
+                self.assertFalse(kwargs["allowed_mentions"].everyone)
+                self.files.append((file.filename, file.fp.read()))
+            return Mock(spec=discord.Message)
+
+        self.thread.send.side_effect = send
+
+    async def test_final_answer_only(self):
+        await self.card.start("Working")
+        self.card.started_ns = 0
+        clip = self.root / "audio mix.wav"
+        clip.write_bytes(b"sound")
+        (self.root / "plot.png").write_bytes(b"image")
+        answer = f"[play]({clip.as_uri()}) [again](audio%20mix.wav) ![plot](sandbox:{self.root}/plot.png)"
+        await self.card.commentary(answer)
+        await self.card(answer)
+        self.assertEqual(self.files, [])
+        await self.card.finish(answer)
+        self.assertEqual(self.files, [("audio mix.wav", b"sound"), ("plot.png", b"image")])
+
+    def test_scope(self):
+        answer = """[link](https://example.org/file.png) [up](%2e%2e/song.wav)
+[secret](.private/key.txt) [outside](/etc/file.pdf) [script](source.py)
+`[example](example.png)`
+```
+[demo](demo.png)
+```
+[download](<exports/my report (1).pdf>)"""
+        self.assertEqual(list(linked_files(answer, self.root)), [Path("exports/my report (1).pdf")])
+
+    def test_unsafe(self):
+        (self.root / "file.wav").write_bytes(b"sound")
+        (self.root / "link.wav").symlink_to("file.wav")
+        (self.root / "dir").symlink_to(self.root)
+        (self.root / "copy.wav").hardlink_to(self.root / "file.wav")
+        os.mkfifo(self.root / "fifo.wav")
+        for name in ["link.wav", "copy.wav", "dir/file.wav", "fifo.wav", "missing.wav"]:
+            with self.subTest(name=name), self.assertRaises(OSError):
+                snapshot(self.root, Path(name), 100)
+
+    async def test_existing_file(self):
+        for name in ["old.wav", "changed.wav"]:
+            path = self.root / name
+            path.write_bytes(b"sound")
+            os.utime(path, (1, 1))
+            await self.card.answer(f"[clip]({name})")
+            button = self.thread.send.await_args.kwargs["view"].children[0]
+            i = AsyncMock(
+                channel=self.thread, channel_id=42, user=SimpleNamespace(id=124, bot=False)
+            )
+            await button.callback(i)
+            i.response.defer.assert_not_awaited()
+            i.user.id = 123
+            if name == "changed.wav":
+                path.write_bytes(b"changed")
+            await button.callback(i)
+            i.response.defer.assert_awaited_once()
+        self.assertEqual(self.files, [("old.wav", b"sound")])
+
+    async def test_fallback(self):
+        (self.root / "big.mp4").write_bytes(b"x" * 101)
+        await self.card.answer("[movie](big.mp4)")
+        self.assertIn("upload limit", self.thread.send.await_args.args[0])
+        self.thread.permissions_for.return_value.attach_files = False
+        await self.card.answer("[movie](other.mp4)")
+        self.assertIn("Attach Files", self.thread.send.await_args.args[0])
+        self.assertEqual(self.files, [])
+
+    async def test_failed_upload_keeps_answer(self):
+        (self.root / "demo.pdf").write_bytes(b"pdf")
+        self.card.started_ns = 0
+        with patch("nightwire.exports.upload", side_effect=TimeoutError):
+            await self.card.answer("[report](demo.pdf)")
+        self.assertIn("demo.pdf", self.thread.send.await_args_list[0].args[0])
+        self.assertEqual(self.thread.send.await_count, 2)

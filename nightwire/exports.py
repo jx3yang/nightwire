@@ -1,0 +1,178 @@
+"""Deliver linked workspace artifacts from completed agent answers."""
+
+import asyncio
+import io
+import os
+import re
+import stat
+from pathlib import Path
+from urllib.parse import unquote
+
+import aiohttp
+import discord
+
+from .state import UserError
+
+_EXTENSIONS = set(
+    "mp3 wav ogg opus m4a aac flac mp4 mov webm mkv png jpg jpeg gif webp avif "
+    "pdf docx xlsx pptx csv txt md zip".split()
+)
+_LINK = re.compile(r"\[[^\[\]\n]*\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)")
+
+
+def linked_files(answer, root):
+    seen = set()
+    fence = None
+    for line in answer.splitlines():
+        line = line.lstrip()
+        if line.startswith(("```", "~~~")):
+            if fence is None:
+                fence = line[:3]
+            elif line.startswith(fence):
+                fence = None
+            continue
+        if fence:
+            continue
+        for match in _LINK.finditer(re.sub(r"`[^`]*`", "", line)):
+            target = match[1].removeprefix("<").removesuffix(">")
+            if target.startswith("file:///"):
+                target = target[7:]
+            elif target.startswith("sandbox:/"):
+                target = target[8:]
+            target = unquote(target.split("#")[0])
+            if ":" in target or target.startswith("//") or not target.isprintable():
+                continue
+            path = Path(target)
+            if path.is_absolute():
+                if not path.is_relative_to(root):
+                    continue
+                path = path.relative_to(root)
+            if path.suffix[1:].lower() not in _EXTENSIONS or path in seen:
+                continue
+            if any(part.startswith(".") for part in path.parts):
+                continue
+            seen.add(path)
+            yield path
+
+
+def snapshot(root, path, limit, *, since=None, expected=None):
+    if not root.is_absolute() or path.is_absolute() or ".." in path.parts:
+        raise OSError
+    # Pin each directory so a concurrent symlink swap cannot redirect the read.
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    directory = os.open("/", flags | os.O_DIRECTORY)
+    try:
+        for part in (root / path).parts[1:-1]:
+            child = os.open(part, flags | os.O_DIRECTORY, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        fd = os.open(path.name, flags | os.O_NONBLOCK, dir_fd=directory)
+    finally:
+        os.close(directory)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError
+        if info.st_size > limit:
+            raise OverflowError
+        if not info.st_size:
+            raise OSError
+        version = (info.st_dev, info.st_ino, info.st_ctime_ns)
+        if expected is not None and version != expected:
+            raise OSError
+        if since is not None and (
+            not since <= info.st_mtime_ns <= info.st_ctime_ns
+            or path.suffix.lower() in {".zip", ".txt", ".md"}
+        ):
+            return version, None
+        data = stream.read(info.st_size)
+        if len(data) != info.st_size or os.fstat(fd).st_ctime_ns != info.st_ctime_ns:
+            raise OSError
+        return version, data
+
+
+class Attach(discord.ui.View):
+    def __init__(self, manager, tid, root, path, version):
+        super().__init__(timeout=3600)
+        self.manager, self.tid = manager, tid
+        self.root, self.path, self.version = root, path, version
+
+    @discord.ui.button(label="Attach file", style=discord.ButtonStyle.primary)
+    async def attach(self, interaction, button):
+        from .discord_bot import valid_thread
+
+        config = self.manager.config
+        thread = interaction.channel
+        if (
+            interaction.user.bot
+            or interaction.user.id != config.owner_id
+            or interaction.channel_id != self.tid
+            or not valid_thread(thread, config)
+        ):
+            await interaction.response.send_message("This action is unavailable.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            _, data = await asyncio.to_thread(
+                snapshot, self.root, self.path, thread.guild.filesize_limit, expected=self.version
+            )
+            if not valid_thread(thread, config) or self.manager._thread(self.tid)["cwd"] != str(
+                self.root
+            ):
+                raise UserError("Thread changed.")
+            await upload(thread, self.path, data)
+        except (OSError, OverflowError, UserError, discord.HTTPException, aiohttp.ClientError):
+            await interaction.edit_original_response(
+                content="File changed or unavailable. Ask for a fresh link."
+            )
+            return
+        await interaction.edit_original_response(content="File attached in this thread.")
+        self.stop()
+        await interaction.message.edit(view=None)
+
+
+async def upload(thread, path, data):
+    with io.BytesIO(data) as stream:
+        await thread.send(
+            file=discord.File(stream, filename=path.name),
+            allowed_mentions=discord.AllowedMentions.none(),
+            silent=True,
+        )
+
+
+async def deliver_files(card, answer):
+    thread = card.thread
+    for path in linked_files(answer, card.root):
+        if path in card.offered:
+            continue
+        card.offered.add(path)
+        card._guard()
+        if not thread.permissions_for(thread.guild.me).attach_files:
+            await card("Enable Attach Files for Nightwire to receive linked files.")
+            return
+        try:
+            version, data = await asyncio.to_thread(
+                snapshot, card.root, path, thread.guild.filesize_limit, since=card.started_ns
+            )
+            card._guard()
+            if card.manager._thread(thread.id)["cwd"] != str(card.root):
+                return
+            if data is None:
+                label = discord.utils.escape_markdown(str(path))
+                await thread.send(
+                    f"Attach to this thread? · {label} · available for 1 hour",
+                    silent=True,
+                    suppress_embeds=True,
+                    view=Attach(card.manager, thread.id, card.root, path, version),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            else:
+                await upload(thread, path, data)
+        except OverflowError:
+            await card(
+                "A linked file exceeds this server's upload limit. Ask for a smaller export."
+            )
+        except (OSError, ValueError):
+            await card("A linked file was unavailable. Ask for a regular file in this workspace.")
+        except (discord.HTTPException, aiohttp.ClientError):
+            await card("Discord couldn't upload a linked file. The original link is above.")

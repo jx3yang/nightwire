@@ -10,6 +10,14 @@ In normal replies, Nightwire renders display math between `\[ … \]` or `$$ …
 
 Inline expressions such as `$x_i^2$` or `\(\alpha \leq \beta\)` become copyable text like xᵢ² or α ≤ β. Unsupported notation stays visible as code. Use backticks or a fenced code block to show literal LaTeX. The 50,000-character Markdown attachment threshold still applies to the original reply.
 
+## Receiving files on your phone
+
+Ask the agent to save its output in the thread’s working directory and include a Markdown link such as `[Listen](out/demo.mp3)` or `[View](out/plot.png)`. Nightwire keeps the answer and posts linked audio, videos, images, PDFs, Office documents and CSVs modified since the turn started as Discord attachments. It uses file timestamps, so edits by other processes in the same workspace count too. Playback depends on your Discord client and file format.
+
+Older files, Markdown, plain text and ZIP archives get an owner-only **Attach file** button. Check the displayed path before tapping. The button lasts one hour or until Nightwire restarts. If a file changes, ask for a fresh link. Uploads go to the thread and Discord stores a copy.
+
+Enable **Attach Files** for the bot. If a file exceeds the server limit, ask for a compressed version. Relative paths and absolute paths inside the workspace work. Hidden paths, symlinks, hard links, outside paths, external URLs and code samples are excluded. Progress updates and prompts never trigger uploads.
+
 ## Sending files
 
 Reply with instructions and up to four UTF-8 source or text files totaling at most 64 KiB. Nightwire rejects binary content and unexpected filenames, then sends the contents to the model as JSON alongside your prompt. Treat attachments as untrusted input. Do not include secrets. Files are never saved directly to your project by the uploader.
