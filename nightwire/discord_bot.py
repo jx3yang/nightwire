@@ -53,6 +53,8 @@ class NightwireClient(discord.Client):
         self.sweeper = None
         self.maintenance = Maintenance(self)
         self.inbox = Inbox(self)
+        self.missed_commands = 0
+        self.disconnects = 0
         self.reconnecting = False
         self.catchup = None
         self.power_task = None
@@ -113,6 +115,7 @@ class NightwireClient(discord.Client):
             await asyncio.sleep(30)
 
     async def on_disconnect(self):
+        self.disconnects += 1
         self.reconnecting = True
         # discord.py may retry gateway establishment until the startup watchdog fires.
         if self.maintenance.control and not self.maintenance.booted.is_set():
@@ -218,7 +221,16 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 "Startup checks in progress. Retry shortly.", ephemeral=True
             )
             return False
-        await i.response.defer(ephemeral=True, thinking=True)
+        try:
+            await i.response.defer(ephemeral=True, thinking=True)
+        except discord.NotFound as exc:
+            if exc.code != 10062:
+                raise
+            client.missed_commands += 1
+            log.warning(
+                "Discord interaction expired before launch. No action taken. Resubmit the command."
+            )
+            return False
         return True
 
     async def launch(
@@ -799,6 +811,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             await interaction.edit_original_response(
                 content=client.maintenance.health()
                 + "\n"
+                + f"Since startup · {client.disconnects} disconnects · {client.missed_commands} expired commands\n"
                 + client.inbox.status()
                 + "\n"
                 + manager.power.status()
@@ -982,15 +995,24 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
     @tree.error
     async def command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
         cause = getattr(error, "original", error)
+        if isinstance(cause, discord.HTTPException) and cause.code in (10062, 40060):
+            # An expired or already acknowledged token cannot receive another response.
+            log.warning("Discord interaction unavailable (code %s)", cause.code)
+            return
         log.error("Discord command failed (%s)", type(cause).__name__)
         message = (
             str(cause)
             if isinstance(cause, UserError)
             else "Command failed. Check bot permissions and try again."
         )
-        if interaction.response.is_done():
-            await interaction.edit_original_response(content=message)
-        else:
-            await interaction.response.send_message(message, ephemeral=True)
+        try:
+            async with asyncio.timeout(5):
+                if interaction.response.is_done():
+                    await interaction.edit_original_response(content=message)
+                else:
+                    await interaction.response.send_message(message, ephemeral=True)
+        except Exception as exc:
+            # The gateway can disappear between a command and its error response.
+            log.warning("Could not deliver command error (%s)", type(exc).__name__)
 
     return client

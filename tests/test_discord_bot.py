@@ -161,3 +161,35 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         parts = list(chunks(source))
         self.assertTrue(all(len(s.encode("utf-16-le")) <= 4000 for s in parts))
         self.assertEqual("".join(parts), source)
+
+    async def test_expired_ask_stops_before_thread_or_task(self):
+        i = self.interaction
+        i.response.defer.side_effect = discord.NotFound(Mock(status=404), {"code": 10062})
+        with self.assertLogs("nightwire.discord_bot", "WARNING") as logs:
+            await self.command("ask")(i, "private prompt")
+        self.assertNotIn("private prompt", str(logs.output))
+        self.assertEqual(self.client.missed_commands, 1)
+        self.channel.create_thread.assert_not_awaited()
+        self.manager.start.assert_not_awaited()
+        i.response.send_message.assert_not_awaited()
+
+    async def test_command_error_does_not_retry_dead_interactions(self):
+        i = self.interaction
+        i.response.is_done = Mock(return_value=False)
+        for code in (10062, 40060):
+            cause = discord.HTTPException(Mock(status=400), {"code": code})
+            error = discord.app_commands.CommandInvokeError(Mock(), cause)
+            await self.client.tree.on_error(i, error)
+        i.response.send_message.assert_not_awaited()
+        i.edit_original_response.assert_not_awaited()
+
+    async def test_error_delivery_failure_is_contained(self):
+        i = self.interaction
+        i.response.is_done = Mock(return_value=False)
+        i.response.send_message.side_effect = discord.NotFound(Mock(status=404), {"code": 10062})
+        await self.client.tree.on_error(i, discord.NotFound(Mock(status=404), {"code": 10003}))
+        i.response.send_message.assert_awaited_once()
+        i.response.is_done.return_value = True
+        i.edit_original_response.side_effect = TimeoutError()
+        await self.client.tree.on_error(i, UserError("Try again"))
+        i.edit_original_response.assert_awaited_once_with(content="Try again")

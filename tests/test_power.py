@@ -94,3 +94,16 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
         other = Manager(cfg, root / "db")
         self.addAsyncCleanup(other.close)
         self.assertFalse(other.power.enabled)
+
+    async def test_helper_output_is_filtered_and_diagnostics_are_fixed(self):
+        p = self.power
+        p.args[-1] = "print('private warning'); print(chr(0xfeff)+'ready')"
+        self.assertIn("accepted", await p.probe())
+        for marker, hint in [("compile-failed", "compile"), ("hold-failed", "Windows rejected")]:
+            p.args[-1] = f"print('private warning'); print('{marker}')"
+            result = await p.probe()
+            self.assertIn(hint, result)
+            self.assertNotIn("private", result + p.status())
+        p.args = ["/nonexistent/private-helper"]
+        self.assertIn("missing", await p.probe())
+        self.assertNotIn("private", p.status())

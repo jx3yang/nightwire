@@ -21,15 +21,20 @@ class Inbox:
         self.scanning = asyncio.Lock()
         self.locks = WeakValueDictionary()
         self.last_scan = None
+        self.last_gap = None
         self.failed = set()
         self.recovered = 0
 
     def status(self):
         last = f"<t:{self.last_scan}:R>" if self.last_scan else "pending"
         held = " ".join(f"<#{tid}>" for tid in sorted(self.failed)[:6])
+        gap = ""
+        if self.last_gap:
+            when, seconds = self.last_gap
+            gap = f"\nLast watcher delay · {seconds}s late <t:{when}:R>"
         return (
             f"History check · {last} · {self.recovered} recovered since startup"
-            f" · {len(self.failed)} threads awaiting retry {held}"
+            f" · {len(self.failed)} threads awaiting retry {held}{gap}"
         )
 
     def eligible(self, message):
@@ -117,15 +122,23 @@ class Inbox:
                 return 0
             failed = set(await m.recover(self.client, retry=True))
             before = self.recovered
-            for tid in m.thread_ids():
-                if m.closed or m.draining:
-                    break
-                try:
-                    async with asyncio.timeout(30):
-                        await self.scan_thread(tid)
-                except Exception as exc:
-                    failed.add(tid)
-                    log.warning("History check deferred (%s)", type(exc).__name__)
+            # Limit concurrent Discord requests independently of agent turns.
+            threads = iter(m.thread_ids())
+
+            async def worker():
+                for tid in threads:
+                    if m.closed or m.draining:
+                        return
+                    try:
+                        async with asyncio.timeout(30):
+                            await self.scan_thread(tid)
+                    except Exception as exc:
+                        failed.add(tid)
+                        log.warning("History check deferred (%s)", type(exc).__name__)
+
+            async with asyncio.TaskGroup() as group:
+                for _ in range(4):
+                    group.create_task(worker())
             self.failed = failed
             self.last_scan = int(time())
             return self.recovered - before
@@ -137,6 +150,9 @@ class Inbox:
         last = next_scan = 0
         while True:
             now = time()
+            if last and now - last >= 15:
+                self.last_gap = (int(now), int(now - last - 5))
+                log.warning("Inbox watcher delayed by %ds. Checking history.", self.last_gap[1])
             if self.wake.is_set() or now >= next_scan or not 0 <= now - last < 15:
                 self.wake.clear()
                 try:

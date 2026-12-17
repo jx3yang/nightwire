@@ -12,6 +12,7 @@ log = logging.getLogger(__name__)
 # The pipe closes on shutdown. The deadline also handles a wedged WSL VM.
 WINDOWS = r"""
 $ErrorActionPreference = 'Stop'
+try {
 Add-Type -TypeDefinition @'
 using System;
 using System.Threading;
@@ -38,7 +39,9 @@ public static class NightwirePower {
     }
 }
 '@
-[NightwirePower]::Hold()
+} catch { [Console]::WriteLine('compile-failed'); exit 1 }
+try { [NightwirePower]::Hold() }
+catch { [Console]::WriteLine('hold-failed'); exit 1 }
 """
 
 LEASE = """
@@ -74,6 +77,26 @@ def command():
     ]
 
 
+class PowerFailure(Exception):
+    """Only fixed, public diagnostics may be used as messages."""
+
+
+def failure_reason(exc, backend):
+    if isinstance(exc, PowerFailure):
+        return str(exc)
+    if isinstance(exc, TimeoutError):
+        return "helper startup timed out"
+    if isinstance(exc, FileNotFoundError):
+        return "host helper missing"
+    if isinstance(exc, PermissionError):
+        return "host helper launch denied"
+    if isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+        return "helper disconnected during work"
+    if backend == "Windows via WSL":
+        return "PowerShell did not start correctly · check WSL interop"
+    return "check host power permissions"
+
+
 class Power:
     def __init__(self, enabled=True):
         self.enabled = enabled
@@ -81,7 +104,7 @@ class Power:
         self.active = set()
         self.changed = asyncio.Event()
         self.holding = False
-        self.failed = False
+        self.failure = None
 
     def busy(self, key, value):
         if value:
@@ -95,8 +118,8 @@ class Power:
             state = "disabled"
         elif self.holding:
             state = "active"
-        elif self.failed:
-            state = "unavailable · check host permissions"
+        elif self.failure:
+            state = f"unavailable · {self.failure}"
         elif self.active:
             state = "starting"
         else:
@@ -108,10 +131,10 @@ class Power:
             return "Host sleep request already active."
         try:
             await self.hold(probe=True)
-        except Exception:
-            self.failed = True
-            return "Host rejected the sleep request. Check WSL interop or host power permissions."
-        self.failed = False
+        except Exception as exc:
+            self.failure = failure_reason(exc, self.backend)
+            return f"Sleep request rejected or unavailable · {self.failure}."
+        self.failure = None
         return "Host accepted the test request. Test released."
 
     async def hold(self, *, probe=False):
@@ -125,16 +148,25 @@ class Power:
         )
         try:
             async with asyncio.timeout(12):
-                if (await proc.stdout.readline()).strip() != b"ready":
-                    raise OSError("Power request unavailable")
+                while True:
+                    line = await proc.stdout.readline()
+                    if not line:
+                        raise OSError("Power request unavailable")
+                    marker = line.removeprefix(b"\xef\xbb\xbf").strip()
+                    if marker == b"ready":
+                        break
+                    if marker == b"compile-failed":
+                        raise PowerFailure("PowerShell could not compile the sleep helper")
+                    if marker == b"hold-failed":
+                        raise PowerFailure("Windows rejected the sleep request")
             if probe:
                 return
             self.holding = True
-            self.failed = False
+            self.failure = None
             while self.active and self.enabled:
                 self.changed.clear()
                 if proc.returncode is not None:
-                    raise OSError("Power helper exited")
+                    raise PowerFailure("helper exited during work")
                 proc.stdin.write(b"hold\n")
                 await proc.stdin.drain()
                 try:
@@ -161,9 +193,10 @@ class Power:
             try:
                 await self.hold()
             except Exception as exc:
-                if not self.failed:
-                    log.warning("Keep awake unavailable (%s)", type(exc).__name__)
-                self.failed = True
+                reason = failure_reason(exc, self.backend)
+                if reason != self.failure:
+                    log.warning("Keep awake unavailable (%s · %s)", self.backend, reason)
+                self.failure = reason
                 try:
                     await asyncio.wait_for(self.changed.wait(), 60)
                 except TimeoutError:

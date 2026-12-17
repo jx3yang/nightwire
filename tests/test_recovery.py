@@ -195,3 +195,22 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.m.cursor(4))
         self.assertFalse(self.m.db.execute("SELECT 1 FROM discord_receipts").fetchone())
         self.assertEqual(await self.client.inbox.scan(), 0)
+
+    async def test_slow_history_does_not_block_other_threads(self):
+        inbox = self.client.inbox
+        fast = asyncio.Event()
+        self.m.bind(5, "codex", "app")
+
+        async def check(tid):
+            if tid == 4:
+                await fast.wait()
+                raise TimeoutError()
+            fast.set()
+
+        with (
+            patch.object(self.m, "thread_ids", return_value=[4, 5]),
+            patch.object(inbox, "scan_thread", side_effect=check),
+        ):
+            await asyncio.wait_for(inbox.scan(), 2)
+        self.assertEqual(inbox.failed, {4})
+        self.assertTrue(fast.is_set())

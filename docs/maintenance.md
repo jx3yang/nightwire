@@ -53,6 +53,10 @@ Only an accepted worker activates history tracking. The first upgrade from a rel
 
 After upgrading, use `/health` to check the last history scan. The bot needs Read Message History on the private parent and access to each thread. `/recover` checks immediately. A locked thread, full queue or temporary Discord failure defers that thread. Resolve the issue, then wait for the next check or use `/recover`. Messages deleted from Discord before receipt are unavailable.
 
+After a disconnect, `/health` shows disconnects and expired commands since startup. A watcher delay means a scheduled check ran late. Sleep, a clock change or a busy event loop can all cause this. Nightwire checks up to four histories at once, preserving the order within each thread.
+
+History recovery covers regular replies in tracked threads. If Discord expires a slash command before Nightwire acknowledges it, Nightwire skips the command. Resubmit it once the bot is responsive. If only an update or the final response went missing, check `/board` and `/status` before repeating any work.
+
 Nightwire tracks a per-thread position in SQLite. A live reply gets a Discord message ID receipt in the same transaction as the queued prompt. History scans run oldest first and discard receipts once they pass them. A newer live delivery cannot hide an earlier missing reply. Missed replies become separate turns. A live turn that already started can finish before earlier missed messages are found. `/stop` and `/reset` start a new recovery boundary for the thread. Closing a thread deletes its tracking state.
 
 A prompt stays queued until Discord accepts the working card. If that send fails, the next scan retries before launching the agent. Once work starts, Nightwire never repeats the claimed request automatically, even if its final answer fails to reach Discord. Follow-ups after a failure or interruption are held for review. A recovered prompt can edit files under the thread's current grants, just like a normal message.
