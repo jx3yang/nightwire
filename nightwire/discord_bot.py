@@ -830,9 +830,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 content=f"Recovered {count} missed replies. {client.inbox.status()}\nCheck /board inbox:True for interrupted work."
             )
 
-    @tree.command(
-        name="gpu", guild=scope, description="Check CUDA access inside Nightwire's GPU sandbox."
-    )
+    @tree.command(name="gpu", guild=scope, description="Test CUDA inside the ordinary Codex shell.")
     async def gpu_check(interaction: discord.Interaction):
         if await begin(interaction, "either"):
             await interaction.edit_original_response(content=await gpu.probe())

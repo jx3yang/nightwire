@@ -78,11 +78,11 @@ Use these as Discord slash command examples. Replace `app` with a configured ali
 
 ### NVIDIA GPUs on WSL2
 
-Run `/gpu` to check CUDA from Nightwire. The command initializes the driver and counts visible GPUs in a disposable sandbox. It needs a working Windows NVIDIA driver, an accessible `/dev/dxg` in the worker, and `/usr/bin/bwrap` with user namespaces and `--bind-fd` support. Check `nvidia-smi` in WSL first if the probe fails.
+On WSL2 with an accessible `/dev/dxg`, `/usr/bin/bwrap` and `/usr/bin/python3`, Nightwire enables GPU access in the ordinary Codex shell for new and resumed threads. Existing threads pick it up on the next turn after updating. Run `/gpu` to initialize CUDA and count devices in a disposable read-only Codex shell. Then ask the agent to run `nvidia-smi` and check `torch.cuda.is_available()` with your project's Python environment.
 
-Nightwire offers the **gpu_run** tool automatically to new and resumed Codex sessions when the device and bubblewrap are present. Existing threads pick it up on the next turn after an update. Nightwire preapproves only `nightwire_gpu.gpu_run` for GPU work. It needs no separate tool confirmation. Any turn-level write approval still applies. The normal Codex shell can still report no GPU. Try asking “Use gpu_run to run nvidia-smi and check torch.cuda.is_available() using .venv/bin/python.”
+Nightwire places a private bubblewrap launcher first on the Codex process PATH. It adds only the WSL compute device to Codex's minimal device tree. Filesystem, network and approval policies stay in effect. GPU jobs use the thread's working directory and normal output paths. The separate GPU MCP and output folder are no longer used. Previous files remain on disk. No global Codex or WSL settings change.
 
-Each GPU call runs Bash offline in a fresh sandbox. The project is read-only at `/workspace`. Use a project-local Python environment with a system interpreter. Files elsewhere in your home, including Conda environments and model caches, may be unavailable. Scratch files in `/tmp` disappear after each call. Writable turns get `/output`, which persists in the project's `nightwire-gpu-output/` folder. Read-only turns receive GPU compute with no persistent output folder. Calls share GPU memory and the usual 30-minute turn deadline. The tool returns up to 32 KiB of output.
+This depends on Codex's Linux sandbox launcher behavior (tested with CLI 0.177.4). If `/gpu` reports a missing device, compare with `nvidia-smi` in WSL, check worker startup logs and verify the Codex and bubblewrap versions. Hosts without the device keep the normal CPU path.
 
 ### Windows PowerShell from WSL2
 

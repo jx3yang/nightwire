@@ -42,8 +42,10 @@ print({stream!r}, flush=True)
         self.assertNotIn(PROMPT, args)
         return args
 
-    @patch("nightwire.gpu.available", return_value=True)
-    async def test_codex(self, _available):
+    @patch("nightwire.gpu.supported", return_value=True)
+    @patch("nightwire.gpu._launcher")
+    async def test_codex(self, launcher, _supported):
+        launcher.get.return_value = "/test/nightwire-gpu"
         self.fake(
             "codex",
             [
@@ -59,7 +61,7 @@ print({stream!r}, flush=True)
         result = await run("codex", self.cwd, PROMPT, None, self.emit)
         self.assertEqual(result, (SID, "Answer"))
         self.emit.assert_awaited_once_with("Running a command…")
-        self.assertIn("mcp_servers.nightwire_gpu", str(self.args()))
+        self.assertNotIn("nightwire_gpu", str(self.args()))
         self.assertIn("read-only", self.args())
         await run("codex", self.cwd, PROMPT, SID, self.emit, writable=True)
         self.assertIn("workspace-write", self.args())

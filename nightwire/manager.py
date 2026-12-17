@@ -281,7 +281,7 @@ class Manager(Backlog):
             )
             label += " · Windows on" if host else " · Windows off"
         if row["agent"] == "codex" and gpu.available():
-            label += " · GPU tool on"
+            label += " · GPU passthrough configured"
         return label
 
     def permissions(self, tid, mode=None, *, explicit=True):

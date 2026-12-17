@@ -165,13 +165,16 @@ send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="t",status="c
         self.ask.assert_not_awaited()
         self.assertEqual(result, (SID, "OK"))
 
-    @patch("nightwire.gpu.available", return_value=True)
-    async def test_online_start_and_resume_keep_workspace_boundary(self, _available):
+    @patch("nightwire.gpu.supported", return_value=True)
+    @patch("nightwire.gpu._launcher")
+    async def test_online_start_and_resume_keep_workspace_boundary(self, launcher, _supported):
+        launcher.get.return_value = "/test/nightwire-gpu"
         self.executable(
             "codex",
             """
 assert any(arg.startswith("mcp_servers.nightwire_windows = ") for arg in sys.argv)
-assert any(arg.startswith("mcp_servers.nightwire_gpu = ") for arg in sys.argv)
+assert not any("nightwire_gpu" in arg for arg in sys.argv)
+assert os.environ["PATH"].startswith("/test/nightwire-gpu:")
 read()
 send(id=1,result={})
 read()

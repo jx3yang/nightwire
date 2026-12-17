@@ -1,13 +1,9 @@
-import asyncio
-import json
 import os
 import subprocess
-import tomllib
 import unittest
-from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from nightwire import gpu
 
@@ -16,98 +12,117 @@ class GpuTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
 
-    def test_optional_stdio_server_and_launch_permissions(self):
-        for writable in (True, False):
-            args = ["codex", "exec", "--sandbox", "workspace-write" if writable else "read-only"]
-            with patch.object(gpu, "available", return_value=False):
-                gpu.configure(args, self.root, writable)
-                self.assertEqual(args[1], "exec")
-            with patch.object(gpu, "available", return_value=True):
-                gpu.configure(args, self.root, writable)
-            config = tomllib.loads(args[2])["mcp_servers"][gpu.SERVER]
-            self.assertEqual(config["enabled_tools"], ["gpu_run"])
-            self.assertEqual(config["tools"], {"gpu_run": {"approval_mode": "approve"}})
-            self.assertNotIn("default_tools_approval_mode", config)
-            self.assertEqual(config["cwd"], str(self.root))
-            self.assertEqual(config["args"][-1], "write" if writable else "read")
-            requests = [
-                {"id": 1, "method": "initialize"},
-                {"id": 2, "method": "tools/list"},
-                {
-                    "id": 3,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "gpu_run",
-                        "arguments": {"script": "true", "writable": True},
-                    },
-                },
-            ]
-            proc = subprocess.run(
-                [config["command"], *config["args"]],
-                cwd=self.root,
-                input="".join(json.dumps(r) + "\n" for r in requests),
-                text=True,
-                capture_output=True,
-                check=True,
-                timeout=5,
-            )
-            init, listing, invalid = [
-                json.loads(line)["result"] for line in proc.stdout.splitlines()
-            ]
-            self.assertEqual(init["serverInfo"]["name"], gpu.SERVER)
-            self.assertEqual(listing["tools"], [gpu.tool(writable)])
-            self.assertTrue(invalid["isError"])
+    def test_private_worker_launch_path(self):
+        env = {"PATH": "/usr/bin"}
+        with patch.object(gpu, "supported", return_value=False), gpu.activate(self.root):
+            gpu.configure(env)
+            self.assertEqual(env, {"PATH": "/usr/bin"})
+        with patch.object(gpu, "supported", return_value=True), gpu.activate(self.root):
+            gpu.configure(env)
+            folder, original, lib = env["PATH"].split(":")
+            launcher = Path(folder) / "bwrap"
+            self.assertEqual(launcher.stat().st_mode & 0o777, 0o500)
+            self.assertEqual(launcher.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(original, "/usr/bin")
+            self.assertEqual(lib, "/usr/lib/wsl/lib")
+        self.assertFalse(launcher.exists())
+        self.assertFalse(gpu.available())
 
-    async def test_gpu_probe_does_not_expose_raw_errors(self):
+    def test_only_fixed_device_is_added(self):
+        command = ["--", "bash", "-c", "echo hi", "--dev", "/dev", "--"]
+        args = [
+            "--new-session",
+            "--die-with-parent",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--unshare-user",
+            "--unshare-net",
+            "--cap-drop",
+            "ALL",
+            *command,
+        ]
+        for original in [args, ["--help"], ["--version"], args[:2] + command]:
+            with patch("sys.argv", ["bwrap", *original]), patch("os.execv") as run:
+                exec(gpu.LAUNCHER, {})
+            expected = original.copy()
+            if original == args:
+                expected[7:7] = ["--dev-bind-try", "/dev/dxg", "/dev/dxg"]
+            run.assert_called_once_with("/usr/bin/bwrap", ["bwrap", *expected])
+
+    async def test_probe_uses_codex_shell_and_filters_output(self):
+        proc = AsyncMock(returncode=0)
+        proc.communicate.return_value = (b"2\n", None)
         with (
-            patch.object(gpu, "available", return_value=True),
-            patch.object(gpu, "execute", return_value=(0, "2\n")) as call,
+            patch.object(gpu, "supported", return_value=True),
+            gpu.activate(self.root),
+            patch("asyncio.create_subprocess_exec", return_value=proc) as spawn,
         ):
             self.assertIn("2 GPU", await gpu.probe())
-            self.assertFalse(call.await_args.args[1])
-            call.return_value = (1, "secret")
-            self.assertNotIn("secret", await gpu.probe())
-
-    async def test_output_symlink_denied(self):
-        with chdir(self.root), patch.object(gpu, "available", return_value=True):
-            Path(gpu.OUTPUT).symlink_to(self.root)
-            with self.assertRaises(OSError):
-                await gpu.execute("true", True)
-
-    async def test_sandbox_constraints(self):
-        args = gpu.command(None)
-        self.assertIn("--unshare-all", args)
-        self.assertNotIn("--share-net", args)
-        self.assertNotIn("--bind-fd", args)
-        self.assertEqual(
-            args[args.index("--dev-bind") + 1 : args.index("--dev-bind") + 3], ["/dev/dxg"] * 2
-        )
-        self.assertNotIn("--bind", args)
-        self.assertIn("--bind-fd", gpu.command(6))
-
-    @unittest.skipUnless(gpu.BWRAP.is_file(), "requires bubblewrap")
-    async def test_disposable_device_isolation(self):
-        with (
-            chdir(self.root),
-            patch.object(gpu, "DEVICE", Path("/dev/null")),
-            patch.dict(os.environ, DISCORD_TOKEN="secret"),
-        ):
-            (self.root / "input").write_text("data")
-            code, output = await gpu.execute("cat input", False)
-            if (
-                code
-                and output.startswith("bwrap:")
-                and ("namespace" in output or "Operation not permitted" in output)
-            ):
-                self.skipTest("Nested namespaces unavailable")
-            self.assertEqual((code, output), (0, "data"))
-            code, _ = await gpu.execute(
-                'test -z "$DISCORD_TOKEN" && test ! -e /output && ! touch /workspace/forbidden',
-                False,
+            self.assertEqual(spawn.await_args.args[:2], ("codex", "sandbox"))
+            self.assertIn('sandbox_mode="read-only"', spawn.await_args.args)
+            self.assertEqual(
+                spawn.await_args.kwargs["env"]["PATH"].split(":")[0], gpu._launcher.get()
             )
-            self.assertEqual(code, 0)
-            code, _ = await gpu.execute("echo ok > /output/result", True)
-            self.assertEqual(code, 0)
-            self.assertEqual(Path(gpu.OUTPUT, "result").read_text(), "ok\n")
-            with self.assertRaises(asyncio.TimeoutError):
-                await gpu.execute("sleep 60", False, timeout=0.1)
+            proc.communicate.return_value = (b"private", None)
+            for code, clue in [(20, "/dev/dxg"), (21, "initialization"), (1, "failed")]:
+                proc.returncode = code
+                message = await gpu.probe()
+                self.assertIn(clue, message)
+                self.assertNotIn("private", message)
+
+    @unittest.skipUnless(
+        gpu.BWRAP.is_file() and Path("/usr/bin/python3").is_file(), "requires Linux bubblewrap"
+    )
+    def test_real_bwrap_preserves_workspace_boundary(self):
+        # Stand-in character device, independent of the host's GPU or CUDA drivers.
+        fixture = gpu.LAUNCHER.replace(
+            '"/dev/dxg", "/dev/dxg"', '"/dev/null", "/dev/nightwire-test"'
+        )
+        with (
+            patch.object(gpu, "supported", return_value=True),
+            patch.object(gpu, "LAUNCHER", fixture),
+            gpu.activate(self.root),
+        ):
+            env = {"PATH": os.defpath}
+            gpu.configure(env)
+            work = self.root / "work"
+            work.mkdir()
+            for writable in (False, True):
+                args = [
+                    "bwrap",
+                    "--as-pid-1",
+                    "--new-session",
+                    "--die-with-parent",
+                    "--unshare-all",
+                    "--ro-bind",
+                    "/",
+                    "/",
+                    "--dev",
+                    "/dev",
+                    "--proc",
+                    "/proc",
+                ]
+                if writable:
+                    args.extend(["--bind", str(work), str(work)])
+                args.extend(
+                    [
+                        "--cap-drop",
+                        "ALL",
+                        "--",
+                        "/bin/sh",
+                        "-c",
+                        "test -c /dev/nightwire-test || exit 2; echo yes > result || exit 3",
+                    ]
+                )
+                p = subprocess.run(
+                    args, env=env, cwd=work, capture_output=True, text=True, timeout=5
+                )
+                if p.stderr.startswith("bwrap:") and (
+                    "namespace" in p.stderr or "Operation not permitted" in p.stderr
+                ):
+                    self.skipTest("Nested namespaces unavailable")
+                self.assertEqual(p.returncode, 0 if writable else 3, p.stderr)
+                self.assertEqual((work / "result").exists(), writable)

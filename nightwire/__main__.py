@@ -10,7 +10,7 @@ from pathlib import Path
 import aiohttp
 import discord
 
-from . import config, diagnostics
+from . import config, diagnostics, gpu
 from .discord_bot import create_client
 from .manager import Manager
 from .setup import setup
@@ -122,7 +122,8 @@ def main():
             log = logging.getLogger("nightwire.worker")
             log.info("Worker starting")
             try:
-                result = asyncio.run(serve(path))
+                with gpu.activate(path.parent):
+                    result = asyncio.run(serve(path))
             except (KeyboardInterrupt, asyncio.CancelledError):
                 log.info("Worker stopped by signal")
                 raise
