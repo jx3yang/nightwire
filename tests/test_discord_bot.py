@@ -203,3 +203,47 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             await self.command("gpu")(self.interaction)
             probe.assert_awaited_once()
             self.interaction.edit_original_response.assert_awaited_once_with(content="CUDA ready")
+
+    async def test_help_covers_all_commands_and_fits_private_messages(self):
+        from nightwire.help import GUIDES, guide
+
+        registered = {
+            cmd.name for cmd in self.client.tree.get_commands(guild=self.client.guild_scope)
+        }
+        listed = [name for _, names, _, _ in GUIDES.values() for name in names.split()]
+        self.assertCountEqual(listed, registered)
+        for topic in ["", *GUIDES, "missing", "e"]:
+            text = guide(topic)
+            self.assertLessEqual(len(text.encode("utf-16-le")), 4000, topic)
+        for topic, (_, names, _, _) in GUIDES.items():
+            for name in names.split():
+                self.assertEqual(guide("/" + name), guide(topic))
+                self.assertIn("/" + name, guide(topic))
+        self.assertEqual(guide("  EFFORT "), guide("status"))
+        self.assertIn("No matching topic", guide("@everyone"))
+        self.assertNotIn("@everyone", guide("@everyone"))
+
+    async def test_help_search_in_parent_and_thread(self):
+        cmd = self.client.tree.get_command("help", guild=self.client.guild_scope)
+        autocomplete = cmd._params["topic"].autocomplete
+        i = self.interaction
+        for channel in (self.channel, self.thread):
+            i.channel = channel
+            await cmd.callback(i)
+            self.assertIn("/status", i.edit_original_response.await_args.kwargs["content"])
+            i.response.defer.assert_awaited_with(ephemeral=True, thinking=True)
+            await cmd.callback(i, topic="effort")
+            result = i.edit_original_response.await_args.kwargs["content"]
+            for text in ("xhigh", "Default", "/usage", "/context"):
+                self.assertIn(text, result)
+            self.assertEqual([c.value for c in await autocomplete(i, "tokens")], ["status"])
+        i.edit_original_response.reset_mock()
+        self.owner.id = 8
+        self.assertEqual(await autocomplete(i, ""), [])
+        await cmd.callback(i, topic="audio")
+        i.edit_original_response.assert_not_awaited()
+        self.owner.id = 3
+        self.channel.permissions_for.return_value.view_channel = True
+        self.assertEqual(await autocomplete(i, ""), [])
+        await cmd.callback(i)
+        i.edit_original_response.assert_not_awaited()

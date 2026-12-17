@@ -16,6 +16,7 @@ from .changes import changes
 from .clockwork import reporting, tick
 from .config import GENERAL, GENERAL_WRITE, Config
 from .controls import Card
+from .help import GUIDES, guide, matches
 from .maintenance import Maintenance
 from .manager import Manager, UserError
 from .media import Screenshot
@@ -977,20 +978,23 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             content="Nightwire’s bot avatar was updated across all servers. Discord may cache the old icon briefly."
         )
 
-    @tree.command(guild=scope, description="Quick guide to Nightwire.")
-    async def help(interaction: discord.Interaction):
+    @tree.command(guild=scope, description="Browse Nightwire commands and examples privately.")
+    @app_commands.describe(
+        topic="Search by command or keyword, such as status, effort, queue or audio."
+    )
+    async def help(interaction: discord.Interaction, topic: str = ""):
         if await begin(interaction, "either"):
-            await interaction.edit_original_response(
-                content=(
-                    "**Private channel** · /ask one agent · /sessions to browse · /resume by ID · /swarm both agents\n"
-                    "**General chat** · /ask prompt:… starts Codex in ~/Projects. Use /permissions scope:codex-default to check the default.\n"
-                    "**Compare** gets two read-only answers. **Review** lets the lead work, then asks the other to check it.\n"
-                    "**Service** · /health · /recover · /awake · /gpu · /restart · /update · /ship · /rollback · /avatar\n"
-                    "**Overview** · /board · /board inbox:True · /digest · /context · /usage hourly:True\n"
-                    "**Thread** · reply to steer live Codex work · /queue prompt:… for a separate turn · /status · /permissions · /diff · /queue · /redirect · /stop · /reset · /close\n"
-                    "**Customize** · /tune · /switch with a brief · /handback to terminal · /schedule · /unschedule"
-                )
-            )
+            await interaction.edit_original_response(content=guide(topic))
+
+    @help.autocomplete("topic")
+    async def help_topics(i: discord.Interaction, current: str):
+        if not owner(i) or not (
+            private_parent(i.channel, config) or valid_thread(i.channel, config)
+        ):
+            return []
+        return [
+            app_commands.Choice(name=GUIDES[key][0], value=key) for key in matches(current)[:25]
+        ]
 
     @tree.error
     async def command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
