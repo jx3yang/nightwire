@@ -1,5 +1,6 @@
 import asyncio
 
+import aiohttp
 import discord
 
 from .icons import AGENTS
@@ -7,8 +8,8 @@ from .presentation import TurnCard
 
 
 class OwnerView(discord.ui.View):
-    def __init__(self, card, timeout):
-        super().__init__(timeout=timeout)
+    def __init__(self, card):
+        super().__init__(timeout=None)
         self.card = card
 
     async def interaction_check(self, interaction):
@@ -44,7 +45,7 @@ class StopView(OwnerView):
 
 class Decision(OwnerView):
     def __init__(self, card, choices):
-        super().__init__(card, 290)
+        super().__init__(card)
         self.selected = None
         for label in choices:
             style = discord.ButtonStyle.secondary
@@ -79,26 +80,42 @@ class Card(TurnCard):
 
     async def start(self, text):
         self.task = asyncio.current_task()
-        self.controls = StopView(self, 1810)
+        self.controls = StopView(self)
+        # Interrupted turns may never reach TurnCard._end.
+        self.task.add_done_callback(self._retire)
         if self.agent:
             text = text.removeprefix(f"**{self.agent}** · ")
         await super().start(text)
 
+    def _retire(self, task):
+        self.controls.stop()
+
+    async def _end(self, state, notice=None):
+        try:
+            await super()._end(state, notice)
+        finally:
+            if self.controls and self.controls.is_finished():
+                self.task.remove_done_callback(self._retire)
+
     async def ask(self, question, choices):
         self._guard()
-        view = Decision(self, choices)
+        labels = choices
+        if any(len(value.encode("utf-16-le")) > 160 or "\n" in value for value in choices):
+            labels = [str(i) for i in range(1, len(choices) + 1)]
+            question += "\n" + "\n".join(f"{n}. {text}" for n, text in zip(labels, choices))
+        view = Decision(self, labels)
         message = None
         try:
             await self("**Waiting for your decision**\n" + question)
             mentions = discord.AllowedMentions.none()
-            label = "Choose within five minutes. No response declines the request."
+            label = "Choose below to continue, or use /stop to cancel."
             if self.notify:
                 mentions.users = [discord.Object(id=self.config.owner_id)]
                 label = f"<@{self.config.owner_id}> " + label
             message = await self.thread.send(label, view=view, allowed_mentions=mentions)
             await view.wait()
             self._guard()
-            return view.selected
+            return choices[labels.index(view.selected)] if view.selected else None
         finally:
             view.stop()
             if message:
@@ -109,5 +126,5 @@ class Card(TurnCard):
                     await message.edit(
                         content=result, view=None, allowed_mentions=discord.AllowedMentions.none()
                     )
-                except discord.HTTPException:
+                except (discord.HTTPException, aiohttp.ClientError, OSError):
                     pass

@@ -8,6 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from time import monotonic
 
+import aiohttp
 import discord
 
 from . import equations
@@ -300,7 +301,7 @@ class TurnCard:
             self.last_edit = monotonic()
             try:
                 await self._render("🟡 Working")
-            except discord.HTTPException:
+            except (discord.HTTPException, aiohttp.ClientError, OSError):
                 pass  # Transient progress failures should not cancel a model turn.
 
     async def _end(self, state, notice=None):
@@ -310,7 +311,7 @@ class TurnCard:
                 self.controls.stop()
             try:
                 await self._render(state)
-            except discord.HTTPException:
+            except (discord.HTTPException, aiohttp.ClientError, OSError):
                 pass
             if notice and self.notify:
                 self._guard()
@@ -322,7 +323,7 @@ class TurnCard:
                     await self.thread.send(
                         f"<@{owner.id}> {notice}", allowed_mentions=allowed, suppress_embeds=True
                     )
-                except discord.HTTPException:
+                except (discord.HTTPException, aiohttp.ClientError, OSError):
                     pass
 
     async def finish(self, answer):

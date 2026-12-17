@@ -2,7 +2,7 @@
 
 Add `interactive = ["app"]` above `[projects]` in the configuration, substituting your project alias. Restart Nightwire. This switches that project to bidirectional CLI protocols. Keep it read-only until you are ready to grant edits through the separate `writable` setting.
 
-When the agent sends a structured question, pick one of the displayed choices. Each question can have up to five labels (80 characters each). A batch can contain four questions. Each choice expires after at most five minutes. While a button prompt is open, a regular message queues a separate follow-up and cannot grant approval. The interactive clients decline unsupported requests, including multi-select, free text and Codex questions marked secret. Never put credentials in Discord.
+When the agent sends a structured question, pick one of the displayed choices. Each question can have up to 25 choices. When labels are long, Nightwire shows the full text with numbered buttons. Nightwire waits until you answer or the turn ends. Use `/board inbox:True` to find pending questions. While a button prompt is open, a regular message queues a separate follow-up and cannot grant approval. The interactive clients decline unsupported requests, including multi-select, free text and Codex questions marked secret. Never put credentials in Discord.
 
 Codex in `ask` mode requests approval for each writable turn. Use `/permissions mode:write` for automatic writes or `/permissions mode:read` for read-only access. Automatic writes keep the sandbox checks and ordinary questions. See [Codex defaults](../README.md#choose-how-codex-handles-edits) to apply a mode across threads. Claude permissions are unchanged.
 
@@ -17,7 +17,7 @@ When resuming, Nightwire requests `excludeTurns` so the app server keeps the con
 
 ## Live Codex replies
 
-Nightwire sends plain owner messages to a single active turn with `turn/steer`, the thread ID and the expected turn ID. There is one request awaiting acknowledgement at a time. A rejected request returns to its original place in the queue. If delivery is uncertain, Nightwire warns the owner instead of replaying a possible edit. Follow-ups already accepted into a turn cannot be dropped separately. The usual approval, timeout, cancellation and restart rules still apply.
+Nightwire sends plain owner messages to a single active turn with `turn/steer`, the thread ID and the expected turn ID. There is one request awaiting acknowledgement at a time. A rejected request returns to its original place in the queue. If delivery is uncertain, Nightwire warns the owner instead of replaying a possible edit. Follow-ups already accepted into a turn cannot be dropped separately. The usual approval, cancellation and restart rules still apply.
 
 Each completed public Codex commentary message appears in the thread as a silent update, including before the first live reply. The working card shows tool activity and plan counts when Codex provides them. Nightwire omits private reasoning, raw commands and tool results. Updates arrive when Codex emits them. A turn with no commentary may show only the working card and final answer.
 
@@ -27,4 +27,4 @@ Each completed public Codex commentary message appears in the thread as a silent
 
 Offline tests use two scripted subprocesses to check the request and response formats. Validate live questions on a scratch project with your installed CLI versions before relying on interactive mode. For a named project, remove it from `interactive`, disable `codex_steering` and restart to return to the standard client.
 
-Codex 0.177.4 also emits questions in completed assistant messages. Nightwire accepts one batch of those questions and continues with your choices in a follow-up turn. A writable follow-up needs another confirmation. Further questions fall back to ordinary replies. The completed-message flow was exercised against a live read-only Codex session with the selection supplied by a test callback. The blocking RPC flow and Claude protocol were exercised with synthetic subprocesses. Discord button delivery still needs a connected bot.
+Codex 0.177.4 also emits questions in completed assistant messages. Nightwire can handle repeated rounds, continuing with your selections in follow-up turns. Each writable follow-up in `ask` mode needs another confirmation. The completed-message flow was exercised against a live read-only Codex session with the selection supplied by a test callback. The blocking RPC flow and Claude protocol were exercised with synthetic subprocesses. Discord button delivery still needs a connected bot.

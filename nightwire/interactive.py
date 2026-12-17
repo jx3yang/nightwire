@@ -23,20 +23,21 @@ DENIED = "Request denied or unavailable. Ask the owner in a normal reply."
 
 
 async def _choice(ask, question, options):
-    if not question or len(question) > 1800 or not 1 <= len(options) <= 5:
+    if not question or not 1 <= len(options) <= 25:
         return None
-    if len(set(options)) != len(options) or any(not o.strip() or len(o) > 80 for o in options):
+    if any(not isinstance(o, str) or not o.strip() for o in options) or len(set(options)) != len(
+        options
+    ):
         return None
     try:
-        async with asyncio.timeout(300):
-            selected = await ask(question, options)
+        selected = await ask(question, options)
     except TimeoutError:
         return None
     return selected if selected in options else None
 
 
 async def _questions(questions, ask, *, codex):
-    if not 1 <= len(questions) <= 4:
+    if not questions:
         return None
     answers = {}
     for q in questions:
@@ -240,7 +241,7 @@ async def _codex(
                 if effort:
                     data["effort"] = effort
                 await call(3, "turn/start", data)
-            elif expected in (3, 4):
+            elif expected >= 3:
                 turn = result["turn"]["id"]
                 if steering and expected == 3:
                     steering.start(proc, current, turn)
@@ -256,8 +257,6 @@ async def _codex(
                         # Recent Codex builds can finish a turn with structured questions
                         # instead of sending a blocking requestUserInput RPC.
                         fallback = "\n".join([answer or ""] + [q["title"] for q in pending])
-                        if expected > 4 or len(pending) > 4:
-                            return current, fallback
                         responses = []
                         for question in pending:
                             value = await _choice(

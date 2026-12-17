@@ -51,7 +51,7 @@ Only an accepted worker activates history tracking. The first upgrade from a rel
 
 ## Recovering missed replies
 
-After upgrading, use `/health` to check the last history scan. The bot needs Read Message History on the private parent and access to each thread. `/recover` checks immediately. A locked thread, full queue or temporary Discord failure defers that thread. Resolve the issue, then wait for the next check or use `/recover`. Messages deleted from Discord before receipt are unavailable.
+After upgrading, use `/health` to check the last history scan. The bot needs Read Message History on the private parent and access to each thread. `/recover` checks immediately. A locked thread or temporary Discord failure defers that thread. Resolve the issue, then wait for the next check or use `/recover`. Messages deleted from Discord before receipt are unavailable.
 
 After a disconnect, `/health` shows disconnects and expired commands since startup. A watcher delay means a scheduled check ran late. Sleep, a clock change or a busy event loop can all cause this. Nightwire checks up to four histories at once, preserving the order within each thread.
 

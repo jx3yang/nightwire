@@ -286,9 +286,36 @@ end('t')
 req=read()
 assert req['id']==4 and 'Blue' in req['params']['input'][0]['text']
 send(id=4,result=dict(turn=dict(id='u')))
-agent('u','Blue')
+agent('u','Again?', [dict(title='Another?',options=['Blue','Red'])])
 end('u')
+req=read()
+assert req['id']==5 and 'Blue' in req['params']['input'][0]['text']
+send(id=5,result=dict(turn=dict(id='v')))
+agent('v','Blue')
+end('v')
 """,
         )
         self.assertEqual(await self.execute("codex"), (SID, "Blue"))
-        self.ask.assert_awaited_once_with("Color?", ["Blue", "Red"])
+        self.assertEqual(self.ask.await_count, 2)
+        self.ask.assert_awaited_with("Another?", ["Blue", "Red"])
+
+    async def test_delayed_decision_and_large_question_batch(self):
+        clock = asyncio.get_running_loop()
+        now = clock.time
+        elapsed = 0
+
+        async def later(question, choices):
+            nonlocal elapsed
+            elapsed += 3600
+            for _ in range(3):
+                await asyncio.sleep(0)
+            return choices[-1]
+
+        options = [dict(label=str(n)) for n in range(7)]
+        questions = [dict(id=str(i), question="?" * 2000, options=options) for i in range(6)]
+        with (
+            patch.object(clock, "slow_callback_duration", float("inf")),
+            patch.object(clock, "time", side_effect=lambda: now() + elapsed),
+        ):
+            answers = await api._questions(questions, later, codex=True)
+        self.assertEqual(answers, {str(i): {"answers": ["6"]} for i in range(6)})

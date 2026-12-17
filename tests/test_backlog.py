@@ -216,3 +216,26 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         )
         await command(i, drop=2)
         self.assertEqual(self.m.pending(4), ["first prompt"])
+
+        for n in range(2, 15):
+            await self.m.reply(4, f"item {n} " + "🌙" * 500, self.send)
+        await command(i, page=2)
+        preview = i.edit_original_response.await_args.kwargs["content"]
+        self.assertIn("14 queued", preview)
+        self.assertIn("Page 2/3", preview)
+        self.assertIn("7. item 7 ", preview)
+        self.assertNotIn("13. item 13 ", preview)
+        self.assertLessEqual(len(preview.encode("utf-16-le")), 4000)
+        await command(i, drop=9, page=2)
+        self.assertEqual(self.m.pending_count(4), 13)
+        self.assertIn("9. item 10 ", i.edit_original_response.await_args.kwargs["content"])
+
+    async def test_active_queue_keeps_more_than_five_in_order(self):
+        await self.active()
+        for n in range(12):
+            await self.m.reply(4, str(n), self.send)
+        self.finish.set()
+        await self.m.tasks[4]
+        self.assertEqual(
+            [call.args[2] for call in self.run.await_args_list][1:], list(map(str, range(12)))
+        )

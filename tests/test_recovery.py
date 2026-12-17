@@ -214,3 +214,34 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(inbox.scan(), 2)
         self.assertEqual(inbox.failed, {4})
         self.assertTrue(fast.is_set())
+
+    async def test_missed_replies_after_failure_all_held_once(self):
+        self.m.record(4, "Failed")
+        for n in range(1, 11):
+            self.message(n)
+        self.assertEqual(await self.client.inbox.scan(), 10)
+        self.assertEqual(await self.client.inbox.scan(), 0)
+        self.assertEqual(self.m.pending_count(4), 10)
+        self.run.assert_not_awaited()
+
+    async def test_slow_message_processing_is_outside_history_deadline(self):
+        clock = asyncio.get_running_loop()
+        now = clock.time
+        elapsed = 0
+        self.message(1)
+
+        async def slow(*args, **kwargs):
+            nonlocal elapsed
+            elapsed = 120
+            for _ in range(3):
+                await asyncio.sleep(0)
+            return "processed"
+
+        with (
+            patch("nightwire.recovery.with_attachments", side_effect=slow),
+            patch.object(clock, "slow_callback_duration", float("inf")),
+            patch.object(clock, "time", side_effect=lambda: now() + elapsed),
+        ):
+            self.assertEqual(await self.client.inbox.scan(), 1)
+            await self.finish()
+        self.run.assert_awaited_once()

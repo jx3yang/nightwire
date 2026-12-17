@@ -481,8 +481,6 @@ class Manager(Backlog):
                 "SELECT state FROM activity WHERE tid=?", (str(thread_id),)
             ).fetchone()
             if state and state[0] in ("Interrupted by restart", "Failed"):
-                if count >= 5:
-                    raise UserError("Queue full. Check /queue.")
                 self._enqueue(thread_id, row, prompt, send, mid=mid)
                 if not count:
                     await send(
@@ -494,7 +492,7 @@ class Manager(Backlog):
         live = self.live.get(thread_id)
         if live and live.pending:
             count += 1
-        if (active and (active.cancelling() or thread_id not in self.queues)) or count >= 5:
+        if active and (active.cancelling() or thread_id not in self.queues):
             raise UserError("Busy. Try again in a moment.")
         seq = self._enqueue(thread_id, row, prompt, send, mid=mid)
         if (
@@ -550,7 +548,11 @@ class Manager(Backlog):
             now = monotonic()
             if hasattr(type(send), "progress") or last_update is None or now - last_update >= 20:
                 last_update = now
-                await deliver(send, "progress", label)
+                try:
+                    async with asyncio.timeout(5):
+                        await deliver(send, "progress", label)
+                except OSError as exc:
+                    log.warning("Progress delivery deferred (%s)", type(exc).__name__)
 
         async def heartbeat():
             while True:

@@ -84,6 +84,25 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(self.m.prefs(4)["notify"])
 
+    async def test_tuning_uses_the_same_options_as_the_runner(self):
+        self.m.bind(4, "codex", "app")
+        self.m.bind(5, "claude", "app")
+        for level in ("none", "minimal", "xhigh"):
+            self.m.tune(4, effort=level)
+            self.assertEqual(self.m.prefs(4)["effort"], level)
+        self.m.tune(5, model="demo[1m]", effort="max")
+        for tid, level in [(4, "max"), (5, "minimal")]:
+            with self.assertRaises(UserError):
+                self.m.tune(tid, effort=level)
+
+    async def test_long_recurring_schedule_still_needs_explicit_count(self):
+        self.m.bind(4, "codex", "app")
+        self.m.schedule(4, "x" * 2100, 900, 86400, 365)
+        self.assertEqual(next(self.m.due(900))["remaining"], 365)
+        for period, count in [(0, 2), (86400, 0)]:
+            with self.assertRaises(UserError):
+                self.m.schedule(4, "invalid", 900, period, count)
+
     async def test_schedule_restart_safety_and_no_burst(self):
         self.m.bind(4, "claude", "app")
         self.m.bind(5, "codex", "edit")

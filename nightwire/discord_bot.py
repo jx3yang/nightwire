@@ -586,7 +586,10 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
     async def tune(
         interaction: discord.Interaction,
         model: str | None = None,
-        effort: Literal["default", "low", "medium", "high"] | None = None,
+        effort: Literal[
+            "default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultracode"
+        ]
+        | None = None,
         persona: Literal["default", "architect", "reviewer", "tester", "debugger", "performance"]
         | None = None,
         notify: bool | None = None,
@@ -603,7 +606,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
     async def board(
         interaction: discord.Interaction,
         inbox: bool = False,
-        page: app_commands.Range[int, 1, 10000] = 1,
+        page: app_commands.Range[int, 1, None] = 1,
     ):
         if await begin(interaction, "either"):
             rows = manager.board(inbox=inbox)
@@ -644,7 +647,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         prompt: str,
         minutes: app_commands.Range[int, 1, 525600],
         repeat: Literal["once", "daily", "weekly"] = "once",
-        runs: app_commands.Range[int, 1, 30] = 1,
+        runs: app_commands.Range[int, 1, None] = 1,
     ):
         if await begin(interaction):
             period = {"once": 0, "daily": 86400, "weekly": 604800}[repeat]
@@ -669,9 +672,10 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
     )
     async def queue(
         interaction: discord.Interaction,
-        drop: app_commands.Range[int, 1, 5] | None = None,
+        drop: app_commands.Range[int, 1, None] | None = None,
         resume: bool = False,
         prompt: str | None = None,
+        page: app_commands.Range[int, 1, None] = 1,
     ):
         if await begin(interaction):
             tid = interaction.channel.id
@@ -689,14 +693,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 return
             if drop is not None:
                 manager.drop(tid, drop - 1)
-            pending = manager.pending(tid)
-            lines = []
-            for n, text in enumerate(pending, 1):
-                preview = text.text if isinstance(text, Screenshot) else text
-                lines.append(f"{n}. {' '.join(preview.split())[:125]}")
-            await interaction.edit_original_response(
-                content="\n".join(lines) or "No pending replies."
-            )
+            await interaction.edit_original_response(content=manager.queue_page(tid, page))
 
     @tree.command(
         guild=scope,
@@ -733,9 +730,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         guild=scope,
         description="Inspect this thread’s context or browse linked sessions from the private parent.",
     )
-    async def context(
-        interaction: discord.Interaction, page: app_commands.Range[int, 1, 10000] = 1
-    ):
+    async def context(interaction: discord.Interaction, page: app_commands.Range[int, 1, None] = 1):
         if not await begin(interaction, "either"):
             return
         if valid_thread(interaction.channel, config):

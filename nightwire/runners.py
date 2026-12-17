@@ -31,6 +31,14 @@ def _session_id(value: object) -> str:
     raise RunnerError("The CLI did not provide a valid session ID.")
 
 
+MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:+/\[\]-]{0,127}")
+
+
+def effort_levels(agent):
+    common = {"low", "medium", "high", "xhigh"}
+    return common | ({"minimal", "none"} if agent == "codex" else {"max", "ultracode"})
+
+
 def _command(
     agent: str,
     session: str | None,
@@ -41,13 +49,11 @@ def _command(
 ) -> list[str]:
     overrides = []
     if model:
-        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:+/\[\]-]{0,127}", model):
+        if not MODEL_ID.fullmatch(model):
             raise RunnerError("Enter a valid model name.")
         overrides.extend(["--model", model])
     if effort:
-        levels = {"low", "medium", "high", "xhigh"}
-        levels.update({"minimal", "none"} if agent == "codex" else {"max", "ultracode"})
-        if effort not in levels:
+        if effort not in effort_levels(agent):
             raise RunnerError("Unsupported effort for this agent.")
         overrides.extend(
             ["-c", f'model_reasoning_effort="{effort}"']

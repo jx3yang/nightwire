@@ -89,14 +89,21 @@ class Inbox:
         cursor = m.cursor(tid)
         if cursor is None:
             return 0
-        thread = self.client.get_channel(tid) or await self.client.fetch_channel(tid)
-        if not valid_thread(thread, self.client.config) or thread.id != tid or thread.locked:
-            raise UserError("Cannot check thread history.")
+        # Bound only Discord I/O. Processing a page (e.g. transcribing audio)
+        # must not repeatedly time out at the same message.
+        async with asyncio.timeout(30):
+            thread = self.client.get_channel(tid) or await self.client.fetch_channel(tid)
+            if not valid_thread(thread, self.client.config) or thread.id != tid or thread.locked:
+                raise UserError("Cannot check thread history.")
+            messages = [
+                message
+                async for message in thread.history(
+                    after=discord.Object(id=cursor), oldest_first=True, limit=100
+                )
+            ]
         count = 0
         scanned = 0
-        async for message in thread.history(
-            after=discord.Object(id=cursor), oldest_first=True, limit=100
-        ):
+        for message in messages:
             if m.closed or m.draining or m.cursor(tid) is None:
                 break
             if message.channel.id != tid or not valid_thread(message.channel, self.client.config):
@@ -130,8 +137,7 @@ class Inbox:
                     if m.closed or m.draining:
                         return
                     try:
-                        async with asyncio.timeout(30):
-                            await self.scan_thread(tid)
+                        await self.scan_thread(tid)
                     except Exception as exc:
                         failed.add(tid)
                         log.warning("History check deferred (%s)", type(exc).__name__)

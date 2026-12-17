@@ -67,16 +67,16 @@ class State:
         return row
 
     def tune(self, tid, *, model=None, effort=None, persona=None, notify=None):
-        import re
+        from .runners import MODEL_ID, effort_levels
 
-        self.idle(tid)
+        row = self.idle(tid)
         old = self.prefs(tid)
-        if model is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}", model):
+        if model is not None and not MODEL_ID.fullmatch(model):
             raise UserError("Enter a model ID or default.")
-        if effort not in (None, "default", "low", "medium", "high") or (
-            persona is not None and persona not in PERSONAS
-        ):
-            raise UserError("Unknown effort or persona.")
+        if effort not in (None, "default") and effort not in effort_levels(row["agent"]):
+            raise UserError("Unsupported effort for this agent.")
+        if persona is not None and persona not in PERSONAS:
+            raise UserError("Unknown persona.")
         model = old["model"] if model is None else model
         effort = old["effort"] if effort is None else effort
         self.db.execute(
@@ -149,10 +149,10 @@ class State:
         row = self.idle(tid)
         if row["writable"]:
             raise UserError("Schedules are limited to read-only threads.")
-        if not prompt.strip() or len(prompt) > 2000 or period not in (0, 86400, 604800):
-            raise UserError("Use a prompt of 1–2000 characters and a supported interval.")
-        if not 1 <= count <= 30 or (period == 0 and count != 1):
-            raise UserError("Choose 1–30 runs. A one-time job runs once.")
+        if not prompt.strip() or period not in (0, 86400, 604800):
+            raise UserError("Use a non-empty prompt and a supported interval.")
+        if count < 1 or (period == 0 and count != 1):
+            raise UserError("Choose a positive run count. A one-time job runs once.")
         self.db.execute(
             "INSERT OR REPLACE INTO schedules VALUES (?,?,?,?,?)",
             (str(tid), prompt, due, period, count),

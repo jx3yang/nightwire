@@ -1,3 +1,4 @@
+import asyncio
 import json
 import unittest
 from types import SimpleNamespace
@@ -5,6 +6,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import discord
 
+from nightwire.controls import Card, Decision
 from nightwire.presentation import AttachmentError, TurnCard, chunks, with_attachments
 from nightwire.runners import RunnerError, _command, _progress
 
@@ -109,6 +111,46 @@ class TestCard(unittest.IsolatedAsyncioTestCase):
         for call in messages:
             self.assertNotIn("file", call.kwargs)
             self.assertLessEqual(len(call.args[0].encode("utf-16-le")), 4000)
+
+    async def test_status_edit_timeout_does_not_lose_final_answer(self):
+        await self.card.start("Codex")
+        self.card.message.edit.side_effect = TimeoutError()
+        await self.card.progress("Building")
+        await self.card.finish("answer")
+        self.assertEqual(self.thread.send.await_args.args[0], "answer")
+
+    async def test_controls_last_until_task_exit(self):
+        card = Card(self.thread, SimpleNamespace(owner_id=123), Mock())
+        started = asyncio.Event()
+
+        async def work():
+            await card.start("long turn")
+            started.set()
+            await asyncio.Future()
+
+        task = asyncio.create_task(work())
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            self.assertIsNone(card.controls.timeout)
+            self.assertFalse(card.controls.is_finished())
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self.assertTrue(card.controls.is_finished())
+
+    async def test_decision_maps_long_labels_and_retires(self):
+        card = Card(self.thread, SimpleNamespace(owner_id=123), Mock())
+        choices = ["🌙" * 60] + [str(n) for n in range(1, 25)]
+
+        async def choose(view):
+            self.assertIsNone(view.timeout)
+            self.assertEqual(len(view.children), 25)
+            self.assertEqual(view.children[0].label, "1")
+            await view.children[0].callback(AsyncMock())
+
+        with patch.object(Decision, "wait", choose):
+            self.assertEqual(await card.ask("Pick", choices), choices[0])
+        self.assertTrue(self.thread.send.await_args.kwargs["view"].is_finished())
 
     async def test_long_answer(self):
         source = "@everyone " * 5000 + "!"

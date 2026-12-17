@@ -142,20 +142,20 @@ Account limits come from the signed-in [Codex app server](https://developers.ope
 | Find a session | Use `/sessions` in the private channel for a list visible only to you. Filter by project, agent or a query. Choose a numbered button to resume a session or find its existing thread. |
 | Change thread access | In the existing thread, use `/permissions mode:write` or `/permissions mode:read`. Check the current mode with `/permissions`. The session ID and history stay in place. |
 | Take over a terminal conversation | Exit the terminal CLI. In the private channel use `/resume session:<full UUID>`. Agent and project are optional filters. Use `write:True` to request edits or `write:False` for read-only access. Use /handback for a local resume command. [Handoff details](docs/handoff.md) |
-| Change course | /queue lists pending messages. /queue drop:1 removes the first. /redirect cancels the active turn, clears the queue and sends a replacement prompt. |
+| Change course | /queue lists pending messages. Use /queue page:2 for more. /queue drop:7 removes the seventh pending reply. /redirect cancels the active turn, clears the queue and sends a replacement prompt. |
 | Stop or reset | Tap Stop or use /stop. Existing edits remain. /reset starts fresh on the next reply and clears the schedule. Discord and CLI history remain. |
 | End a session | Use /close to terminate all work, release the session and archive the thread. Deleting the thread also terminates it. Archiving alone preserves the session and schedules. |
 | Check a project | /status shows elapsed time and settings. /diff shows Git branch and changed filenames, including pre-existing changes. |
-| Adjust the lead | /tune accepts a model ID, effort, persona and notification switch when idle. Use default to clear overrides. Reviewer and architect personas enforce read-only access. |
+| Adjust the lead | /tune accepts a model ID, effort (including Codex `xhigh`), persona and notification switch when idle. Use default to clear overrides. Reviewer and architect personas enforce read-only access. |
 | Change provider | /switch takes a new lead and a brief. It clears the schedule, sessions, model and effort, preserves the thread and strategy, and sends only your brief to the new session. |
 | Send context | Reply with instructions and up to four UTF-8 files, one screenshot or an optional voice note. [Limits and local transcription](docs/presentation.md) |
-| Set a check-in | /schedule in a read-only project starts after a delay in minutes. Choose once, daily or weekly and 1–30 total runs. /unschedule cancels future runs. |
+| Set a check-in | /schedule in a read-only project starts after a delay in minutes. Choose once, daily or weekly. Set a positive total run count for repeats. /unschedule cancels future runs. |
 | Get a daily summary | /digest privately shows 24-hour counts and up to ten recent threads. /digest hour:13 posts daily at 13:00 UTC in the parent channel. Use hour:-1 to turn it off. |
 | See the command list | /help works in either the channel or a thread. |
 
 Nightwire listens for thread deletions and checks uncached threads at startup and every five minutes. A confirmed deletion clears queued messages, schedules, thread settings, activity and session mappings. Local CLI history and existing edits remain. Reopening a closed thread does not restart the agent. Use /resume in the parent channel to reconnect saved history.
 
-Each thread can have up to five pending follow-ups. Nightwire places no cap on concurrent threads, even when they can all edit the same directory. Host resources and provider rate limits can still affect response times. Separate threads share the files and Git index in a checkout. Use separate worktrees for overlapping edits or Git operations. Nightwire has no overall turn time limit. Use `/status` to check a long run and `/stop` to cancel it. A stalled turn can keep the laptop awake and delay a graceful update until stopped. Pending prompts and images are stored in the local sessions database until claimed or discarded. Failed turns leave pending follow-ups available for review. A graceful restart drains active turns and resumes pending replies after checking permissions. Interrupted turns are never replayed automatically. Check `/board inbox:True`, then inspect `/queue` and use `/queue resume:True` or `/stop`.
+Nightwire places no fixed cap on queued follow-ups or concurrent threads, even when they can all edit the same directory. Host resources and provider rate limits can still affect response times. Separate threads share the files and Git index in a checkout. Use separate worktrees for overlapping edits or Git operations. Nightwire has no overall turn time limit. Use `/status` to check a long run and `/stop` to cancel it. A stalled turn can keep the laptop awake and delay a graceful update until stopped. Pending prompts and images are stored in the local sessions database until claimed or discarded. Failed turns leave pending follow-ups available for review. A graceful restart drains active turns and resumes pending replies after checking permissions. Interrupted turns are never replayed automatically. Check `/board inbox:True`, then inspect `/queue` and use `/queue resume:True` or `/stop`.
 
 ### Sleep, reconnects and overnight work
 
@@ -169,7 +169,7 @@ Nightwire automatically requests that the host stay awake while agents are worki
 | `/health` | Shows the power request, last history scan, number of recovered messages and threads needing a retry. |
 | `/recover` | Checks linked threads for missed owner replies immediately. |
 
-Windows under WSL uses [SetThreadExecutionState](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate) through Windows PowerShell. Native Linux uses systemd-inhibit and macOS uses caffeinate. Leave the lid open. Closing it, selecting sleep or a low battery can still suspend the computer. A sleeping machine cannot wake itself in response to Discord. Approval deadlines and individual operation timeouts still apply.
+Windows under WSL uses [SetThreadExecutionState](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate) through Windows PowerShell. Native Linux uses systemd-inhibit and macOS uses caffeinate. Leave the lid open. Closing it, selecting sleep or a low battery can still suspend the computer. A sleeping machine cannot wake itself in response to Discord. Pending decisions remain open while the turn is active. See [timeouts and limits](docs/limits.md) for individual operation deadlines.
 
 Nightwire checks private thread history on startup, after reconnects, on detecting a sleep gap and about once a minute. It can recover normal owner messages and supported attachments that Discord still retains. It cannot reconstruct offline slash commands or button clicks. On first installation of this feature, tracking starts at startup so old messages cannot unexpectedly execute. See [recovery behavior](docs/maintenance.md#recovering-missed-replies).
 
@@ -202,7 +202,7 @@ interactive = ["app"]
 writable = ["app"]
 ```
 
-Interactive Codex asks once per writable turn unless you select automatic writes. Claude can ask per file operation. Decisions expire after five minutes. Codex app-server reads local configuration including configured MCP integrations. Use trusted configuration with external tools disabled. See [interactive permissions](docs/interactive.md). **A writable project without interactive mode can make edits without a Discord approval.**
+Interactive Codex asks once per writable turn unless you select automatic writes. Claude can ask per file operation. Decisions stay open until answered or the turn ends. Use `/stop` to cancel and clear pending replies. Codex app-server reads local configuration including configured MCP integrations. Use trusted configuration with external tools disabled. See [interactive permissions](docs/interactive.md). **A writable project without interactive mode can make edits without a Discord approval.**
 
 Codex uses read-only or workspace-write sandboxing and can run commands. Claude uses restricted mode with Read, Glob and Grep, plus Edit and Write for writable projects. A changed project path blocks the old mapping. After changing write grants, select an authorized mode with `/permissions` in the existing thread.
 

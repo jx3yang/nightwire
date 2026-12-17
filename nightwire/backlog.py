@@ -176,6 +176,24 @@ class Backlog(State):
             )
         ]
 
+    def queue_page(self, tid, page):
+        self._validate(tid)
+        total = self.pending_count(tid)
+        if not total:
+            return "No pending replies."
+        size = 6  # Even six all-emoji previews fit in one Discord response.
+        pages = (total + size - 1) // size
+        page = min(max(1, page), pages)
+        offset = (page - 1) * size
+        rows = self.db.execute(
+            "SELECT substr(prompt,1,512) FROM backlog WHERE tid=? ORDER BY seq LIMIT ? OFFSET ?",
+            (str(tid), size, offset),
+        )
+        lines = [f"**{total} queued** · Page {page}/{pages}"] if pages > 1 else []
+        for index, (text,) in enumerate(rows, offset + 1):
+            lines.append(f"{index}. {' '.join(text.split())[:125]}")
+        return "\n".join(lines)
+
     def drop(self, tid, index):
         self._validate(tid)
         row = self.db.execute(
