@@ -78,6 +78,26 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         follow = next(c for c in self.run.await_args_list if c.args[2] == "follow-up")
         self.assertEqual(follow.args[3], "session-1")
 
+    async def test_active_turn_can_run_overnight(self):
+        loop = asyncio.get_running_loop()
+        clock = loop.time
+        elapsed = 0
+
+        async def overnight(*args, **kwargs):
+            nonlocal elapsed
+            elapsed = 8 * 3600
+            # Let the event loop process timers due during the simulated run.
+            for _ in range(3):
+                await asyncio.sleep(0)
+            return "overnight", "finished"
+
+        self.run.side_effect = overnight
+        with patch.object(loop, "time", side_effect=lambda: clock() + elapsed):
+            await (await self.start())
+        self.assertEqual(self.manager._thread(1)["session"], "overnight")
+        self.assertIn("Done", self.manager.status(1))
+        self.assertFalse(self.manager.power.active)
+
     async def test_stop(self):
         event = asyncio.Event()
 

@@ -741,8 +741,7 @@ class Manager(Backlog):
                     continue
                 prompt, send = self._take(tid)
                 in_flight = True
-                async with asyncio.timeout(1800):
-                    session, answer = await self._turn(row, prompt, session, send)
+                session, answer = await self._turn(row, prompt, session, send)
                 self.live.pop(tid, None)
                 self.db.execute("UPDATE threads SET session=? WHERE id=?", (session, str(tid)))
                 await deliver(send, "finish", answer or "Finished without a text response.")
@@ -777,7 +776,7 @@ class Manager(Backlog):
             if isinstance(exc, runners.RunnerError):
                 reason = str(exc)
             elif isinstance(exc, TimeoutError):
-                reason = "Turn timed out."
+                reason = "An operation timed out. Check the workspace before retrying."
             if not in_flight:
                 return False
             if queued:
