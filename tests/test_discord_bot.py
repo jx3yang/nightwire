@@ -180,6 +180,23 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.manager.start.assert_not_awaited()
         self.manager.reply.assert_not_awaited()
 
+    async def test_resend_media_in_work_directory(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(Path, "home", return_value=root))
+        root = root / "Projects"
+        clip = root / "project/.work/design-check.wav"
+        clip.parent.mkdir(parents=True)
+        clip.write_bytes(b"audio")
+        self.replay_history(
+            self.previous("**🔷 Codex**\n🎧 [Listen](./project/.work/design-check.wav)")
+        )
+        self.manager._thread.return_value["cwd"] = str(root)
+        self.thread.guild.filesize_limit = 100
+        await self.command("resend")(self.interaction)
+        files = self.thread.send.await_args.kwargs["files"]
+        self.assertEqual([file.filename for file in files], ["design-check.wav"])
+        self.manager.reply.assert_not_awaited()
+
     async def test_resend_skips_nonanswers_and_suppresses_mentions(self):
         self.replay_history(
             self.previous("**🔷 Codex**\nwebhook", webhook=5),

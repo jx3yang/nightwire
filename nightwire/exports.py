@@ -15,10 +15,24 @@ import discord
 from .state import UserError
 
 _MEDIA = set("mp3 wav ogg opus m4a aac flac mp4 mov webm mkv png jpg jpeg gif webp avif".split())
-_EXTENSIONS = _MEDIA | set("pdf docx xlsx pptx csv txt md zip".split())
+_DOCUMENTS = set("pdf docx xlsx pptx csv".split())
+_EXTENSIONS = _MEDIA | _DOCUMENTS | {"txt", "md", "zip"}
 # Leave room for multipart headers in Discord's 25 MiB message request.
 _BATCH_BYTES = 25 * 1024**2 - 64 * 1024
 _LINK = re.compile(r"\[[^\[\]\n]*\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)")
+
+
+def permitted(path, root):
+    if not path.name or ".." in path.parts:
+        return False
+    if path.is_relative_to(Path.home() / "Projects"):
+        return True
+    # Keep the original export policy for workspaces outside ~/Projects.
+    return (
+        path.is_relative_to(root)
+        and path.suffix[1:].lower() in _EXTENSIONS
+        and not any(part.startswith(".") for part in path.relative_to(root).parts)
+    )
 
 
 def linked_files(answer, root):
@@ -43,27 +57,26 @@ def linked_files(answer, root):
             target = unquote(target.split("#")[0])
             if ":" in target or target.startswith("//") or not target.isprintable():
                 continue
-            path = Path(target)
-            if path.is_absolute():
-                if not path.is_relative_to(root):
-                    continue
-                path = path.relative_to(root)
-            if path.suffix[1:].lower() not in _EXTENSIONS or path in seen:
+            if target.startswith("~/"):
+                target = str(Path.home() / target[2:])
+            if not target or target.endswith("/"):
                 continue
-            if any(part.startswith(".") for part in path.parts):
+            path = Path(os.path.normpath(root / target))
+            if path in seen or not permitted(path, root):
                 continue
             seen.add(path)
             yield path
 
 
 def snapshot(root, path, limit, *, since=None, expected=None):
-    if not root.is_absolute() or path.is_absolute() or ".." in path.parts:
+    path = root / path
+    if not root.is_absolute() or not permitted(path, root):
         raise OSError
     # Pin each directory so a concurrent symlink swap cannot redirect the read.
     flags = os.O_RDONLY | os.O_NOFOLLOW
     directory = os.open("/", flags | os.O_DIRECTORY)
     try:
-        for part in (root / path).parts[1:-1]:
+        for part in path.parts[1:-1]:
             child = os.open(part, flags | os.O_DIRECTORY, dir_fd=directory)
             os.close(directory)
             directory = child
@@ -86,7 +99,7 @@ def snapshot(root, path, limit, *, since=None, expected=None):
             and path.suffix[1:].lower() not in _MEDIA
             and (
                 not since <= info.st_mtime_ns <= info.st_ctime_ns
-                or path.suffix.lower() in {".zip", ".txt", ".md"}
+                or path.suffix[1:].lower() not in _DOCUMENTS
             )
         ):
             return version, None
@@ -178,7 +191,9 @@ async def deliver_files(card, answer):
             if card.manager._thread(thread.id)["cwd"] != str(card.root):
                 return
             if data is None:
-                label = discord.utils.escape_markdown(str(path))
+                label = discord.utils.escape_markdown(
+                    str(path.relative_to(card.root) if path.is_relative_to(card.root) else path)
+                )
                 await thread.send(
                     f"Attach to this thread? · {label} · available for 1 hour",
                     silent=True,

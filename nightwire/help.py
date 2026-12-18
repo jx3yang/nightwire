@@ -75,7 +75,7 @@ In an idle **read-only thread**, `/schedule minutes:60 repeat:daily runs:7 promp
         "resend",
         "voice wav ffmpeg files image screenshot",
         """Use `/resend` in a task thread to replay the last answer with current formatting and linked files. This uses Discord history and costs no model tokens.
-To receive a file on your phone, ask the agent to save it in this workspace and include a Markdown link like `[Listen](out/demo.mp3)`. Linked media and new documents arrive together as attachments. Tap **Attach file** for older documents, text or ZIPs. The bot needs **Attach Files**.
+To receive a file on your phone, ask the agent to save it in this workspace and include a Markdown link like `[Listen](out/demo.mp3)`. Linked media and new documents arrive together as attachments. Tap **Attach file** for older documents and other file types anywhere under `~/Projects`. The bot needs **Attach Files**.
 In a **task thread**, send instructions with one PNG or JPEG up to 4 MiB, or up to four UTF-8 text files totaling 64 KiB.
 Voice notes require a configured local Whisper model. Nightwire transcribes OGG or Opus notes up to 2 MiB and two minutes, then sends text to the agent.
 If a Codex tool reports `[omitted 1 audio items ...]` for a short WAV, try writing FFmpeg output to a temporary WAV file first. Wait for FFmpeg to finish before reading it. Streaming WAV headers may lack final lengths.""",

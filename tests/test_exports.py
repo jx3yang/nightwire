@@ -14,6 +14,7 @@ from nightwire.exports import linked_files, snapshot
 class Exports(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(Path, "home", return_value=self.root))
         self.enterContext(patch("nightwire.discord_bot.valid_thread", return_value=True))
         self.thread = Mock(spec=discord.Thread, id=42)
         self.thread.guild.filesize_limit = 100
@@ -52,7 +53,45 @@ class Exports(unittest.IsolatedAsyncioTestCase):
 [demo](demo.png)
 ```
 [download](<exports/my report (1).pdf>)"""
-        self.assertEqual(list(linked_files(answer, self.root)), [Path("exports/my report (1).pdf")])
+        self.assertEqual(
+            list(linked_files(answer, self.root)), [self.root / "exports/my report (1).pdf"]
+        )
+
+    async def test_projects_includes_hidden_files_and_siblings(self):
+        projects = self.root / "Projects"
+        cwd = projects / "current"
+        cwd.mkdir(parents=True)
+        folder = projects / "other/.outputs/.nested"
+        folder.mkdir(parents=True)
+        clip = folder / ".take.wav"
+        clip.write_bytes(b"sound")
+        self.card.identity("codex", "solo", cwd)
+        self.manager._thread.return_value = {"cwd": str(cwd)}
+        await self.card.answer(
+            f"[listen](../other/.outputs/.nested/.take.wav) [same]({clip}) "
+            "[again](~/Projects/other/.outputs/.nested/.take.wav)"
+        )
+        self.assertEqual(self.files, [(".take.wav", b"sound")])
+        for name in ["export.bin", "no_extension", ".env", "source.py"]:
+            path = folder / name
+            path.write_bytes(b"test")
+            await self.card.answer(f"[download]({path})")
+            self.assertIn("view", self.thread.send.await_args.kwargs)
+            button = self.thread.send.await_args.kwargs["view"].children[0]
+            await button.callback(
+                AsyncMock(
+                    channel=self.thread, channel_id=42, user=SimpleNamespace(id=123, bot=False)
+                )
+            )
+            self.assertEqual(self.files[-1], (name, b"test"))
+
+    def test_projects_boundary(self):
+        cwd = self.root / "Projects/current"
+        answer = """[escape](../../outside.wav) [absolute](/etc/passwd)
+[similar](~/Projects2/clip.wav) [encoded](%2e%2e/%2e%2e/secret.wav)"""
+        self.assertEqual(list(linked_files(answer, cwd)), [])
+        with self.assertRaises(OSError):
+            snapshot(cwd, self.root / "outside.wav", 100)
 
     def test_unsafe(self):
         (self.root / "file.wav").write_bytes(b"sound")

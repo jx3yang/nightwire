@@ -152,7 +152,7 @@ Account limits come from the signed-in [Codex app server](https://developers.ope
 | Send context | Reply with instructions and up to four UTF-8 files, one screenshot or an optional voice note. [Limits and local transcription](docs/presentation.md) |
 | Set a check-in | /schedule in a read-only project starts after a delay in minutes. Choose once, daily or weekly. Set a positive total run count for repeats. /unschedule cancels future runs. |
 | Get a daily summary | /digest privately shows 24-hour counts and up to ten recent threads. /digest hour:13 posts daily at 13:00 UTC in the parent channel. Use hour:-1 to turn it off. |
-| Receive [files on your phone](docs/presentation.md#receiving-files-on-your-phone) | Ask for a Markdown link to a workspace file. Nightwire groups linked media and fresh documents into attachments. Tap **Attach file** for older documents, text or ZIPs. |
+| Receive [files on your phone](docs/presentation.md#receiving-files-on-your-phone) | Ask for a Markdown link to a workspace file. Nightwire groups linked media and fresh documents into attachments. Tap **Attach file** for older documents and other file types anywhere under `~/Projects`. |
 | Replay the last answer | `/resend` in a task thread uses the current formatting and attachment rules without a model call. |
 | Find a command | `/help` opens a private guide in the parent or a task thread. Search by command or keyword, such as `/help topic:status`, `/help topic:effort` or `/help topic:audio`. |
 
