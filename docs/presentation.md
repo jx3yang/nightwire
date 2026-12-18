@@ -18,13 +18,15 @@ Replay uses the text Discord retained, so earlier formatting changes may remain.
 
 ## Opening HTML on your computer
 
-When an answer contains a Markdown link like `[Report](out/report.html)`, click **Open in browser** in Discord on the computer running Nightwire. No extra app or command is needed. Refresh the tab to see saved edits. After a restart or update, use `/resend` for a new link.
+For a trusted report such as `[Report](out/report.html)`, click **Open original**. This owner-only button opens the actual file on the desktop running Nightwire, even if you click from another device. On WSL, Nightwire asks Windows to open the file with its default HTML application. Windows interop must be available. Nightwire adds no browser restrictions to the original, so local media, ratings and exports behave as they do when opening that file manually. Normal browser rules for local files still apply.
+
+Use **Quick preview** for a sandboxed view in your browser on the same computer. Use `/resend` to refresh both controls if the file changed, the button expired after an hour, or Nightwire restarted.
 
 Nightwire starts an HTTP listener on `127.0.0.1` only when needed. Each random link grants local access to the linked HTML and supported static assets (stylesheets, scripts, fonts, images, audio, video and WebVTT captions) in its directory and visible subdirectories. Keep previews in a dedicated output directory. Closing the task thread with `/close` revokes access. The link works without Discord’s **Attach Files** permission.
 
 Use relative media paths like `audio/clip.wav` or `demo.mp4` for playback and seeking. Keep the files beside the report or in visible subdirectories. Absolute `file://` URLs and paths to parent directories will not work.
 
-Self-contained HTML works best. The browser sandbox allows scripts but blocks remote resources, API requests, forms and access to browser storage. Ask for a standalone report with inline data if a chart relies on a remote library or backend.
+For **Quick preview**, self-contained HTML works best. The browser sandbox allows scripts but blocks remote resources, API requests, forms and access to browser storage. Ask for a standalone report with inline data if a chart relies on a remote library or backend.
 
 ## Receiving files on your phone
 

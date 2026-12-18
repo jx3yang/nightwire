@@ -4,12 +4,13 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import aiohttp
 import discord
 
 from nightwire.controls import Card
+from nightwire.exports import open_original
 from nightwire.previews import Previews
 from nightwire.state import UserError
 
@@ -35,9 +36,58 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         text, link = self.thread.send.await_args_list
         self.assertTrue(link.kwargs["silent"])
         self.assertTrue(link.kwargs["suppress_embeds"])
-        return re.search(r"\[Open in browser\]\((http://127\.0\.0\.1:\d+/[\w-]+/)\)", link.args[0])[
-            1
-        ]
+        return re.search(r"\[Quick preview\]\((http://127\.0\.0\.1:\d+/[\w-]+/)\)", link.args[0])[1]
+
+    async def test_owner_opens_original_without_upload_or_preview(self):
+        self.thread.permissions_for.return_value.attach_files = False
+        with patch.object(self.server, "link", side_effect=OSError):
+            await self.card.answer("[report](a%20report.html)")
+        view = self.thread.send.await_args_list[1].kwargs["view"]
+        (button,) = view.children
+        self.assertEqual(button.label, "Open original")
+        interaction = AsyncMock(
+            channel=self.thread, channel_id=42, user=SimpleNamespace(id=124, bot=False)
+        )
+        with patch("nightwire.exports.open_original") as launch:
+            await button.callback(interaction)
+            launch.assert_not_called()
+            interaction.user.id = 123
+            await button.callback(interaction)
+            launch.assert_called_once_with(self.path)
+            self.path.write_text("changed")
+            await button.callback(interaction)
+            launch.assert_called_once()
+
+    async def test_original_still_available_after_attachment(self):
+        await self.link()
+        view = self.thread.send.await_args.kwargs["view"]
+        original, attach = view.children
+        interaction = AsyncMock(
+            channel=self.thread, channel_id=42, user=SimpleNamespace(id=123, bot=False)
+        )
+        await attach.callback(interaction)
+        self.assertEqual(view.children, [original])
+        self.manager._thread.side_effect = UserError("closed")
+        with patch("nightwire.exports.open_original") as launch:
+            await original.callback(interaction)
+            launch.assert_not_called()
+
+    def test_windows_desktop_receives_literal_path(self):
+        path = self.root / "report $test [1] 'demo'.html"
+        target = b"\\\\wsl.localhost\\Ubuntu\\report $test [1] 'demo'.html"
+        with (
+            patch("platform.release", return_value="microsoft-WSL2"),
+            patch("subprocess.run") as run,
+        ):
+            run.return_value.stdout = target + b"\n"
+            open_original(path)
+            convert, launch = run.call_args_list
+            self.assertEqual(convert.args[0][-1], str(path))
+            self.assertEqual(launch.kwargs["input"], target)
+            self.assertIn("-LiteralPath", launch.args[0][-1])
+            self.assertNotIn("$test", launch.args[0][-1])
+            with self.assertRaises(OSError):
+                open_original(self.root / "test.exe")
 
     async def test_link_and_refresh(self):
         url = await self.link()

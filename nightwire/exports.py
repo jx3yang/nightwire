@@ -3,8 +3,11 @@
 import asyncio
 import io
 import os
+import platform
 import re
 import stat
+import subprocess
+import sys
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from urllib.parse import unquote
@@ -96,14 +99,14 @@ def snapshot(root, path, limit, *, since=None, expected=None):
     if not root.is_absolute() or not permitted(path, root):
         raise OSError
     with regular_file(path) as (stream, info):
-        if info.st_size > limit:
+        if limit is not None and info.st_size > limit:
             raise OverflowError
         if not info.st_size:
             raise OSError
         version = (info.st_dev, info.st_ino, info.st_ctime_ns)
         if expected is not None and version != expected:
             raise OSError
-        if (
+        if limit is None or (
             since is not None
             and path.suffix[1:].lower() not in _MEDIA
             and (
@@ -118,14 +121,52 @@ def snapshot(root, path, limit, *, since=None, expected=None):
         return version, data
 
 
+def open_original(path):
+    """Pass a local HTML file to the desktop, never interpolate it into a command."""
+    if path.suffix[1:].lower() not in _HTML or not path.is_absolute():
+        raise OSError
+    options = dict(check=True, timeout=15, stderr=subprocess.DEVNULL)
+    if "microsoft" in platform.release().lower():
+        from .windows import POWERSHELL
+
+        if any(c in str(path) for c in '\\:*?"<>|'):
+            raise OSError
+        target = subprocess.run(
+            ["/usr/bin/wslpath", "-w", str(path)], stdout=subprocess.PIPE, **options
+        ).stdout.rstrip(b"\r\n")
+        if not target:
+            raise OSError
+        subprocess.run(
+            [
+                str(POWERSHELL),
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$ErrorActionPreference = 'Stop'; "
+                "[Console]::InputEncoding = [Text.UTF8Encoding]::new($false); "
+                "Invoke-Item -LiteralPath ([Console]::In.ReadToEnd())",
+            ],
+            input=target,
+            stdout=subprocess.DEVNULL,
+            **options,
+        )
+    else:
+        command = "/usr/bin/open" if sys.platform == "darwin" else "/usr/bin/xdg-open"
+        subprocess.run([command, path.as_uri()], stdout=subprocess.DEVNULL, **options)
+
+
 class Attach(discord.ui.View):
-    def __init__(self, manager, tid, root, path, version):
+    def __init__(self, manager, tid, root, path, version, *, can_attach=True):
         super().__init__(timeout=3600)
         self.manager, self.tid = manager, tid
         self.root, self.path, self.version = root, path, version
 
-    @discord.ui.button(label="Attach file", style=discord.ButtonStyle.primary)
-    async def attach(self, interaction, button):
+        if path.suffix[1:].lower() not in _HTML:
+            self.remove_item(self.original)
+        if not can_attach:
+            self.remove_item(self.attach)
+
+    async def authorize(self, interaction):
         from .discord_bot import valid_thread
 
         config = self.manager.config
@@ -137,16 +178,41 @@ class Attach(discord.ui.View):
             or not valid_thread(thread, config)
         ):
             await interaction.response.send_message("This action is unavailable.", ephemeral=True)
-            return
+            return False
         await interaction.response.defer(ephemeral=True, thinking=True)
+        return True
+
+    def check_thread(self, thread):
+        from .discord_bot import valid_thread
+
+        if not valid_thread(thread, self.manager.config) or (
+            self.manager._thread(self.tid)["cwd"] != str(self.root)
+        ):
+            raise UserError("Thread changed.")
+
+    @discord.ui.button(label="Open original", style=discord.ButtonStyle.primary)
+    async def original(self, interaction, button):
+        if not await self.authorize(interaction):
+            return
+        try:
+            await asyncio.to_thread(snapshot, self.root, self.path, None, expected=self.version)
+            self.check_thread(interaction.channel)
+            await asyncio.to_thread(open_original, self.path)
+            result = "Sent the original HTML to the desktop running Nightwire."
+        except (OSError, OverflowError, UserError, subprocess.SubprocessError):
+            result = "Could not open the original. Check the desktop connection or use /resend if the file changed."
+        await interaction.edit_original_response(content=result)
+
+    @discord.ui.button(label="Attach file", style=discord.ButtonStyle.primary)
+    async def attach(self, interaction, button):
+        if not await self.authorize(interaction):
+            return
+        thread = interaction.channel
         try:
             _, data = await asyncio.to_thread(
                 snapshot, self.root, self.path, thread.guild.filesize_limit, expected=self.version
             )
-            if not valid_thread(thread, config) or self.manager._thread(self.tid)["cwd"] != str(
-                self.root
-            ):
-                raise UserError("Thread changed.")
+            self.check_thread(thread)
             await upload(thread, [(self.path, data)])
         except (OSError, OverflowError, UserError, discord.HTTPException, aiohttp.ClientError):
             await interaction.edit_original_response(
@@ -154,8 +220,10 @@ class Attach(discord.ui.View):
             )
             return
         await interaction.edit_original_response(content="File attached in this thread.")
-        self.stop()
-        await interaction.message.edit(view=None)
+        self.remove_item(button)
+        if not self.children:
+            self.stop()
+        await interaction.message.edit(view=self if self.children else None)
 
 
 async def upload(thread, batch):
@@ -190,29 +258,22 @@ async def deliver_files(card, answer):
         card.offered.add(path)
         card._guard()
         can_attach = thread.permissions_for(thread.guild.me).attach_files
-        preview = None
-        if path.suffix[1:].lower() in _HTML:
-            try:
-                url, size = await card.manager.previews.link(thread.id, card.root, path)
-            except OSError:
-                notices.add("Local preview unavailable. Check the HTML file and local listener.")
-            else:
-                card._guard()
-                preview = f"[Open in browser]({url})"
-                if not can_attach or not size or size > thread.guild.filesize_limit:
-                    await thread.send(
-                        f"{preview} · {discord.utils.escape_markdown(path.name)}",
-                        allowed_mentions=discord.AllowedMentions.none(),
-                        silent=True,
-                        suppress_embeds=True,
-                    )
-                    continue
-        if not can_attach:
+        html = path.suffix[1:].lower() in _HTML
+        if not can_attach and not html:
             notices.add("Enable Attach Files for Nightwire to receive linked files.")
             continue
         try:
+            preview = None
+            limit = thread.guild.filesize_limit
+            if html:
+                try:
+                    url, size = await card.manager.previews.link(thread.id, card.root, path)
+                    preview = f"[Quick preview]({url})"
+                    can_attach = can_attach and size <= limit
+                except OSError:
+                    notices.add("Local preview unavailable. Try Open original.")
             version, data = await asyncio.to_thread(
-                snapshot, card.root, path, thread.guild.filesize_limit, since=card.started_ns
+                snapshot, card.root, path, None if html else limit, since=card.started_ns
             )
             card._guard()
             if card.manager._thread(thread.id)["cwd"] != str(card.root):
@@ -221,13 +282,17 @@ async def deliver_files(card, answer):
                 label = discord.utils.escape_markdown(
                     str(path.relative_to(card.root) if path.is_relative_to(card.root) else path)
                 )
+                if preview:
+                    label = f"{preview} · {label}"
+                elif not html:
+                    label = f"Attach to this thread? · {label} · available for 1 hour"
                 await thread.send(
-                    f"{preview} · {label}"
-                    if preview
-                    else f"Attach to this thread? · {label} · available for 1 hour",
+                    label,
                     silent=True,
                     suppress_embeds=True,
-                    view=Attach(card.manager, thread.id, card.root, path, version),
+                    view=Attach(
+                        card.manager, thread.id, card.root, path, version, can_attach=can_attach
+                    ),
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
             else:
