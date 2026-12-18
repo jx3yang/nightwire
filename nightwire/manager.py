@@ -11,6 +11,7 @@ from .config import GENERAL, GENERAL_WRITE, Config
 from .history import SavedSession
 from .media import Screenshot
 from .power import Power
+from .previews import Previews
 from .state import PERSONAS, UserError
 from .steering import Steering
 
@@ -46,6 +47,7 @@ class Manager(Backlog):
         self.active_network: dict[int, bool] = {}
         self.active_windows: dict[int, bool] = {}
         self.closed = False
+        self.previews = Previews(self._thread)
         self.terminating: set[int] = set()
 
     def keep_awake(self, enabled):
@@ -890,6 +892,7 @@ class Manager(Backlog):
                 ):
                     self.db.execute(f"DELETE FROM {table} WHERE tid=?", (str(tid),))
                 self.db.execute("DELETE FROM threads WHERE id=? AND owner=?", key)
+            self.previews.revoke(tid)
             self.queues.pop(tid, None)
             return True
         finally:
@@ -918,4 +921,5 @@ class Manager(Backlog):
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self.queues.clear()
+        await self.previews.close()
         self.db.close()

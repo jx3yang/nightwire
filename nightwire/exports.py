@@ -5,7 +5,7 @@ import io
 import os
 import re
 import stat
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -16,7 +16,8 @@ from .state import UserError
 
 _MEDIA = set("mp3 wav ogg opus m4a aac flac mp4 mov webm mkv png jpg jpeg gif webp avif".split())
 _DOCUMENTS = set("pdf docx xlsx pptx csv".split())
-_EXTENSIONS = _MEDIA | _DOCUMENTS | {"txt", "md", "zip"}
+_HTML = {"html", "htm"}
+_EXTENSIONS = _MEDIA | _DOCUMENTS | _HTML | {"txt", "md", "zip"}
 # Leave room for multipart headers in Discord's 25 MiB message request.
 _BATCH_BYTES = 25 * 1024**2 - 64 * 1024
 _LINK = re.compile(r"\[[^\[\]\n]*\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)")
@@ -68,9 +69,9 @@ def linked_files(answer, root):
             yield path
 
 
-def snapshot(root, path, limit, *, since=None, expected=None):
-    path = root / path
-    if not root.is_absolute() or not permitted(path, root):
+@contextmanager
+def regular_file(path):
+    if not path.is_absolute() or ".." in path.parts:
         raise OSError
     # Pin each directory so a concurrent symlink swap cannot redirect the read.
     flags = os.O_RDONLY | os.O_NOFOLLOW
@@ -87,6 +88,14 @@ def snapshot(root, path, limit, *, since=None, expected=None):
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise OSError
+        yield stream, info
+
+
+def snapshot(root, path, limit, *, since=None, expected=None):
+    path = root / path
+    if not root.is_absolute() or not permitted(path, root):
+        raise OSError
+    with regular_file(path) as (stream, info):
         if info.st_size > limit:
             raise OverflowError
         if not info.st_size:
@@ -104,7 +113,7 @@ def snapshot(root, path, limit, *, since=None, expected=None):
         ):
             return version, None
         data = stream.read(info.st_size)
-        if len(data) != info.st_size or os.fstat(fd).st_ctime_ns != info.st_ctime_ns:
+        if len(data) != info.st_size or os.fstat(stream.fileno()).st_ctime_ns != info.st_ctime_ns:
             raise OSError
         return version, data
 
@@ -180,9 +189,27 @@ async def deliver_files(card, answer):
             continue
         card.offered.add(path)
         card._guard()
-        if not thread.permissions_for(thread.guild.me).attach_files:
-            await card("Enable Attach Files for Nightwire to receive linked files.")
-            return
+        can_attach = thread.permissions_for(thread.guild.me).attach_files
+        preview = None
+        if path.suffix[1:].lower() in _HTML:
+            try:
+                url, size = await card.manager.previews.link(thread.id, card.root, path)
+            except OSError:
+                notices.add("Local preview unavailable. Check the HTML file and local listener.")
+            else:
+                card._guard()
+                preview = f"[Open in browser]({url})"
+                if not can_attach or not size or size > thread.guild.filesize_limit:
+                    await thread.send(
+                        f"{preview} · {discord.utils.escape_markdown(path.name)}",
+                        allowed_mentions=discord.AllowedMentions.none(),
+                        silent=True,
+                        suppress_embeds=True,
+                    )
+                    continue
+        if not can_attach:
+            notices.add("Enable Attach Files for Nightwire to receive linked files.")
+            continue
         try:
             version, data = await asyncio.to_thread(
                 snapshot, card.root, path, thread.guild.filesize_limit, since=card.started_ns
@@ -195,7 +222,9 @@ async def deliver_files(card, answer):
                     str(path.relative_to(card.root) if path.is_relative_to(card.root) else path)
                 )
                 await thread.send(
-                    f"Attach to this thread? · {label} · available for 1 hour",
+                    f"{preview} · {label}"
+                    if preview
+                    else f"Attach to this thread? · {label} · available for 1 hour",
                     silent=True,
                     suppress_embeds=True,
                     view=Attach(card.manager, thread.id, card.root, path, version),

@@ -16,6 +16,14 @@ Use `/resend` in a task thread after an update to try the current formatter and 
 
 Replay uses the text Discord retained, so earlier formatting changes may remain. Linked media comes from the current workspace files, which may have changed since the original answer.
 
+## Opening HTML on your computer
+
+When an answer contains a Markdown link like `[Report](out/report.html)`, click **Open in browser** in Discord on the computer running Nightwire. No extra app or command is needed. Refresh the tab to see saved edits. After a restart or update, use `/resend` for a new link.
+
+Nightwire starts an HTTP listener on `127.0.0.1` only when needed. Each random link grants local access to the linked HTML and supported static assets (stylesheets, scripts, fonts and images) in its directory and visible subdirectories. Keep previews in a dedicated output directory. Closing the task thread with `/close` revokes access. The link works without Discord’s **Attach Files** permission.
+
+Self-contained HTML works best. The browser sandbox allows scripts but blocks remote resources, API requests, forms and access to browser storage. Ask for a standalone report with inline data if a chart relies on a remote library or backend.
+
 ## Receiving files on your phone
 
 Ask the agent to save its output in the thread’s working directory and include a Markdown link such as `[Listen](out/demo.mp3)` or `[View](out/plot.png)`. Nightwire posts linked audio, videos and images automatically, regardless of age. It groups attachments in link order, splitting them across messages as needed. PDFs, Office documents and CSVs are included automatically when modified since the turn started. It uses file timestamps, so edits by other processes in the same workspace count too. Playback depends on your Discord client and file format.

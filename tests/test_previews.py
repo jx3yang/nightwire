@@ -1,0 +1,92 @@
+import asyncio
+import re
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import aiohttp
+import discord
+
+from nightwire.controls import Card
+from nightwire.previews import Previews
+from nightwire.state import UserError
+
+
+class PreviewTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.path = self.root / "a report.html"
+        self.path.write_text('<link rel="stylesheet" href="assets/style.css">')
+        self.thread = Mock(spec=discord.Thread, id=42)
+        self.thread.guild.filesize_limit = 1024
+        self.manager = Mock(config=SimpleNamespace(owner_id=123))
+        self.manager._thread.return_value = {"cwd": str(self.root)}
+        self.server = self.manager.previews = Previews(self.manager._thread)
+        self.addAsyncCleanup(self.server.close)
+        self.card = Card(self.thread, self.manager.config, self.manager)
+        self.card.identity("codex", "solo", self.root)
+        self.enterContext(patch("nightwire.discord_bot.valid_thread", return_value=True))
+        self.client = await self.enterAsyncContext(aiohttp.ClientSession())
+
+    async def link(self):
+        await self.card.answer("[report](a%20report.html)")
+        text, link = self.thread.send.await_args_list
+        self.assertTrue(link.kwargs["silent"])
+        self.assertTrue(link.kwargs["suppress_embeds"])
+        return re.search(r"\[Open in browser\]\((http://127\.0\.0\.1:\d+/[\w-]+/)\)", link.args[0])[
+            1
+        ]
+
+    async def test_link_and_refresh(self):
+        url = await self.link()
+        self.assertIn("view", self.thread.send.await_args.kwargs)
+        async with self.client.get(url) as response:
+            self.assertEqual(response.content_type, "text/html")
+            self.assertIn("sandbox", response.headers["Content-Security-Policy"])
+            self.assertEqual(await response.text(), self.path.read_text())
+        self.path.write_text("updated")
+        async with self.client.get(url) as response:
+            self.assertEqual(await response.text(), "updated")
+        self.manager._thread.side_effect = UserError("closed")
+        async with self.client.get(url) as response:
+            self.assertEqual(response.status, 404)
+
+    async def test_assets_and_scope(self):
+        self.thread.permissions_for.return_value.attach_files = False
+        url = await self.link()
+        (self.root / "assets").mkdir()
+        (self.root / "assets/style.css").write_text("body {}")
+        (self.root / "other.html").write_text("private")
+        (self.root / ".secret.js").write_text("private")
+        (self.root / "swap.js").symlink_to("other.html")
+        async with self.client.get(url + "assets/style.css") as response:
+            self.assertEqual(await response.text(), "body {}")
+        for suffix in ["other.html", ".secret.js", "swap.js", "assets/", "../", "/etc/file.js"]:
+            async with self.client.get(url + suffix) as response:
+                self.assertEqual(response.status, 404, suffix)
+        async with self.client.get(url, headers={"Host": "attacker.invalid"}) as response:
+            self.assertEqual(response.status, 404)
+        self.path.unlink()
+        self.path.symlink_to("other.html")
+        async with self.client.get(url) as response:
+            self.assertEqual(response.status, 404)
+
+    async def test_concurrent_and_restart(self):
+        links = await asyncio.gather(
+            *(self.server.link(42, self.root, self.path) for _ in range(2))
+        )
+        self.assertEqual(len({url.split("/")[2] for url, _ in links}), 1)
+        self.server.revoke(42)
+        async with self.client.get(links[0][0]) as response:
+            self.assertEqual(response.status, 404)
+        await self.server.close()
+        self.assertFalse(self.server.pages)
+        self.assertIsNone(self.server.runner)
+
+    async def test_listener_failure_keeps_attachment(self):
+        with patch.object(self.server, "link", side_effect=OSError):
+            await self.card.answer("[report](a%20report.html)")
+        self.assertIn("view", self.thread.send.await_args_list[1].kwargs)
+        self.assertIn("preview unavailable", self.thread.send.await_args.args[0])

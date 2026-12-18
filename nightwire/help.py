@@ -73,8 +73,9 @@ In an idle **read-only thread**, `/schedule minutes:60 repeat:daily runs:7 promp
     "audio": (
         "Audio and attachments",
         "resend",
-        "voice wav ffmpeg files image screenshot",
+        "voice wav ffmpeg files image screenshot html browser preview",
         """Use `/resend` in a task thread to replay the last answer with current formatting and linked files. This uses Discord history and costs no model tokens.
+Click **Open in browser** for linked HTML on the computer running Nightwire. Use `/resend` after restarts for a fresh link.
 To receive a file on your phone, ask the agent to save it in this workspace and include a Markdown link like `[Listen](out/demo.mp3)`. Linked media and new documents arrive together as attachments. Tap **Attach file** for older documents and other file types anywhere under `~/Projects`. The bot needs **Attach Files**.
 In a **task thread**, send instructions with one PNG or JPEG up to 4 MiB, or up to four UTF-8 text files totaling 64 KiB.
 Voice notes require a configured local Whisper model. Nightwire transcribes OGG or Opus notes up to 2 MiB and two minutes, then sends text to the agent.
