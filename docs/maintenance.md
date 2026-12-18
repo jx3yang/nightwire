@@ -9,7 +9,7 @@ cd ~/Projects/nightwire
 ./start
 ```
 
-For a systemd installation, replace the installed unit with the current nightwire.service and reload it as described in the [README](../README.md). Run only one instance. In the private channel, check that `/health` says **supervised**. A direct `nightwire run` starts a standalone bot without restart controls.
+For a background service, use [the one-time installation command](../README.md#keep-it-running-on-linux) instead. If closing the terminal left a worker behind, use `./status` and `./stop` in WSL. Never delete the lock file. The service installer also handles that handoff. Run only one instance. In the private channel, check that `/health` says **supervised**. A direct `nightwire run` starts a standalone bot without restart controls.
 
 ## Choose what should happen
 
@@ -79,6 +79,6 @@ An existing installation gets worker logging with `/update source:local`. To ena
 
 ## Local recovery
 
-If Discord stays offline, check the terminal or `journalctl --user -u nightwire -n 100`. Stop the service before running another copy. Run `.venv/bin/nightwire doctor` and check tokens, permissions and the CLI installation. A plain `./start` reuses the active release. Use `./start --refresh` to rebuild from a repaired checkout.
+If Discord stays offline, check the terminal or `journalctl --user -u nightwire -n 100`. Stop the service before running another copy. Run `.venv/bin/nightwire doctor` and check tokens, permissions and the CLI installation. A plain `./start` reuses the active release through the service if installed. Explicit refresh flags launch in the foreground, so stop the service first and stop the foreground process before returning to the service. Use `./start --refresh` to rebuild from a repaired checkout.
 
 Releases and supervisor state live under `~/.config/nightwire/runtime`. Rollback changes application code only. It preserves project edits, local Git history, configuration and the shared sessions database. Keep schema changes backward compatible and back up private state before migrations.

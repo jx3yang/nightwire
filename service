@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Manage the default Linux Nightwire installation without starting a second bot."""
+
+import fcntl
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SOURCE = Path(__file__).resolve().parent
+CONFIG = Path.home() / ".config/nightwire"
+RUNTIME = CONFIG / "runtime"
+LOCK = RUNTIME / "supervisor.lock"
+UNIT = Path.home() / ".config/systemd/user/nightwire.service"
+
+
+def systemctl(*args, check=True):
+    return subprocess.run(["systemctl", "--user", *args], check=check).returncode
+
+
+def locked():
+    try:
+        with LOCK.open("rb") as stream:
+            fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
+
+
+def role(proc):
+    """Only recognize this user's default launcher and its lock-inheriting worker."""
+    try:
+        if proc.stat().st_uid != os.getuid():
+            return None
+        args = os.fsdecode((proc / "cmdline").read_bytes()).rstrip("\0").split("\0")
+        launcher = [str(RUNTIME / "launcher/supervisor.py"), "--source", str(SOURCE)]
+        if args[1:] in (launcher, [*launcher, "--refresh"]):
+            name = "supervisor"
+        elif args[1:] == ["-m", "nightwire", "run", "--config", str(CONFIG / "config.toml")]:
+            name = "worker"
+        else:
+            return None
+        for fd in (proc / "fd").iterdir():
+            try:
+                if fd.samefile(LOCK):
+                    return name
+            except FileNotFoundError:
+                continue
+    except OSError:
+        pass
+    return None
+
+
+def holders():
+    return {int(p.name): kind for p in Path("/proc").glob("[0-9]*") if (kind := role(p))}
+
+
+def stop_previous():
+    # A foreground launcher may have lost its terminal. Its worker owns the
+    # same flock and can survive in a separate session.
+    if not locked():
+        return
+    found = holders()
+    for kind in ("supervisor", "worker"):
+        for pid, name in found.items():
+            if name != kind or not locked():
+                continue
+            try:
+                fd = os.pidfd_open(pid)
+                try:
+                    if role(Path("/proc") / str(pid)) == kind:
+                        print(f"Stopping Nightwire {kind} (PID {pid})", flush=True)
+                        signal.pidfd_send_signal(fd, signal.SIGTERM)
+                finally:
+                    os.close(fd)
+            except ProcessLookupError:
+                continue
+            for _ in range(200):
+                if not locked():
+                    return
+                time.sleep(0.1)
+            raise SystemExit("Nightwire is still stopping. Check ./status and ./logs.")
+    if locked():
+        raise SystemExit(
+            "Lock held by an unverified process. Run ./status in the host WSL terminal."
+        )
+
+
+def install():
+    if SOURCE != Path.home() / "Projects/nightwire":
+        raise SystemExit("This service expects the checkout at ~/Projects/nightwire.")
+    if not (CONFIG / "config.toml").is_file() or not (CONFIG / "token").is_file():
+        raise SystemExit("Run ./start for setup first. The service needs a saved token.")
+    # Check the user manager before changing the existing process.
+    systemctl("show", "--property=Version", "--value")
+    template = SOURCE / UNIT.name
+    if UNIT.exists() and UNIT.read_bytes() != template.read_bytes():
+        raise SystemExit(f"Review the existing unit at {UNIT} before replacing it with {template}.")
+    UNIT.parent.mkdir(parents=True, exist_ok=True)
+    if not UNIT.exists():
+        with UNIT.open("xb") as stream:
+            stream.write(template.read_bytes())
+    systemctl("daemon-reload")
+    systemctl("enable", UNIT.name)
+    if systemctl("is-active", "--quiet", UNIT.name, check=False):
+        stop_previous()
+        systemctl("start", UNIT.name)
+    print("Nightwire service enabled. Check ./status and ./logs for Discord readiness.")
+
+
+def main():
+    command = Path(sys.argv[0]).name
+    if command == "service":
+        command = sys.argv[1] if len(sys.argv) == 2 else ""
+    if command == "install":
+        install()
+    elif command == "stop":
+        if UNIT.exists():
+            systemctl("stop", UNIT.name)
+        stop_previous()
+        print("Nightwire stopped.")
+    elif command == "status":
+        if UNIT.exists():
+            systemctl("status", "--no-pager", "--lines=0", UNIT.name, check=False)
+        else:
+            print("Nightwire user service is not installed.")
+        if not locked():
+            print("No supervisor lock held.")
+        elif processes := holders():
+            for pid, kind in processes.items():
+                print(f"Nightwire {kind} running (PID {pid})")
+            if "supervisor" not in processes.values():
+                print("Worker without a visible supervisor. Use ./stop before restarting.")
+        else:
+            print("Lock held. Process not visible or unrecognized in this environment.")
+    elif command == "logs":
+        os.execlp(
+            "tail",
+            "tail",
+            "-n",
+            "40",
+            "-F",
+            str(CONFIG / "logs/supervisor.log"),
+            str(CONFIG / "logs/worker.log"),
+        )
+    else:
+        raise SystemExit("Usage: ./service install | ./start | ./stop | ./status | ./logs")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise SystemExit(
+            f"Nightwire service command failed ({exc}). Run from your Linux user session."
+        ) from None

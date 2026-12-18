@@ -183,17 +183,24 @@ See the [project comparison and remaining gaps](docs/comparison.md).
 
 ## Keep it running on Linux
 
-After setup, stop the foreground process with Ctrl+C. With a working systemd user session, the included unit starts at login and restarts on failure. It assumes this checkout is at `~/Projects/nightwire`, the wizard saved the token, and the CLIs are on the unit's PATH. Adjust the unit if needed.
+After the initial setup, wait for active turns to finish. From a regular Linux or WSL terminal with a working systemd user session, run this once.
 
 ```sh
-mkdir -p ~/.config/systemd/user
-cp nightwire.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now nightwire
-journalctl --user -u nightwire -f
+cd ~/Projects/nightwire
+./service install
 ```
 
-Use `systemctl --user restart nightwire` after config changes. Use `systemctl --user disable --now nightwire` to turn it off. Run only one instance. Without a user service manager, keep `./start` running in a persistent terminal or process supervisor.
+This enables the user service at login, stops an existing foreground supervisor or orphaned worker for this checkout with SIGTERM, and starts the service using the saved release. **Switching interrupts active turns.** The installer checks for the saved config, token and user service manager first. It preserves sessions and refuses to overwrite a different unit. Check `/health` in Discord after startup.
+
+| Command | Effect |
+| --- | --- |
+| `./status` | Show service status and the supervisor or worker holding the configuration lock. |
+| `./logs` | Follow both local logs. Ctrl+C stops viewing logs and leaves the bot running. |
+| `./stop` | Stop Nightwire, including a verified orphan worker. Login startup stays enabled. |
+| `./start` | Start the installed service in the background. Without the service this runs in the foreground. |
+| `systemctl --user disable --now nightwire` | Stop the service and disable login startup. |
+
+The unit expects this checkout at `~/Projects/nightwire` and the CLIs on its PATH. Closing the terminal leaves the service running while the user manager is active. Shutting down WSL stops it. Without systemd, keep `./start` in a persistent terminal. See [maintenance](docs/maintenance.md) for recovery.
 
 ## Permissions and privacy
 
