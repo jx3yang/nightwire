@@ -10,6 +10,12 @@ In normal replies, Nightwire renders display math between `\[ … \]` or `$$ …
 
 Inline expressions such as `$x_i^2$` or `\(\alpha \leq \beta\)` become copyable text like xᵢ² or α ≤ β. Unsupported notation stays visible as code. Use backticks or a fenced code block to show literal LaTeX. The 50,000-character Markdown attachment threshold still applies to the original reply.
 
+## Replaying an answer
+
+Use `/resend` in a task thread after an update to try the current formatter and file delivery without spending model tokens. Nightwire reads its latest identifiable answer from Discord history, skips upload buttons and progress cards, and posts the result in the same thread. It needs **Read Message History**. The command leaves the agent session and queue alone.
+
+Replay uses the text Discord retained, so earlier formatting changes may remain. Linked media comes from the current workspace files, which may have changed since the original answer.
+
 ## Receiving files on your phone
 
 Ask the agent to save its output in the thread’s working directory and include a Markdown link such as `[Listen](out/demo.mp3)` or `[View](out/plot.png)`. Nightwire posts linked audio, videos and images automatically, regardless of age. It groups attachments in link order, splitting them across messages as needed. PDFs, Office documents and CSVs are included automatically when modified since the turn started. It uses file timestamps, so edits by other processes in the same workspace count too. Playback depends on your Discord client and file format.

@@ -20,7 +20,7 @@ from .help import GUIDES, guide, matches
 from .maintenance import Maintenance
 from .manager import Manager, UserError
 from .media import Screenshot
-from .presentation import AttachmentError, with_attachments
+from .presentation import AttachmentError, last_answer, with_attachments
 from .presentation import chunks as chunks
 from .recovery import Inbox
 
@@ -718,6 +718,30 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         if await begin(interaction):
             row = manager._thread(interaction.channel.id)
             await interaction.edit_original_response(content=await changes(row["cwd"]))
+
+    @tree.command(
+        guild=scope, description="Resend the last answer and linked files without running an agent."
+    )
+    async def resend(interaction: discord.Interaction):
+        if not await begin(interaction):
+            return
+        thread = interaction.channel
+        row = manager._thread(thread.id)
+        previous = await last_answer(thread, client.user.id)
+        if previous is None:
+            await interaction.edit_original_response(
+                content="No previous Nightwire answer found in this thread."
+            )
+            return
+        if manager._thread(thread.id)["cwd"] != row["cwd"]:
+            raise UserError("Thread workspace changed. Try again.")
+        heading, text = previous
+        card = Card(thread, config, manager)
+        card.identity(row["agent"], "solo", row["cwd"])
+        await card.answer(text, heading=heading)
+        await interaction.edit_original_response(
+            content="Resent the last answer without calling an agent."
+        )
 
     @tree.command(guild=scope, description="Show this conversation’s current state.")
     async def status(interaction: discord.Interaction):

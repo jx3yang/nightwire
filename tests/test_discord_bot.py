@@ -1,5 +1,7 @@
 import unittest
 from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -141,6 +143,81 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             reply = self.thread.send.await_args
             self.assertIn(badge, reply.args[0])
             self.assertFalse(reply.kwargs["allowed_mentions"].everyone)
+
+    def replay_history(self, *messages):
+        self.interaction.channel = self.thread
+        self.client._connection.user = Mock(id=11)
+        self.manager._thread.return_value = {"agent": "codex", "cwd": "/workspace"}
+        self.thread.history.return_value = AsyncMock()
+        self.thread.history.return_value.__aiter__.return_value = messages
+
+    def previous(self, content, *, author=11, silent=False, attachments=(), webhook=None):
+        return SimpleNamespace(
+            content=content,
+            author=Mock(id=author),
+            webhook_id=webhook,
+            components=[],
+            flags=SimpleNamespace(suppress_notifications=silent),
+            attachments=attachments,
+        )
+
+    async def test_resend_uses_current_uploads_without_model(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        (root / "demo.wav").write_bytes(b"audio")
+        (root / "clip.mp3").write_bytes(b"clip")
+        self.replay_history(
+            self.previous("Attach to this thread? · clip.mp3", silent=True),
+            self.previous("[second](clip.mp3)"),
+            self.previous("**🔷 Codex**\n[first](demo.wav)"),
+            self.previous("**🔶 Claude**\nolder reply"),
+        )
+        self.manager._thread.return_value["cwd"] = str(root)
+        self.thread.guild.filesize_limit = 100
+        await self.command("resend")(self.interaction)
+        text, files = self.thread.send.await_args_list
+        self.assertEqual(text.args[0], "**🔷 Codex**\n[first](demo.wav)\n[second](clip.mp3)")
+        self.assertEqual([f.filename for f in files.kwargs["files"]], ["demo.wav", "clip.mp3"])
+        self.manager.start.assert_not_awaited()
+        self.manager.reply.assert_not_awaited()
+
+    async def test_resend_skips_nonanswers_and_suppresses_mentions(self):
+        self.replay_history(
+            self.previous("**🔷 Codex**\nwebhook", webhook=5),
+            self.previous("**🔷 Codex**\nprogress", silent=True),
+            self.previous("**🔷 Codex**\nowner", author=3),
+            self.previous("**🔶 Claude**\n@everyone"),
+        )
+        await self.command("resend")(self.interaction)
+        self.thread.send.assert_awaited_once()
+        call = self.thread.send.await_args
+        self.assertEqual(call.args[0], "**🔶 Claude**\n@everyone")
+        self.assertFalse(call.kwargs["allowed_mentions"].everyone)
+
+    async def test_resend_markdown_attachment(self):
+        file = SimpleNamespace(
+            filename="nightwire-answer.md", read=AsyncMock(return_value=b"complete answer")
+        )
+        self.replay_history(
+            self.previous(
+                "**🔷 Codex**\npreview\n\n**Full response attached** · Markdown", attachments=[file]
+            )
+        )
+        await self.command("resend")(self.interaction)
+        self.assertEqual(self.thread.send.await_args.args[0], "**🔷 Codex**\ncomplete answer")
+
+    async def test_resend_owner_thread_only_and_no_answer(self):
+        await self.command("resend")(self.interaction)
+        self.replay_history(self.previous("**🔷 Codex** · Saved session connected"))
+        self.owner.id = 99
+        await self.command("resend")(self.interaction)
+        self.thread.history.assert_not_called()
+        self.manager._thread.assert_not_called()
+        self.owner.id = 3
+        await self.command("resend")(self.interaction)
+        self.thread.send.assert_not_awaited()
+        self.assertIn(
+            "No previous", self.interaction.edit_original_response.await_args.kwargs["content"]
+        )
 
     async def test_control(self):
         self.interaction.channel = self.thread

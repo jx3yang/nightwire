@@ -13,6 +13,7 @@ import discord
 
 from . import equations
 from .config import Config
+from .icons import AGENTS
 from .media import Screenshot
 from .tables import format_tables
 
@@ -162,6 +163,56 @@ def chunks(text: str):
         if body.strip():
             yield prefix + body + ("\n```" if fence else "")
         offset = end
+
+
+async def last_answer(thread, bot_id):
+    """Recover the latest answer from Discord without storing a local transcript."""
+    headings = {
+        f"**{badge}{suffix}**"
+        for badge in AGENTS.values()
+        for suffix in ("", " · Independent review")
+    }
+    parts = []
+    async for message in thread.history(limit=None, oldest_first=False):
+        # Cards, commentary, file offers and automatic uploads are silent.
+        if (
+            message.author.id != bot_id
+            or message.webhook_id is not None
+            or message.flags.suppress_notifications
+            or message.components
+        ):
+            parts.clear()
+            continue
+        text = message.content
+        heading = text.partition("\n")[0]
+        if text.startswith(
+            (
+                "**Redirected**",
+                "**New lead ·",
+                "**Waiting for your decision**",
+                "Queued ",
+                "A linked file ",
+                "Discord couldn't ",
+                "Enable Attach Files ",
+            )
+        ):
+            parts.clear()
+            continue
+        for file in message.attachments:
+            if (
+                file.filename == "nightwire-answer.md"
+                and heading in headings
+                and text.endswith("**Full response attached** · Markdown")
+            ):
+                return heading + "\n", (await file.read()).decode()
+            if re.fullmatch(r"equation-\d+\.png", file.filename) and file.description:
+                text += "\n\\[" + file.description + "\\]"
+        if heading in headings:
+            body = text[len(heading) :].lstrip("\n")
+            return heading + "\n", "\n".join([body, *reversed(parts)]).strip()
+        if text:
+            parts.append(text)
+    return None
 
 
 class TurnCard:
