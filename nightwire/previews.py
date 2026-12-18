@@ -7,22 +7,10 @@ from pathlib import Path
 
 from aiohttp import web
 
-from .exports import _HTML, permitted, regular_file
+from .exports import _HTML, _MEDIA, permitted, regular_file
 from .state import UserError
 
-_ASSETS = {
-    ".css",
-    ".js",
-    ".png",
-    ".jpg",
-    ".jpeg",
-    ".gif",
-    ".webp",
-    ".svg",
-    ".ico",
-    ".woff",
-    ".woff2",
-}
+_ASSETS = _MEDIA | {"css", "js", "svg", "ico", "woff", "woff2", "m4v", "vtt"}
 _HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
@@ -30,7 +18,7 @@ _HEADERS = {
     "Content-Security-Policy": (
         "sandbox allow-scripts; default-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
         "script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data:; font-src 'self' data:; media-src data:"
+        "img-src 'self' data:; font-src 'self' data:; media-src 'self' data: blob:"
     ),
 }
 
@@ -80,7 +68,7 @@ class Previews:
             relative = Path(asset)
             if (
                 relative.is_absolute()
-                or relative.suffix.lower() not in _ASSETS
+                or relative.suffix[1:].lower() not in _ASSETS
                 or any(part.startswith(".") for part in relative.parts)
             ):
                 raise web.HTTPNotFound()
@@ -89,15 +77,37 @@ class Previews:
             if self.thread(tid)["cwd"] != str(root):
                 raise web.HTTPNotFound()
             with regular_file(path) as (stream, info):
-                response = web.StreamResponse(headers=_HEADERS)
+                size = info.st_size
+                start, end = 0, size
+                partial = request.method == "GET" and "Range" in request.headers
+                if partial:
+                    try:
+                        start, end, _ = request.http_range.indices(size)
+                        if start >= end or request.headers["Range"].lower() == "bytes=-0":
+                            raise ValueError
+                    except ValueError:
+                        raise web.HTTPRequestRangeNotSatisfiable(
+                            headers={"Content-Range": f"bytes */{size}"}
+                        ) from None
+                response = web.StreamResponse(status=206 if partial else 200, headers=_HEADERS)
+                response.headers["Accept-Ranges"] = "bytes"
+                if partial:
+                    response.headers["Content-Range"] = f"bytes {start}-{end - 1}/{size}"
                 response.content_type = (
                     mimetypes.guess_type(path.name)[0] or "application/octet-stream"
                 )
-                response.content_length = info.st_size
+                response.content_length = end - start
                 await response.prepare(request)
                 if request.method != "HEAD":
-                    while data := await asyncio.to_thread(stream.read, 65536):
+                    stream.seek(start)
+                    remaining = end - start
+                    while remaining:
+                        data = await asyncio.to_thread(stream.read, min(remaining, 65536))
+                        if not data:
+                            response.force_close()
+                            break
                         await response.write(data)
+                        remaining -= len(data)
                 return response
         except (OSError, ValueError, UserError):
             raise web.HTTPNotFound() from None

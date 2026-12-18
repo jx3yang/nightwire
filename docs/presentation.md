@@ -20,7 +20,9 @@ Replay uses the text Discord retained, so earlier formatting changes may remain.
 
 When an answer contains a Markdown link like `[Report](out/report.html)`, click **Open in browser** in Discord on the computer running Nightwire. No extra app or command is needed. Refresh the tab to see saved edits. After a restart or update, use `/resend` for a new link.
 
-Nightwire starts an HTTP listener on `127.0.0.1` only when needed. Each random link grants local access to the linked HTML and supported static assets (stylesheets, scripts, fonts and images) in its directory and visible subdirectories. Keep previews in a dedicated output directory. Closing the task thread with `/close` revokes access. The link works without Discord’s **Attach Files** permission.
+Nightwire starts an HTTP listener on `127.0.0.1` only when needed. Each random link grants local access to the linked HTML and supported static assets (stylesheets, scripts, fonts, images, audio, video and WebVTT captions) in its directory and visible subdirectories. Keep previews in a dedicated output directory. Closing the task thread with `/close` revokes access. The link works without Discord’s **Attach Files** permission.
+
+Use relative media paths like `audio/clip.wav` or `demo.mp4` for playback and seeking. Keep the files beside the report or in visible subdirectories. Absolute `file://` URLs and paths to parent directories will not work.
 
 Self-contained HTML works best. The browser sandbox allows scripts but blocks remote resources, API requests, forms and access to browser storage. Ask for a standalone report with inline data if a chart relies on a remote library or backend.
 

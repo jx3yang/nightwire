@@ -73,6 +73,36 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         async with self.client.get(url) as response:
             self.assertEqual(response.status, 404)
 
+    async def test_local_media_and_seeking(self):
+        url = await self.link()
+        (self.root / "audio").mkdir()
+        for name, kind in [("audio/clip.wav", "audio/"), ("movie.mp4", "video/")]:
+            (self.root / name).write_bytes(b"0123456789")
+            async with self.client.head(url + name) as response:
+                self.assertEqual(response.status, 200)
+                self.assertTrue(response.content_type.startswith(kind))
+                self.assertEqual(response.content_length, 10)
+                self.assertEqual(response.headers["Accept-Ranges"], "bytes")
+                self.assertIn("media-src 'self'", response.headers["Content-Security-Policy"])
+            for spec, interval, expected in [
+                ("0-1", "0-1", b"01"),
+                ("6-", "6-9", b"6789"),
+                ("-3", "7-9", b"789"),
+                ("8-20", "8-9", b"89"),
+            ]:
+                async with self.client.get(
+                    url + name, headers={"Range": "bytes=" + spec}
+                ) as response:
+                    self.assertEqual(response.status, 206)
+                    self.assertEqual(response.headers["Content-Range"], f"bytes {interval}/10")
+                    self.assertEqual(await response.read(), expected)
+            for spec in ["10-", "2-1", "-0", "broken"]:
+                async with self.client.get(
+                    url + name, headers={"Range": "bytes=" + spec}
+                ) as response:
+                    self.assertEqual(response.status, 416)
+                    self.assertEqual(response.headers["Content-Range"], "bytes */10")
+
     async def test_concurrent_and_restart(self):
         links = await asyncio.gather(
             *(self.server.link(42, self.root, self.path) for _ in range(2))
