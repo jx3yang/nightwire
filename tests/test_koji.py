@@ -77,7 +77,15 @@ class Responses:
     def create(self,instructions,items,tools,**kwargs): return tools
 """,
             "cli": "MODES={'agent':'agent','swarm':'swarm','cook':'cook'}",
-            "shell": "def Shell(*args): return None",
+            "shell": """import shlex
+class Shell:
+    def __init__(self,cwd,scratch): self.scratch=scratch
+    def run(self,command):
+        args=shlex.split(command)
+        assert args[:4]==['exec','codex','sandbox','-c']
+        assert args[7:-1]==['--','/bin/bash','--noprofile','--norc','-c']
+        return {'output':args[4]+' '+args[6]+' '+args[-1]}
+""",
             "session": f"""class Session:
     def __init__(self,cwd,key,session_id): self.id=session_id or '{SID}'
     def restore(self,agent):
@@ -89,13 +97,14 @@ class Agent:
     def __init__(self,api,shell,approve,emit):
         self.api,self.approve,self.emit=api,approve,emit
         self.workflow=None
+        self.shell=shell
     def ask(self,prompt,modes,explicit,**options):
         assert 'private input' not in str(sys.argv)
         assert 'OPENAI_API_KEY' not in os.environ
-        if not modes:
-            assert not self.api.create('', [], ['bash'])
-            assert not self.approve('blocked')
-            return 'chat'
+        assert self.api.create('', [], ['bash'])
+        if prompt.startswith("powershell.exe") or prompt.startswith("echo"):
+            assert self.approve(prompt)
+            return type(self.shell)(None,self.shell.scratch).run(prompt)["output"]
         self.emit('checking')
         first=self.approve('one',mode='agent')
         second=self.approve('two')
@@ -105,35 +114,60 @@ class Agent:
         for name, text in files.items():
             (package / (name + ".py")).write_text(text)
 
-    async def turn(self, session=None, writable=True):
+    async def turn(self, session=None, writable=True, prompt="!cook private input", **options):
         with patch.dict(os.environ, OPENAI_API_KEY="unrelated"):
             return await koji_runner.run(
                 "koji",
                 self.cwd,
-                "!cook private input",
+                prompt,
                 session,
                 self.emit,
                 writable=writable,
                 ask=self.ask,
                 model="test-model",
                 effort="high",
+                **options,
             )
 
     async def test_approval_turn_and_saved_ask(self):
         self.fake()
-        self.ask.return_value = "Allow turn"
         self.assertEqual(await self.turn(), (SID, "True True cook test-model high"))
         self.ask.assert_awaited_once()
-        self.assertIn("Allow turn", self.ask.await_args.args[1])
+        self.assertEqual(self.ask.await_args.args[1], ["Deny", "Allow once"])
         self.ask.reset_mock()
         self.ask.side_effect = ["Deny", "Allow once"]
-        self.assertEqual(await self.turn(SID), (SID, "False True cook test-model high"))
+        self.assertEqual(
+            await self.turn(SID, confirm_writes=False), (SID, "False True cook test-model high")
+        )
         self.assertEqual(self.ask.await_count, 2)
         self.assertNotIn("Allow turn", self.ask.await_args.args[1])
 
-    async def test_tool_free_chat(self):
+    async def test_decline_before_api(self):
+        self.ask.return_value = "Deny"
+        with self.assertRaisesRegex(RunnerError, "declined"):
+            await self.turn(network=True, windows_access=True)
+        self.assertIn("PowerShell", self.ask.await_args.args[0])
+
+    async def test_worker_sandbox_and_windows(self):
         self.fake()
-        self.assertEqual(await self.turn(writable=False), (SID, "chat"))
+        command = "echo 'one'; echo $(date)"
+        _, result = await self.turn(prompt=command, network=True, confirm_writes=False)
+        self.assertIn('sandbox_mode="workspace-write"', result)
+        self.assertIn("network_access=true", result)
+        self.assertTrue(result.endswith(command))
+        ps = "powershell.exe -Command Get-Date"
+        with patch("nightwire.windows.execute", return_value=(0, "today")) as execute:
+            _, result = await self.turn(
+                writable=False, prompt=ps, network=True, windows_access=True
+            )
+            self.assertIn('sandbox_mode="read-only"', result)
+            self.assertIn("network_access=false", result)
+            execute.assert_not_awaited()
+            self.assertEqual(
+                await self.turn(prompt=ps, windows_access=True, confirm_writes=False),
+                (SID, "today"),
+            )
+            execute.assert_awaited_once_with("Get-Date")
         self.ask.assert_not_awaited()
 
     async def test_thread_followup(self):

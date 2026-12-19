@@ -2,6 +2,7 @@
 
 import base64
 import json
+import shlex
 import sys
 import tempfile
 from pathlib import Path
@@ -30,28 +31,60 @@ def main():
     except (OSError, ValueError):
         send("error", reason="auth")
         return
-    writable = request["writable"]
+    # This interpreter serves one turn. Cover the Shell instances Koji creates
+    # for delegated workers too, retaining its process group and timeout handling.
+    original_run = Shell.run
+    mode = "workspace-write" if request["writable"] else "read-only"
+    network = str(request["network"]).lower()
+    windows_prefix = "powershell.exe -Command "
 
-    class ChatOnly(Responses):
+    def run(shell, command):
+        if request["windows_access"] and command.startswith(windows_prefix):
+            send("powershell", script=command.removeprefix(windows_prefix))
+            return json.loads(input())
+        policy = (
+            f"sandbox_workspace_write={{network_access={network}, "
+            f"writable_roots=[{json.dumps(str(shell.scratch))}], "
+            "exclude_tmpdir_env_var=true, exclude_slash_tmp=true}"
+        )
+        args = [
+            "codex",
+            "sandbox",
+            "-c",
+            f'sandbox_mode="{mode}"',
+            "-c",
+            policy,
+            "--",
+            "/bin/bash",
+            "--noprofile",
+            "--norc",
+            "-c",
+            command,
+        ]
+        return original_run(shell, "exec " + shlex.join(args))
+
+    Shell.run = run
+
+    class NightwireResponses(Responses):
         def create(self, instructions, items, tools, **kwargs):
-            return super().create(
-                "You are Koji in a chat-only session. You cannot run commands or inspect files.",
-                items,
-                [],
-                **kwargs,
-            )
+            instructions += f"\nBash runs in a {mode} sandbox. Network access is {network}."
+            if request["windows_access"]:
+                instructions += (
+                    " For Windows, start a Bash tool call with powershell.exe -Command "
+                    "followed by raw PowerShell script without outer quotes. "
+                    "It runs as the Windows user outside the sandbox."
+                )
+            return super().create(instructions, items, tools, **kwargs)
 
-    api = (Responses if writable else ChatOnly)(key)
+    api = NightwireResponses(key)
     if request["model"]:
         api.model = request["model"]
     cwd = Path.cwd()
     session = Session(cwd, key, session_id=request["session"])
     pending = []
-    strict = request["strict"]
+    strict = False
 
     def approve(command, *, mode=None):
-        if not writable:
-            return False
         if pending:
             send("commentary", text=pending.pop())
         send("approval", command=command, mode=mode, strict=strict)
@@ -64,11 +97,11 @@ def main():
             if agent.workflow:
                 send("error", reason="workflow")
                 return
-            strict = strict or session.ask or status == "executing"
+            strict = session.ask or status == "executing"
         agent.checkpoint = lambda status: session.save(agent, status, ask=strict)
         prompt = request["prompt"]
         explicit = None
-        if writable and not request["image"]:
+        if not request["image"]:
             command, _, task = prompt.partition(" ")
             if command in ("!agent", "!swarm", "!cook") and task.strip():
                 explicit = MODES[command[1:]]
@@ -86,9 +119,7 @@ def main():
         send("started", session=session.id)
         try:
             options = {"effort": request["effort"]} if request["effort"] else {}
-            answer = agent.ask(
-                prompt, modes=MODES if writable else None, explicit=explicit, **options
-            )
+            answer = agent.ask(prompt, modes=MODES, explicit=explicit, **options)
         except ApiError:
             send("error", reason="api")
             return

@@ -18,7 +18,7 @@ from .config import GENERAL, GENERAL_WRITE, Config
 from .controls import Card
 from .help import GUIDES, guide, matches
 from .maintenance import Maintenance
-from .manager import Manager, UserError
+from .manager import SHARED_PERMISSIONS, Manager, UserError
 from .media import Screenshot
 from .presentation import AttachmentError, last_answer, with_attachments
 from .presentation import chunks as chunks
@@ -301,7 +301,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 raise UserError("This directory contains or belongs to Nightwire's private state.")
             if write or (
                 write is None
-                and agent == "codex"
+                and agent in SHARED_PERMISSIONS
                 and project == "saved session"
                 and saved.cwd == Path.home().resolve() / "Projects"
                 and manager.codex_default() in ("ask", "write")
@@ -315,7 +315,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 write
                 if write is not None
                 else (
-                    agent == "codex"
+                    agent in SHARED_PERMISSIONS
                     and manager.codex_default() in ("ask", "write")
                     and GENERAL_WRITE in config.writable
                 )
@@ -346,7 +346,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         access = {} if write is None else {"mode": "write" if write else "read"}
         if agent == "koji":
             await send(
-                "**Koji** uses OpenAI API credits. Read-only chats have no tools. Writable chats ask before running host commands or delegating."
+                "**Koji** uses OpenAI API credits. Codex permissions apply to Koji and its workers. Delegation can incur additional charges."
             )
         if session:
             manager.bind(thread.id, agent, project, session=session, saved=saved, **access)
@@ -369,8 +369,8 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
     @tree.command(guild=scope, description="Start a conversation in a new thread.")
     @app_commands.describe(
         project="Leave blank for a chat in ~/Projects.",
-        agent="Defaults to Codex. Koji uses paid API credits. Read-only Koji chats have no tools.",
-        write="True permits automatic Codex edits across ~/Projects if granted. False forces read-only.",
+        agent="Defaults to Codex. Koji uses paid API credits.",
+        write="True permits automatic edits across ~/Projects if granted. False forces read-only.",
     )
     @app_commands.describe(name="Exact name for a new thread. Overrides the generated title.")
     async def ask(
@@ -410,7 +410,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         session="Paste a local UUID or 32-character Koji ID, or choose from recent sessions",
         agent="Optional provider filter",
         project="Optional project filter",
-        write="True permits automatic Codex edits if granted. False forces read-only. Omit to keep defaults.",
+        write="True permits automatic edits if granted. False forces read-only. Omit to keep defaults.",
     )
     @app_commands.describe(name="Exact name for a new thread. Overrides the generated title.")
     async def resume(
@@ -430,9 +430,9 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         description="Check or change edits in this thread while keeping the session and history.",
     )
     @app_commands.describe(
-        mode="Codex write runs automatically, ask prompts each turn, read disables edits. Omit to check.",
-        scope="Codex default changes new eligible chats and idle writable threads without overrides.",
-        network="With codex-default, allow internet access for all writable Codex threads from their next turn.",
+        mode="Codex and Koji write automatically, ask prompts each turn, read disables edits. Omit to check.",
+        scope="Codex and Koji share defaults for new chats and idle writable threads without overrides.",
+        network="With codex-default, allow internet access for writable Codex and Koji turns.",
         windows="Grant Windows PowerShell as your Windows user outside the workspace, including host networking.",
     )
     async def permissions(
@@ -446,7 +446,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         if await begin(interaction, "either" if default else "thread"):
             if network is not None and not default:
                 raise UserError(
-                    "Use scope:codex-default to set network access for all writable Codex threads."
+                    "Use scope:codex-default to set network access for all writable Codex and Koji threads."
                 )
             if windows is not None:
                 if network is not None or mode is not None:
@@ -459,11 +459,13 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             if default:
                 online = manager.codex_network(network)
                 if mode is None:
-                    result = f"Codex default · {manager.codex_default() or 'host settings'}"
+                    result = (
+                        f"Codex and Koji default · {manager.codex_default() or 'host settings'}"
+                    )
                 else:
                     result = manager.set_codex_default(mode)
-                result += f"\nNetwork for all writable Codex threads · **{'on' if online else 'off'}**. Active turns keep their current setting."
-                result += f"\nWindows PowerShell default · **{'on' if manager.codex_windows() else 'off'}** for writable Codex threads."
+                result += f"\nNetwork for all writable Codex and Koji threads · **{'on' if online else 'off'}**. Active turns keep their current setting."
+                result += f"\nWindows PowerShell default · **{'on' if manager.codex_windows() else 'off'}** for writable Codex and Koji threads."
             else:
                 result = manager.permissions(interaction.channel.id, mode)
             if windows is not None:

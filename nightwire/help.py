@@ -39,8 +39,8 @@ For API credits, check [Credit grants](https://platform.openai.com/settings/orga
         "Permissions and GPU",
         "permissions gpu",
         "write read network windows cuda access approve",
-        """In a **task thread**, check `/permissions` before changing access. For Codex, `/permissions mode:read` disables edits, `mode:ask` asks before each writable turn and `mode:write` permits automatic edits within host grants. General edits can cover **all of ~/Projects**.
-`/permissions scope:codex-default` checks defaults from either location. Adding `network:True` enables internet access for writable Codex turns. Windows access is a separate grant outside the Linux sandbox and includes host networking.
+        """In a **task thread**, check `/permissions` before changing access. For Codex and Koji, `/permissions mode:read` disables edits, `mode:ask` asks before each writable turn and `mode:write` permits automatic edits within host grants. General edits can cover **all of ~/Projects**.
+`/permissions scope:codex-default` checks defaults from either location. Adding `network:True` enables internet access for writable Codex and Koji turns. Windows access is a separate grant outside the Linux sandbox and includes host networking.
 `/gpu` tests CUDA in a disposable Codex shell. If it fails, compare with `nvidia-smi` in WSL.""",
     ),
     "handoff": (
@@ -76,9 +76,9 @@ In an idle **read-only thread**, `/schedule minutes:60 repeat:daily runs:7 promp
         "Koji API sessions",
         "",
         "koji-code cook agent swarm bash",
-        """Use `/ask agent:koji prompt:Explain attention` for chat or `/ask agent:koji write:True prompt:Check my tests` for tools in ~/Projects if enabled. Named projects use their own grants. Koji uses **paid OpenAI API credits**.
+        """Use `/ask agent:koji prompt:Check my tests`. Koji and its workers share Codex defaults and project grants. Check `/permissions scope:codex-default` or use `write:False` for read-only inspection. Koji and delegation use **paid OpenAI API credits**.
 
-Read-only Koji chats have no tools. In writable threads, approve Bash or delegation only if you trust the request. Commands run as the signed-in OS user with host file and network access. Try `!agent Find the bug`, `!swarm Review the repo` or `!cook Optimize the parser` as plain messages. Follow-ups queue.
+Bash uses the local `codex sandbox` command. Ask mode prompts once per writable turn. Saved Koji sessions with `--ask` still require individual approvals. Try `!agent Find the bug`, `!swarm Review the repo` or `!cook Optimize the parser` as plain messages. Follow-ups queue.
 
 Use `/sessions agent:koji`, `/resume session:<32-character ID>`, `/context` and `/handback`. Exit the terminal Koji client before resuming.""",
     ),

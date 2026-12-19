@@ -319,6 +319,52 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             await reopened.tasks[4]
             self.assertFalse(run.await_args.kwargs.get("network"))
 
+    async def test_koji_resume_inherits_default_and_keeps_explicit_read(self):
+        from nightwire.history import SavedSession
+
+        self.enable_general()
+        m = self.manager
+        m.set_codex_default("write")
+        saved = SavedSession("ab" * 16, "koji", self.projects)
+        with patch("nightwire.history.locate", return_value=saved):
+            await self.resume(self.i, saved.id)
+            self.assertEqual(m.permission_mode(m._thread(4)), "write")
+            await self.resume(self.i, saved.id, write=False)
+            await self.resume(self.i, saved.id)
+            self.assertEqual(m.permission_mode(m._thread(4)), "read")
+
+    async def test_koji_inherits_codex_permissions(self):
+        self.enable_general()
+        m = self.manager
+        m.set_codex_default("write")
+        m.codex_network(True)
+        with patch("nightwire.windows.probe", return_value=True):
+            await m.set_windows(None, True)
+        ask = self.client.tree.get_command("ask", guild=self.client.guild_scope).callback
+        with patch("nightwire.koji_runner.run", return_value=("ac" * 16, "ok")) as run:
+            await ask(self.i, "edit", agent="koji", name="automatic")
+            await m.tasks[4]
+            options = run.await_args.kwargs
+            self.assertTrue(
+                options["writable"] and options["network"] and options["windows_access"]
+            )
+            self.assertFalse(options["confirm_writes"])
+            self.assertNotIn("steering", options)
+            self.assertNotIn("MCP", run.await_args.args[2])
+            m.set_codex_default("ask")
+            self.assertEqual(m.permission_mode(m._thread(4)), "ask")
+            await m.set_windows(4, False)
+            await m.reply(4, "again", AsyncMock())
+            await m.tasks[4]
+            self.assertTrue(run.await_args.kwargs["confirm_writes"])
+            self.assertFalse(run.await_args.kwargs.get("windows_access"))
+            m.permissions(4, "read")
+            m.set_codex_default("write")
+            await m.reply(4, "inspect", AsyncMock())
+            await m.tasks[4]
+            self.assertFalse(run.await_args.kwargs["writable"])
+            self.assertFalse(run.await_args.kwargs.get("network"))
+
     async def test_ask_defaults_to_auto_write_but_supports_opt_out(self):
         self.enable_general()
         m = self.manager

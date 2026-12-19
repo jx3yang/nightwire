@@ -9,7 +9,7 @@ import sys
 from contextlib import suppress
 from pathlib import Path
 
-from . import runners
+from . import gpu, runners, windows
 
 ERRORS = {
     "missing": "Install a trusted koji-code checkout at ~/Projects/koji-code.",
@@ -33,13 +33,27 @@ async def run(
     *,
     writable,
     ask,
-    strict=False,
+    confirm_writes=True,
+    network=False,
+    windows_access=False,
     model=None,
     effort=None,
     image_path=None,
 ):
     if session and not re.fullmatch("[a-f0-9]{32}", session):
         raise runners.RunnerError("Invalid Koji session ID.")
+    network = bool(writable and network)
+    windows_access = bool(writable and windows_access)
+    if writable and confirm_writes:
+        question = (
+            "Allow Koji and its workers to run commands and edit this workspace for this turn?"
+        )
+        if network:
+            question += " This includes internet access."
+        if windows_access:
+            question += " Includes Windows PowerShell as your Windows user outside the sandbox."
+        if await ask(question, ["Deny", "Allow once"]) != "Allow once":
+            raise runners.RunnerError("Writable turn declined.")
     args = [
         sys.executable,
         "-I",
@@ -48,20 +62,21 @@ async def run(
         str(Path(__file__).with_name("koji_bridge.py").resolve()),
     ]
     env = runners.environment()
+    gpu.configure(env)
     if os.environ.get("XDG_STATE_HOME"):
         env["XDG_STATE_HOME"] = os.environ["XDG_STATE_HOME"]
     try:
         proc, lifetime = await runners._spawn(args, cwd, env)
     except OSError as exc:
         raise runners.RunnerError(FAILURE) from exc
-    approved = False
     current = answer = None
     try:
         request = dict(
             prompt=prompt,
             session=session,
             writable=writable,
-            strict=strict,
+            network=network,
+            windows_access=windows_access,
             model=model,
             effort=effort,
             image=str(image_path) if image_path else None,
@@ -80,21 +95,29 @@ async def run(
                 await emit("Koji · Thinking…")
             elif kind == "commentary":
                 await emit(runners.Commentary(event["text"]))
-            elif kind == "approval" and writable and current:
-                mode = event["mode"]
-                choices = ["Deny", "Allow once"]
-                if not strict and not event["strict"]:
-                    choices.append("Allow turn")
-                allowed = approved and len(choices) == 3
-                if not allowed:
-                    label = f"Delegate to {mode}" if mode else "Run Bash"
+            elif kind == "powershell" and windows_access and current:
+                script = event["script"]
+                if not script.strip() or len(script) > windows.MAX_SCRIPT or "\x00" in script:
+                    raise runners.RunnerError("Invalid PowerShell script.")
+                try:
+                    code, output = await windows.execute(script)
+                except (OSError, UnicodeError) as exc:
+                    raise runners.RunnerError(
+                        "Windows PowerShell unavailable or timed out."
+                    ) from exc
+                result = dict(exit_code=code, output=output, timed_out=False)
+                proc.stdin.write(json.dumps(result).encode() + b"\n")
+                await proc.stdin.drain()
+            elif kind == "approval" and current:
+                allowed = True
+                if event["strict"]:
+                    mode = event["mode"]
+                    label = f"Delegate to {mode}" if mode else "Run command"
                     decision = await ask(
-                        f"{label}? Koji runs as your OS user with host file and network access. "
-                        "Delegation can incur additional API charges.\n\n" + event["command"],
-                        choices,
+                        f"{label}? Saved Koji session requires approval.\n\n" + event["command"],
+                        ["Deny", "Allow once"],
                     )
-                    approved = decision == "Allow turn" and decision in choices
-                    allowed = approved or decision == "Allow once"
+                    allowed = decision == "Allow once"
                 proc.stdin.write(b"yes\n" if allowed else b"no\n")
                 await proc.stdin.drain()
                 await emit("Koji · Working…" if allowed else "Koji · Tool denied")

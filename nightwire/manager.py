@@ -16,6 +16,7 @@ from .state import PERSONAS, UserError
 from .steering import Steering
 
 log = logging.getLogger(__name__)
+SHARED_PERMISSIONS = ("codex", "koji")
 
 
 async def deliver(send, method, *args):
@@ -144,11 +145,11 @@ class Manager(Backlog):
         if enabled:
             if self.db.execute(
                 """SELECT 1 FROM backlog b JOIN threads t ON b.tid=t.id
-                   WHERE t.owner=? AND t.agent='codex' AND t.writable=1 LIMIT 1""",
+                   WHERE t.owner=? AND t.agent IN ('codex','koji') AND t.writable=1 LIMIT 1""",
                 (key[0],),
             ).fetchone():
                 raise UserError(
-                    "Wait for queued writable Codex replies to finish before enabling network access."
+                    "Wait for queued writable Codex or Koji replies to finish before enabling network access."
                 )
             self.db.execute("INSERT INTO codex_network VALUES (?,?,?)", key)
         else:
@@ -169,8 +170,8 @@ class Manager(Backlog):
         return bool(row and row[0])
 
     async def set_windows(self, tid, enabled):
-        if tid is not None and self._thread(tid)["agent"] != "codex":
-            raise UserError("Windows PowerShell is available only for Codex threads.")
+        if tid is not None and self._thread(tid)["agent"] not in SHARED_PERMISSIONS:
+            raise UserError("Windows PowerShell is available only for Codex and Koji threads.")
         if enabled and not await windows.probe():
             raise UserError(
                 "Windows PowerShell did not respond. Check WSL interop in the terminal that launches Nightwire. Settings unchanged."
@@ -179,18 +180,20 @@ class Manager(Backlog):
             raise UserError("Wait for maintenance to finish.")
         if tid is not None:
             row = self._thread(tid)
-            if row["agent"] != "codex" or (enabled and not row["writable"]):
-                raise UserError("Choose an authorized writable Codex thread first.")
+            if row["agent"] not in SHARED_PERMISSIONS or (enabled and not row["writable"]):
+                raise UserError("Choose an authorized writable Codex or Koji thread first.")
         if (
             enabled
             and self.db.execute(
                 """SELECT 1 FROM backlog b JOIN threads t ON b.tid=t.id
-               WHERE t.owner=? AND t.agent='codex' AND t.writable=1
+               WHERE t.owner=? AND t.agent IN ('codex','koji') AND t.writable=1
                  AND (? IS NULL OR t.id=?) LIMIT 1""",
                 (str(self.config.owner_id), tid, tid),
             ).fetchone()
         ):
-            raise UserError("Resolve queued writable Codex replies before granting Windows access.")
+            raise UserError(
+                "Resolve queued writable Codex or Koji replies before granting Windows access."
+            )
         scope = self.windows_scope()
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -215,7 +218,7 @@ class Manager(Backlog):
 
     def set_codex_default(self, mode):
         if mode not in ("read", "ask", "write"):
-            raise UserError("Choose read, ask or write for the Codex default.")
+            raise UserError("Choose read, ask or write for the Codex and Koji default.")
         if self.closed or self.draining:
             raise UserError("Wait for maintenance to finish.")
         cfg = self.config
@@ -226,7 +229,7 @@ class Manager(Backlog):
         updated = skipped = 0
         rows = self.db.execute(
             """SELECT id FROM threads LEFT JOIN codex_modes ON tid=id
-               WHERE owner=? AND agent='codex' AND writable=1 AND COALESCE(explicit,0)=0""",
+               WHERE owner=? AND agent IN ('codex','koji') AND writable=1 AND COALESCE(explicit,0)=0""",
             (str(cfg.owner_id),),
         ).fetchall()
         for row in rows:
@@ -244,7 +247,7 @@ class Manager(Backlog):
             else ""
         )
         return (
-            f"Codex default **{mode}** for new eligible chats. Updated {updated} writable threads. "
+            f"Codex and Koji default **{mode}** for new eligible chats. Updated {updated} writable threads. "
             f"Read-only threads and individual overrides unchanged.{scope}"
             + (
                 f" Skipped {skipped} busy or unavailable threads. Retry when idle."
@@ -256,7 +259,7 @@ class Manager(Backlog):
     def permission_mode(self, row):
         if not row["writable"]:
             return "read"
-        if row["agent"] == "codex":
+        if row["agent"] in SHARED_PERMISSIONS:
             stored = self.db.execute(
                 "SELECT mode FROM codex_modes WHERE tid=?", (row["id"],)
             ).fetchone()
@@ -267,14 +270,12 @@ class Manager(Backlog):
         return "ask" if row["project"] in self.config.interactive else "write"
 
     def access_label(self, row):
-        if row["agent"] == "koji":
-            return "host tools · approval required" if row["writable"] else "chat only · tools off"
         label = {
             "read": "read-only",
             "ask": "ask · approval required",
             "write": "write · automatic",
         }[self.permission_mode(row)]
-        if row["agent"] == "codex" and row["writable"]:
+        if row["agent"] in SHARED_PERMISSIONS and row["writable"]:
             network = self.active_network.get(int(row["id"]))
             if network is None:
                 network = self.codex_network()
@@ -284,7 +285,7 @@ class Manager(Backlog):
                 self.active_windows[tid] if tid in self.active_windows else self.codex_windows(tid)
             )
             label += " · Windows on" if host else " · Windows off"
-        if row["agent"] == "codex" and gpu.available():
+        if row["agent"] in SHARED_PERMISSIONS and gpu.available():
             label += " · GPU passthrough configured"
         return label
 
@@ -293,8 +294,8 @@ class Manager(Backlog):
         project, cwd = row["project"], Path(row["cwd"])
         key = (str(tid),)
         if mode is not None:
-            if mode == "ask" and row["agent"] != "codex":
-                raise UserError("Ask mode is available for Codex threads.")
+            if mode == "ask" and row["agent"] not in SHARED_PERMISSIONS:
+                raise UserError("Ask mode is available for Codex and Koji threads.")
             if mode not in ("read", "ask", "write"):
                 raise UserError("Choose read or write.")
             if self.draining or tid in self.tasks or self.pending_count(tid):
@@ -326,7 +327,7 @@ class Manager(Backlog):
                     "UPDATE threads SET project=?, writable=? WHERE id=? AND owner=?",
                     (project, write, str(tid), str(self.config.owner_id)),
                 )
-                if row["agent"] != "codex":
+                if row["agent"] not in SHARED_PERMISSIONS:
                     self.db.execute("DELETE FROM codex_modes WHERE tid=?", key)
                 else:
                     self.db.execute(
@@ -336,8 +337,6 @@ class Manager(Backlog):
                 self._thread(tid)
         row = self._thread(tid)
         scope = "all of ~/Projects" if cwd == Path.home().resolve() / "Projects" else project
-        if row["agent"] == "koji" and not row["writable"]:
-            return f"Koji · **Chat only** · {scope}. Use /permissions mode:write for host tools with approval."
         if not row["writable"]:
             return f"**Read-only** · {scope}. Use /permissions mode:write to enable edits here."
         approval = self.access_label(row)
@@ -439,7 +438,7 @@ class Manager(Backlog):
         if mode is not None and project in self.config.writable:
             self.permissions(thread_id, mode, explicit=True)
         elif (
-            agent == "codex"
+            agent in SHARED_PERMISSIONS
             and project in self.config.writable
             and (default := self.codex_default())
         ):
@@ -580,15 +579,16 @@ class Manager(Backlog):
         async def invoke(agent, text, previous, writable):
             work = object()
             options = {"writable": writable}
-            if agent == "codex" and writable and self.active_network.get(tid):
+            if agent in SHARED_PERMISSIONS and writable and self.active_network.get(tid):
                 options["network"] = True
-            if agent == "codex" and writable and self.active_windows.get(tid):
+            if agent in SHARED_PERMISSIONS and writable and self.active_windows.get(tid):
                 options["windows_access"] = True
-                text = (
-                    "For requested Windows host operations, use the nightwire_windows "
-                    "MCP powershell tool. It runs as the Windows user. "
-                    "Do not return credentials or secrets.\n\n" + text
-                )
+                if agent == "codex":
+                    text = (
+                        "For requested Windows host operations, use the nightwire_windows "
+                        "MCP powershell tool. It runs as the Windows user. "
+                        "Do not return credentials or secrets.\n\n" + text
+                    )
             if image_path:
                 options["image_path"] = image_path
             runner = runners.run
@@ -606,7 +606,6 @@ class Manager(Backlog):
                 runner = interactive.run
                 if agent == "koji":
                     runner = koji_runner.run
-                    options["strict"] = row["project"] in self.config.interactive
 
                 async def ask(question, choices):
                     self.power.busy(work, False)
@@ -632,7 +631,7 @@ class Manager(Backlog):
                             self.power.busy(work, True)
 
                 options["ask"] = ask
-                if agent == "codex":
+                if agent in SHARED_PERMISSIONS:
                     options["confirm_writes"] = confirm
                 if tid in self.live:
                     options["steering"] = self.live[tid]
@@ -734,16 +733,12 @@ class Manager(Backlog):
                 self.started[tid] = monotonic()
                 # Keep one policy for the whole turn, including live follow-ups.
                 self.active_network[tid] = bool(
-                    writable and row["agent"] == "codex" and self.codex_network()
+                    writable and row["agent"] in SHARED_PERMISSIONS and self.codex_network()
                 )
                 self.active_windows[tid] = bool(
-                    writable and row["agent"] == "codex" and self.codex_windows(tid)
+                    writable and row["agent"] in SHARED_PERMISSIONS and self.codex_windows(tid)
                 )
-                mode = (
-                    self.access_label(row)
-                    if writable
-                    else ("chat only · tools off" if row["agent"] == "koji" else "read-only")
-                )
+                mode = self.access_label(row) if writable else "read-only"
                 if hasattr(type(send), "identity"):
                     send.identity(row["agent"], prefs["strategy"], row["cwd"])
                 if (
@@ -834,7 +829,7 @@ class Manager(Backlog):
             if row["writable"]
             and prefs["strategy"] != "compare"
             and prefs["persona"] not in ("reviewer", "architect")
-            else ("chat only · tools off" if row["agent"] == "koji" else "read-only")
+            else "read-only"
         )
         live = self.live.get(thread_id)
         if live and not (live.disabled or live.paused or self.draining):
