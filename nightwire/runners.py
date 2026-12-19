@@ -36,7 +36,7 @@ MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.:+/\[\]-]{0,127}")
 
 def effort_levels(agent):
     common = {"low", "medium", "high", "xhigh"}
-    return common | ({"minimal", "none"} if agent == "codex" else {"max", "ultracode"})
+    return common | ({"minimal", "none"} if agent in ("codex", "koji") else {"max", "ultracode"})
 
 
 def _command(
@@ -134,6 +134,14 @@ def _progress(event: dict) -> str | None:
     return None
 
 
+def environment():
+    # A relative PATH entry could run an executable supplied by the project.
+    paths = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    env = {k: os.environ[k] for k in ("HOME", "LANG", "LC_ALL") if k in os.environ}
+    env["PATH"] = os.pathsep.join(p for p in paths if os.path.isabs(p)) or os.defpath
+    return env
+
+
 async def _spawn(args, cwd, env):
     reader = writer = None
     try:
@@ -208,10 +216,7 @@ async def run(
                 )
                 + "\n"
             )
-    # A relative PATH entry could run an executable supplied by the project.
-    paths = os.environ.get("PATH", os.defpath).split(os.pathsep)
-    env = {k: os.environ[k] for k in ("HOME", "LANG", "LC_ALL") if k in os.environ}
-    env["PATH"] = os.pathsep.join(p for p in paths if os.path.isabs(p)) or os.defpath
+    env = environment()
     if agent == "codex":
         gpu.configure(env)
     if agent == "codex" and writable and windows_access:

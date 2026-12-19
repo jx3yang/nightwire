@@ -70,6 +70,16 @@ In an idle **read-only thread**, `/schedule minutes:60 repeat:daily runs:7 promp
 `/avatar` previews the icon. `apply:True` changes it everywhere.
 `/help topic:status` explains model, effort, context and account usage.""",
     ),
+    "koji": (
+        "Koji API sessions",
+        "",
+        "koji-code cook agent swarm bash",
+        """Use `/ask agent:koji prompt:Explain attention` for chat or `/ask agent:koji write:True prompt:Check my tests` for tools in ~/Projects if enabled. Named projects use their own grants. Koji uses **paid OpenAI API credits**.
+
+Read-only Koji chats have no tools. In writable threads, approve Bash or delegation only if you trust the request. Commands run as the signed-in OS user with host file and network access. Try `!agent Find the bug`, `!swarm Review the repo` or `!cook Optimize the parser` as plain messages. Follow-ups queue.
+
+Use `/sessions agent:koji`, `/resume session:<32-character ID>`, `/context` and `/handback`. Exit the terminal Koji client before resuming.""",
+    ),
     "audio": (
         "Audio and attachments",
         "resend",

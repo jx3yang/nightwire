@@ -1,6 +1,6 @@
 # Nightwire
 
-Talk to local Codex and Claude Code sessions from a private Discord channel. Start one thread per task. You can have several going at once, including multiple conversations with the same agent.
+Talk to local Codex, Claude Code and Koji sessions from a private Discord channel. Start one thread per task. You can have several going at once, including multiple conversations with the same agent.
 
 ![Simulated Nightwire demo showing how to browse saved Codex sessions with /sessions, resume one in a Discord thread and ask a follow-up question.](docs/nightwire-demo.gif)
 
@@ -35,6 +35,16 @@ cd ~/Projects/nightwire
 The launcher tests a private snapshot on first use. Later launches reuse the last healthy release. It uses the existing virtual environment or creates one with Python 3.11+ and venv on Linux/macOS. The wizard asks for the three Discord IDs and reads the bot token with hidden input. Wait for “Connected to Discord”. The machine needs to stay awake and online.
 
 The wizard writes `~/.config/nightwire/config.toml` and optionally `~/.config/nightwire/token` with owner-only permissions. You can supply `DISCORD_TOKEN` instead. Edit the config directly after setup. Restart to apply changes. Run `.venv/bin/nightwire doctor` for local checks.
+
+## Koji
+
+Use a trusted [koji-code](https://github.com/jx3yang/koji-code) checkout at `~/Projects/koji-code`. Run `~/Projects/koji-code/koji-code auth` once in a terminal, then `~/Projects/koji-code/koji-code doctor`. **Koji uses paid OpenAI API credits independently of your Codex subscription.** Nightwire starts an isolated Python process that imports your local Koji code on each turn. Changes to that checkout take effect immediately. Only grant write access to it if you trust the agent to change your harness.
+
+- `/ask agent:koji prompt:Explain this algorithm` starts a tool-free conversation. Include a screenshot or text attachment to give it context.
+- `/ask agent:koji write:True prompt:Check the tests in nightwire` enables tools if general edits are granted. For a named project, select the project and use its configured permissions. Use `/permissions mode:write` to enable tools on an eligible idle thread.
+- **Koji Bash runs as your OS user and can access files and the network outside the project.** Inspect each command or delegation before approving. **Allow turn** covers subsequent commands and delegations in that turn. Interactive grants and checkpoints saved with Koji’s `--ask` require individual decisions.
+- Ask naturally or send a plain text message starting with `!agent `, `!swarm ` or `!cook ` in a writable thread with the default persona. Koji chooses worker models and effort for its native modes. Nightwire’s separate `/swarm lead:koji` pairs Koji with Codex. Compare and reviewer roles have no Koji tools.
+- Replies queue while busy. Use `/stop` to cancel, `/tune` to choose a model or effort, and `/context` for saved API token totals. Exit the terminal session first. Use `/sessions agent:koji`, `/resume session:<32-character ID>` or `/handback`. Finish interrupted delegated workflows in Koji’s terminal before reconnecting. The worker uses the saved API key file and the default state directory or its own `XDG_STATE_HOME`.
 
 ## Automatic project discovery
 

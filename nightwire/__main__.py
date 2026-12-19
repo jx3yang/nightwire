@@ -10,7 +10,7 @@ from pathlib import Path
 import aiohttp
 import discord
 
-from . import config, diagnostics, gpu
+from . import config, diagnostics, gpu, koji_runner
 from .discord_bot import create_client
 from .manager import Manager
 from .setup import setup
@@ -22,6 +22,9 @@ def doctor(path):
     agents = [name for name in ("codex", "claude") if shutil.which(name)]
     for name in ("codex", "claude"):
         print(f"{name} — {shutil.which(name) or 'missing'}")
+    if koji_runner.installed():
+        agents.append("koji")
+        print("koji — checkout present")
     settings = config.load(path)
     if settings.discovery and not settings.projects:
         print("No Git projects yet. Watching ~/Projects for new checkouts.")

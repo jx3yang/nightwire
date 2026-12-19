@@ -25,7 +25,7 @@ from .presentation import chunks as chunks
 from .recovery import Inbox
 
 log = logging.getLogger(__name__)
-Agent = Literal["claude", "codex"]
+Agent = Literal["claude", "codex", "koji"]
 
 
 def private_parent(channel, config: Config) -> bool:
@@ -344,6 +344,10 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         await thread.add_user(i.user)
         send = Card(thread, config, manager, notify=notify)
         access = {} if write is None else {"mode": "write" if write else "read"}
+        if agent == "koji":
+            await send(
+                "**Koji** uses OpenAI API credits. Read-only chats have no tools. Writable chats ask before running host commands or delegating."
+            )
         if session:
             manager.bind(thread.id, agent, project, session=session, saved=saved, **access)
             mode = manager.access_label(manager._thread(thread.id))
@@ -365,7 +369,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
     @tree.command(guild=scope, description="Start a conversation in a new thread.")
     @app_commands.describe(
         project="Leave blank for a chat in ~/Projects.",
-        agent="Defaults to Codex.",
+        agent="Defaults to Codex. Koji uses paid API credits. Read-only Koji chats have no tools.",
         write="True permits automatic Codex edits across ~/Projects if granted. False forces read-only.",
     )
     @app_commands.describe(name="Exact name for a new thread. Overrides the generated title.")
@@ -403,7 +407,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         guild=scope, description="Connect a saved session. Close the terminal agent first."
     )
     @app_commands.describe(
-        session="Paste a full local session UUID or choose from recent sessions",
+        session="Paste a local UUID or 32-character Koji ID, or choose from recent sessions",
         agent="Optional provider filter",
         project="Optional project filter",
         write="True permits automatic Codex edits if granted. False forces read-only. Omit to keep defaults.",
@@ -477,7 +481,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             return []
         await client.refresh_projects()
         agent, project = i.namespace.agent or "codex", i.namespace.project
-        if agent not in ("codex", "claude"):
+        if agent not in icons.AGENTS:
             return []
         aliases = {
             path: name for name, path in config.projects.items() if not project or name == project

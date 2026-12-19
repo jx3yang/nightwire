@@ -4,7 +4,7 @@ import struct
 import zlib
 from functools import lru_cache
 
-AGENTS = {"codex": "🔷 Codex", "claude": "🔶 Claude"}
+AGENTS = {"codex": "🔷 Codex", "claude": "🔶 Claude", "koji": "🟣 Koji"}
 
 
 # Background gradient, foreground and a four-point star. Coordinates use a 128px canvas.

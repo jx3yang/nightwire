@@ -94,12 +94,20 @@ def _snapshot(path, agent):
 
 
 def context_line(agent, sid, cwd, detail=True):
-    title = "Codex" if agent == "codex" else "Claude"
-    if not history._valid(sid):
+    title = agent.title()
+    if not history._valid(sid, agent):
         return f"{title} · Context pending the first saved turn."
     try:
         for path in history._paths(agent, Path(cwd), sid):
             if history._directory(path, agent, sid) != Path(cwd):
+                continue
+            if agent == "koji":
+                if path.stat().st_size > 16 * 1024 * 1024:
+                    return "Koji · Checkpoint too large for usage inspection."
+                data = json.loads(path.read_bytes()).get("usage", {})
+                incoming, outgoing = data.get("input_tokens"), data.get("output_tokens")
+                if _count(incoming) and _count(outgoing):
+                    return f"Koji · API session total · {incoming:,} input · {outgoing:,} output tokens"
                 continue
             snapshot = _snapshot(path, agent)
             if snapshot:

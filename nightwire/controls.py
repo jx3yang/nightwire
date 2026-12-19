@@ -82,7 +82,9 @@ class Card(TurnCard):
         self.started_ns = time_ns()
         self.agent = agent
         self.title = (
-            AGENTS[agent] if strategy == "solo" else f"🔷 Codex + 🔶 Claude · {strategy.title()}"
+            AGENTS[agent]
+            if strategy == "solo"
+            else f"{AGENTS[agent]} + {AGENTS['claude' if agent == 'codex' else 'codex']} · {strategy.title()}"
         )
         self.answer_heading = f"**{self.title}**\n" if strategy == "solo" else ""
 

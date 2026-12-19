@@ -10,6 +10,7 @@ from pathlib import Path
 
 import discord
 
+from . import koji_runner
 from .state import UserError
 
 log = logging.getLogger(__name__)
@@ -71,7 +72,10 @@ class Maintenance:
         seconds = int(time.monotonic() - self.started)
         live = "supervised" if self.control else "standalone"
         db = "OK" if manager.db.execute("SELECT 1").fetchone()[0] == 1 else "error"
-        agents = ", ".join(a for a in ("codex", "claude") if shutil.which(a)) or "none found"
+        available = [a for a in ("codex", "claude") if shutil.which(a)]
+        if koji_runner.installed():
+            available.append("koji")
+        agents = ", ".join(available) or "none found"
         state = f"{ACTIONS[self.action]} pending" if self.action else "Online"
         return (
             f"**Nightwire · {state}** · {live}\n"

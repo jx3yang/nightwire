@@ -2,6 +2,7 @@
 
 import asyncio
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -23,7 +24,9 @@ class Session:
         return f"{stamp:%Y-%m-%d %H:%M UTC} · …{self.id[-10:]}"
 
 
-def _valid(value: str) -> bool:
+def _valid(value: str, agent: str | None = None) -> bool:
+    if agent == "koji":
+        return isinstance(value, str) and bool(re.fullmatch("[a-f0-9]{32}", value))
     try:
         return isinstance(value, str) and str(UUID(value)) == value
     except ValueError:
@@ -56,7 +59,11 @@ def codex_busy(agent, sid):
 
 
 def _paths(agent: str, cwd: Path | None, target: str | None):
-    if agent == "codex":
+    if agent == "koji":
+        root = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state") / "koji-code"
+        folder = hashlib.sha256(os.fsencode(cwd)).hexdigest() if cwd else "*"
+        pattern = f"{folder}/{target or '*'}.json"
+    elif agent == "codex":
         root = Path.home() / ".codex" / "sessions"
         pattern = f"????/??/??/rollout-*-{target or '*'}.jsonl"
     else:
@@ -73,6 +80,11 @@ def _paths(agent: str, cwd: Path | None, target: str | None):
         try:
             if path.resolve(strict=True) != path or not path.is_file():
                 continue
+            if agent == "koji" and any(
+                info.st_uid != os.getuid() or info.st_mode & 0o077
+                for info in (path.parent.stat(), path.stat())
+            ):
+                continue
             yield path
         except (OSError, RuntimeError):
             continue
@@ -88,6 +100,21 @@ class SavedSession:
 def _directory(path: Path, agent: str, sid: str) -> Path | None:
     # Read only a bounded header. Never forward transcript contents to Discord.
     with path.open("rb") as f:
+        if agent == "koji":
+            # Session.save writes metadata before the potentially very large history.
+            header, separator, _ = f.read(32768).partition(b', "history":')
+            if not separator:
+                return None
+            meta = json.loads(header + b"}")
+            if meta.get("version") != 1 or not isinstance(meta.get("cwd"), str):
+                return None
+            cwd = Path(meta["cwd"])
+            if (
+                cwd.is_absolute()
+                and hashlib.sha256(os.fsencode(cwd)).hexdigest() == path.parent.name
+            ):
+                return cwd
+            return None
         for _ in range(64):
             line = f.readline(1024 * 1024)
             if not line or len(line) >= 1024 * 1024 or f.tell() > 2 * 1024 * 1024:
@@ -138,8 +165,12 @@ def _locate(sid: str, agent: str | None) -> SavedSession:
 
 async def locate(session_id: str, agent: str | None = None) -> SavedSession:
     sid = session_id.strip().removeprefix("`").removesuffix("`").lower()
-    if not _valid(sid) or agent not in (None, "codex", "claude"):
-        raise ValueError("Paste a full session UUID, including the hyphens.")
+    if agent is None and _valid(sid, "koji"):
+        agent = "koji"
+    if not _valid(sid, agent) or agent not in (None, "codex", "claude", "koji"):
+        raise ValueError(
+            "Paste a full session UUID, including the hyphens, or a 32-character Koji ID."
+        )
     return await asyncio.to_thread(_locate, sid, agent)
 
 
@@ -147,7 +178,7 @@ def _scan(
     agent: str, directories: set[Path] | None, limit: int | None, query: str = ""
 ) -> list[Session]:
     if (
-        agent not in ("codex", "claude")
+        agent not in ("codex", "claude", "koji")
         or (limit is not None and limit < 1)
         or directories == set()
     ):
@@ -156,7 +187,7 @@ def _scan(
     cwd = next(iter(directories)) if directories and len(directories) == 1 else None
     for path in _paths(agent, cwd, None):
         sid = path.stem[-36:] if agent == "codex" else path.stem
-        if query not in sid or not _valid(sid):
+        if query not in sid or not _valid(sid, agent):
             continue
         try:
             candidates.append((path.stat().st_mtime, sid, path))
@@ -200,8 +231,10 @@ async def resolve(agent: str, cwd: Path, session_id: str) -> str:
 
 def handback(agent: str, session_id: str) -> str:
     """Generate a command to run from the project folder. No shell evaluation."""
-    if agent not in ("codex", "claude") or not _valid(session_id):
+    if agent not in ("codex", "claude", "koji") or not _valid(session_id, agent):
         raise ValueError("No valid session to hand back.")
+    if agent == "koji":
+        return f"~/Projects/koji-code/koji-code resume {session_id}"
     prefix = "codex resume" if agent == "codex" else "claude --resume"
     return f"{prefix} {session_id}"
 

@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
 
-from . import gpu, history, icons, runners, windows
+from . import gpu, history, icons, koji_runner, runners, windows
 from .backlog import Backlog, Send
 from .config import GENERAL, GENERAL_WRITE, Config
 from .history import SavedSession
@@ -267,6 +267,8 @@ class Manager(Backlog):
         return "ask" if row["project"] in self.config.interactive else "write"
 
     def access_label(self, row):
+        if row["agent"] == "koji":
+            return "host tools · approval required" if row["writable"] else "chat only · tools off"
         label = {
             "read": "read-only",
             "ask": "ask · approval required",
@@ -334,6 +336,8 @@ class Manager(Backlog):
                 self._thread(tid)
         row = self._thread(tid)
         scope = "all of ~/Projects" if cwd == Path.home().resolve() / "Projects" else project
+        if row["agent"] == "koji" and not row["writable"]:
+            return f"Koji · **Chat only** · {scope}. Use /permissions mode:write for host tools with approval."
         if not row["writable"]:
             return f"**Read-only** · {scope}. Use /permissions mode:write to enable edits here."
         approval = self.access_label(row)
@@ -407,7 +411,7 @@ class Manager(Backlog):
                 cwd = saved.cwd
             if cwd != saved.cwd:
                 raise UserError("Project does not match the saved session.")
-        if self.closed or agent not in ("claude", "codex") or cwd is None:
+        if self.closed or agent not in icons.AGENTS or cwd is None:
             raise UserError("Check the agent and project name.")
         if strategy not in ("solo", "review", "compare"):
             raise UserError("Unknown strategy.")
@@ -591,10 +595,18 @@ class Manager(Backlog):
             if agent == lead:
                 options.update({k: prefs[k] for k in ("model", "effort") if prefs[k]})
             confirm = writable and self.permission_mode(row) == "ask"
-            if row["project"] in self.config.interactive or tid in self.live or confirm:
+            if (
+                agent == "koji"
+                or row["project"] in self.config.interactive
+                or tid in self.live
+                or confirm
+            ):
                 from . import interactive
 
                 runner = interactive.run
+                if agent == "koji":
+                    runner = koji_runner.run
+                    options["strict"] = row["project"] in self.config.interactive
 
                 async def ask(question, choices):
                     self.power.busy(work, False)
@@ -727,7 +739,11 @@ class Manager(Backlog):
                 self.active_windows[tid] = bool(
                     writable and row["agent"] == "codex" and self.codex_windows(tid)
                 )
-                mode = self.access_label(row) if writable else "read-only"
+                mode = (
+                    self.access_label(row)
+                    if writable
+                    else ("chat only · tools off" if row["agent"] == "koji" else "read-only")
+                )
                 if hasattr(type(send), "identity"):
                     send.identity(row["agent"], prefs["strategy"], row["cwd"])
                 if (
@@ -818,7 +834,7 @@ class Manager(Backlog):
             if row["writable"]
             and prefs["strategy"] != "compare"
             and prefs["persona"] not in ("reviewer", "architect")
-            else "read-only"
+            else ("chat only · tools off" if row["agent"] == "koji" else "read-only")
         )
         live = self.live.get(thread_id)
         if live and not (live.disabled or live.paused or self.draining):
