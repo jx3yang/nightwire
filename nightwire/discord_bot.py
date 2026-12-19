@@ -58,6 +58,7 @@ class NightwireClient(discord.Client):
         self.disconnects = 0
         self.reconnecting = False
         self.catchup = None
+        self.watchdog = None
         self.power_task = None
 
     async def setup_hook(self):
@@ -67,6 +68,7 @@ class NightwireClient(discord.Client):
         self.clock = asyncio.create_task(self.poll())
         self.sweeper = asyncio.create_task(self.watch_threads())
         self.catchup = asyncio.create_task(self.inbox.watch())
+        self.watchdog = asyncio.create_task(self.inbox.watchdog())
         self.power_task = asyncio.create_task(self.manager.power.watch())
 
     async def on_raw_thread_delete(self, payload: discord.RawThreadDeleteEvent):
@@ -151,6 +153,7 @@ class NightwireClient(discord.Client):
                 self.clock,
                 self.sweeper,
                 self.catchup,
+                self.watchdog,
                 self.power_task,
                 self.maintenance.task,
             )

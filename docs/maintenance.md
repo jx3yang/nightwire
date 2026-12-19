@@ -55,6 +55,8 @@ After upgrading, use `/health` to check the last history scan. The bot needs Rea
 
 After a disconnect, `/health` shows disconnects and expired commands since startup. A watcher delay means a scheduled check ran late. Sleep, a clock change or a busy event loop can all cause this. Nightwire checks up to four histories at once, preserving the order within each thread.
 
+A connected gateway can still have stalled Discord API requests. After 90 seconds without a successful history page or API check, a separate watcher checks the private parent on its next one-minute tick. Two consecutive connection failures or timeouts trigger a fresh worker on the same release under the supervisor. Active turns and maintenance take priority. A successful history fetch or a response from the parent endpoint clears the failure count. Check `worker.log` for the probe results and `supervisor.log` for retry timing.
+
 History recovery covers regular replies in tracked threads. If Discord expires a slash command before Nightwire acknowledges it, Nightwire skips the command. Resubmit it once the bot is responsive. If only an update or the final response went missing, check `/board` and `/status` before repeating any work.
 
 Nightwire tracks a per-thread position in SQLite. A live reply gets a Discord message ID receipt in the same transaction as the queued prompt. History scans run oldest first and discard receipts once they pass them. A newer live delivery cannot hide an earlier missing reply. Missed replies become separate turns. A live turn that already started can finish before earlier missed messages are found. `/stop` and `/reset` start a new recovery boundary for the thread. Closing a thread deletes its tracking state.

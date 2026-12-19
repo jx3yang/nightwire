@@ -196,6 +196,63 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.m.db.execute("SELECT 1 FROM discord_receipts").fetchone())
         self.assertEqual(await self.client.inbox.scan(), 0)
 
+    async def test_stalled_api_recycles_only_idle_supervised_worker(self):
+        inbox = self.client.inbox
+        admin = self.client.maintenance
+        admin.control = self.root
+        inbox.last_http = float("-inf")
+        self.client.fetch_channel = AsyncMock(side_effect=TimeoutError())
+        active = asyncio.Event()
+        self.m.tasks[4] = asyncio.create_task(active.wait())
+        ticks = 0
+
+        async def tick(seconds):
+            nonlocal ticks
+            ticks += 1
+            self.assertLessEqual(ticks, 3)
+            self.assertFalse(self.m.draining)
+            if ticks == 3:
+                self.assertEqual(inbox.probe_failures, 2)
+                active.set()
+                await self.m.tasks.pop(4)
+
+        with patch("nightwire.recovery.asyncio.sleep", side_effect=tick):
+            self.client.watchdog = asyncio.create_task(inbox.watchdog())
+            await asyncio.wait_for(self.client.watchdog, 2)
+        self.assertEqual(admin.exit_code, 76)
+        self.assertTrue(self.m.closed)
+        self.assertEqual(self.client.fetch_channel.await_count, 3)
+
+    async def test_probe_skips_healthy_history_and_resets_on_recovery(self):
+        inbox = self.client.inbox
+        self.client.fetch_channel = AsyncMock(side_effect=[TimeoutError(), self.parent])
+        await inbox.check_connection()
+        self.client.fetch_channel.assert_not_awaited()
+        inbox.last_http = float("-inf")
+        await inbox.check_connection()
+        self.assertEqual(inbox.probe_failures, 1)
+        self.assertIn("Discord API", inbox.status())
+        await inbox.check_connection()
+        self.assertEqual(inbox.probe_failures, 0)
+        inbox.last_http = float("-inf")
+        inbox.probe_failures = 1
+        await inbox.scan()
+        self.assertEqual(inbox.probe_failures, 0)
+
+    async def test_history_timeouts_summarized_and_cursor_preserved(self):
+        self.m.bind(5, "codex", "app")
+        inbox = self.client.inbox
+        with (
+            patch.object(inbox, "scan_thread", side_effect=TimeoutError()),
+            self.assertLogs("nightwire.recovery", "WARNING") as logs,
+        ):
+            await inbox.scan()
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("2 thread(s) (TimeoutError)", logs.output[0])
+        self.assertEqual(self.m.cursor(4), self.base)
+        self.assertEqual(inbox.failed, {4, 5})
+        self.assertEqual(inbox.probe_failures, 0)
+
     async def test_slow_history_does_not_block_other_threads(self):
         inbox = self.client.inbox
         fast = asyncio.Event()

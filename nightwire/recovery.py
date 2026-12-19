@@ -2,9 +2,11 @@
 
 import asyncio
 import logging
-from time import time
+from collections import Counter
+from time import monotonic, time
 from weakref import WeakValueDictionary
 
+import aiohttp
 import discord
 
 from .presentation import AttachmentError, with_attachments
@@ -21,6 +23,8 @@ class Inbox:
         self.scanning = asyncio.Lock()
         self.locks = WeakValueDictionary()
         self.last_scan = None
+        self.last_http = monotonic()
+        self.probe_failures = 0
         self.last_gap = None
         self.failed = set()
         self.recovered = 0
@@ -32,10 +36,68 @@ class Inbox:
         if self.last_gap:
             when, seconds = self.last_gap
             gap = f"\nLast watcher delay · {seconds}s late <t:{when}:R>"
+        if self.probe_failures:
+            gap += f"\nDiscord API · {self.probe_failures} consecutive failed checks"
         return (
             f"History check · {last} · {self.recovered} recovered since startup"
             f" · {len(self.failed)} threads awaiting retry {held}{gap}"
         )
+
+    def http_ok(self):
+        if self.probe_failures:
+            log.info("Discord API responding again")
+        self.last_http = monotonic()
+        self.probe_failures = 0
+
+    async def check_connection(self):
+        # Gateway heartbeats can continue while the shared REST client is stuck.
+        # Probe a different endpoint, independently of the history scan lock.
+        if monotonic() - self.last_http < 90:
+            return
+        try:
+            async with asyncio.timeout(15):
+                await self.client.fetch_channel(self.client.config.channel_id)
+        except (TimeoutError, OSError, aiohttp.ClientConnectionError) as exc:
+            if monotonic() - self.last_http < 90:
+                return  # A history request succeeded during the probe.
+            self.probe_failures += 1
+            log.warning(
+                "Discord API probe failed (%s), consecutive=%d, active=%d",
+                type(exc).__name__,
+                self.probe_failures,
+                len(self.manager.tasks),
+            )
+        except discord.HTTPException:
+            # A Discord error response still proves the transport is alive.
+            self.http_ok()
+        except Exception as exc:
+            self.probe_failures = 0
+            log.warning("Discord API check unavailable (%s)", type(exc).__name__)
+        else:
+            self.http_ok()
+
+    async def watchdog(self):
+        admin = self.client.maintenance
+        await admin.booted.wait()
+        while True:
+            await asyncio.sleep(60)
+            await self.check_connection()
+            m = self.manager
+            if (
+                self.probe_failures < 2
+                or not admin.control
+                or admin.action
+                or m.closed
+                or m.draining
+                or m.tasks
+            ):
+                continue
+            # Don't depend on a Discord send to restart a stalled Discord client.
+            log.warning("Discord API stalled. Reconnecting idle worker via supervisor.")
+            m.begin_drain()
+            admin.exit_code = 76  # Supervisor retries the same release with offline backoff.
+            await self.client.close()
+            return
 
     def eligible(self, message):
         from .discord_bot import valid_thread
@@ -101,6 +163,7 @@ class Inbox:
                     after=discord.Object(id=cursor), oldest_first=True, limit=100
                 )
             ]
+        self.http_ok()
         count = 0
         scanned = 0
         for message in messages:
@@ -131,6 +194,7 @@ class Inbox:
             before = self.recovered
             # Limit concurrent Discord requests independently of agent turns.
             threads = iter(m.thread_ids())
+            errors = Counter()
 
             async def worker():
                 for tid in threads:
@@ -140,11 +204,13 @@ class Inbox:
                         await self.scan_thread(tid)
                     except Exception as exc:
                         failed.add(tid)
-                        log.warning("History check deferred (%s)", type(exc).__name__)
+                        errors[type(exc).__name__] += 1
 
             async with asyncio.TaskGroup() as group:
                 for _ in range(4):
                     group.create_task(worker())
+            for reason, count in errors.items():
+                log.warning("History check deferred for %d thread(s) (%s)", count, reason)
             self.failed = failed
             self.last_scan = int(time())
             return self.recovered - before
