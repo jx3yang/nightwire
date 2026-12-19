@@ -11,7 +11,7 @@ from typing import Literal
 import discord
 from discord import app_commands
 
-from . import gpu, history, icons, session_browser, usage
+from . import credits, gpu, history, icons, session_browser, usage
 from .changes import changes
 from .clockwork import reporting, tick
 from .config import GENERAL, GENERAL_WRITE, Config
@@ -771,24 +771,33 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
     @tree.command(
         name="usage",
         guild=scope,
-        description="Check live Codex account limits and set hourly reports in the private parent.",
+        description="Check Codex limits and API grant, or configure hourly reports.",
     )
     @app_commands.describe(
-        hourly="Enable or disable hourly Codex usage posts. Omit to keep your setting."
+        hourly="Enable or disable hourly usage posts. Omit to keep your setting.",
+        api_balance="Remaining promotional API balance in USD from Credit grants. Pair with renews.",
+        renews="Expected renewal date from billing, YYYY-MM-DD. Pair with api_balance.",
+        clear_api="Remove the saved API grant and renewal date.",
     )
-    async def usage_command(interaction: discord.Interaction, hourly: bool | None = None):
+    async def usage_command(
+        interaction: discord.Interaction,
+        hourly: bool | None = None,
+        api_balance: float | None = None,
+        renews: str | None = None,
+        clear_api: bool = False,
+    ):
         if not await begin(interaction, "either"):
             return
-        row = reporting(manager, int(time()), hourly)
+        now = int(time())
+        credits.configure(manager, now, api_balance, renews, clear_api)
+        row = reporting(manager, now, hourly)
         setting = (
             f"Hourly reports on · next in <#{config.channel_id}> <t:{row['next_due']}:R>"
             if row
             else "Hourly reports off"
         )
-        body = await usage.account()
-        await interaction.edit_original_response(
-            content=usage.report(body, int(time())) + "\n" + setting
-        )
+        message, _ = await usage.report(manager, now)
+        await interaction.edit_original_response(content=message + "\n" + setting)
 
     @tree.command(guild=scope, description="Cancel active and queued requests in this thread.")
     async def stop(interaction: discord.Interaction):

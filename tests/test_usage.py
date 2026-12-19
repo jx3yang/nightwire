@@ -4,6 +4,8 @@ import os
 import re
 import sys
 import unittest
+from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -12,11 +14,11 @@ from uuid import uuid4
 
 import discord
 
-from nightwire import usage
+from nightwire import credits, usage
 from nightwire.clockwork import reporting, tick
 from nightwire.config import Config
 from nightwire.discord_bot import create_client
-from nightwire.manager import Manager
+from nightwire.manager import Manager, UserError
 
 
 class UsageTests(unittest.IsolatedAsyncioTestCase):
@@ -219,6 +221,97 @@ print(json.dumps(dict(id=2,result=dict(rateLimits=dict(primary=dict(usedPercent=
         with patch("nightwire.usage.account", return_value="fresh"):
             await asyncio.gather(tick(self.client, 18000), tick(self.client, 18000))
         self.assertEqual(self.channel.send.await_count, 3)
+
+    async def test_api_grant_on_hourly_report_and_clear(self):
+        when = datetime(2030, 4, 3, 12)
+        now = int(when.timestamp())
+        renewal = "2030-04-10"
+        with (
+            patch("nightwire.usage.account", return_value="57% left"),
+            patch("nightwire.discord_bot.time", return_value=now),
+        ):
+            text = await self.command("usage", api_balance=42.50, renews=renewal)
+            self.assertIn("$42.50", text)
+            self.assertIn("manual", text)
+            self.assertIn("in 7 days", text)
+            await self.client.close()
+            self.open()
+            await tick(self.client, now + 3600)
+            sent = self.channel.send.await_args.args[0]
+            self.assertIn("57% left", sent)
+            self.assertIn("$42.50", sent)
+            self.assertIn(renewal, sent)
+            text = await self.command("usage", clear_api=True)
+            self.assertNotIn("$42.50", text)
+            self.assertIn("Credit grants", text)
+
+    async def test_cost_estimate_fallback_renewal_and_codex_outage(self):
+        now = int(datetime(2030, 4, 3, 12).timestamp())
+        credits.configure(self.manager, now, 10, "2030-04-05", False)
+        reporting(self.manager, now)
+        with (
+            patch("nightwire.usage.account", return_value=None),
+            patch(
+                "nightwire.credits.spend",
+                side_effect=[Decimal("3.257"), Decimal("50"), TimeoutError],
+            ) as costs,
+        ):
+            await tick(self.client, now + 3600)
+            text = self.channel.send.await_args.args[0]
+            self.assertIn("estimated **$6.74", text)
+            self.assertIn("unavailable", text)
+            await tick(self.client, now + 7200)
+            self.assertIn("$0.00", self.channel.send.await_args.args[0])
+            text = await credits.line(self.manager, now + 8000)
+            self.assertIn("costs unavailable", text)
+            self.assertIn("$10.00", text)
+            text = await credits.line(self.manager, now + 172800)
+            self.assertIn("due today", text)
+            self.assertNotIn("$10.00", text)
+            self.assertEqual(costs.await_count, 3)
+
+    async def test_api_grant_validation_and_ownership(self):
+        renewal = (datetime.now() + timedelta(days=2)).date().isoformat()
+        for amount, day in [
+            (-1, renewal),
+            (0.001, renewal),
+            (10, "yesterday"),
+            (10, None),
+            (None, renewal),
+        ]:
+            with self.assertRaises(UserError):
+                await self.command("usage", api_balance=amount, renews=day)
+        self.i.user.id = 9
+        await self.command("usage", api_balance=12, renews=renewal)
+        self.assertIsNone(credits.grant(self.manager))
+
+    def test_costs_reject_partial_or_unrelated_results(self):
+        result = dict(amount=dict(value=0.25, currency="usd"))
+        bucket = dict(start_time=100, end_time=200, results=[result, result])
+        payload = dict(has_more=False, data=[bucket])
+        self.assertEqual(credits._amount(payload, 100, 200), Decimal("0.50"))
+        for bad in [dict(payload, has_more=True), dict(payload, data=[dict(bucket, start_time=0)])]:
+            with self.assertRaises(ValueError):
+                credits._amount(bad, 100, 200)
+        result["amount"]["currency"] = "eur"
+        with self.assertRaises(ValueError):
+            credits._amount(payload, 100, 200)
+
+    async def test_cost_access_requires_private_file_and_no_redirects(self):
+        path = self.home / "openai_costs_key"
+        path.write_text("offline")
+        path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            await credits.spend(path, 100, 200)
+        path.chmod(0o600)
+        with patch("nightwire.credits.aiohttp.ClientSession") as client:
+            get = client.return_value.__aenter__.return_value.get = Mock(return_value=AsyncMock())
+            response = get.return_value.__aenter__.return_value
+            response.status = 200
+            response.json = AsyncMock(return_value={"has_more": False, "data": []})
+            self.assertEqual(await credits.spend(path, 100, 200), 0)
+            self.assertEqual(get.call_args.args[0], "https://api.openai.com/v1/organization/costs")
+            self.assertFalse(get.call_args.kwargs["allow_redirects"])
 
     async def test_stranger_cannot_request_limits(self):
         self.i.user.id = 9

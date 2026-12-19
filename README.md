@@ -132,10 +132,16 @@ The bot shares one profile picture across its messages. Status cards and replies
 | `/status` inside a thread | Current task, queue, settings and a compact context meter. |
 | `/context` inside a thread | Last recorded request, model when available, tokens used and free, context percentage and cumulative Codex usage. Compare threads show both sessions. |
 | `/context` in the private parent | Five linked threads per page, most recently active first. Use `/context page:2` for more. |
-| `/usage` | Live account-wide Codex percentages remaining, reset times and next hourly post. |
+| `/usage` | Live Codex limits, API credit snapshot, expected renewal date and next hourly post. |
 | `/usage hourly:True` or `/usage hourly:False` | Enable or disable reports in the configured private parent channel. |
 
 Command replies are private to the owner. Scheduled reports are visible to everyone who can view the private channel. They go out around the top of the hour while the bot is connected. After downtime Nightwire sends at most one catch-up report. It announces a limits outage once and checks again each hour. To default a new installation to hourly reports, set `codex_hourly = true` above `[projects]` in config.toml. An explicit Discord setting takes priority and survives restarts.
+
+**API credits.** Check the linked organization’s [Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants) and the [subscription benefit](https://help.openai.com/en/articles/20001626-api-credits-benefit-for-eligible-chatgpt-subscriptions). Enter the remaining promotional USD balance and expected renewal date together. For example, `/usage api_balance:42.50 renews:2027-01-15`. This preserves your hourly setting. The date uses the Nightwire host’s local calendar. On renewal day Nightwire asks for a new reading. It never assumes another grant was issued. Use `/usage clear_api:True` to remove the reading.
+
+By default this is a timestamped manual reading. Koji’s regular API key and the Codex login do not provide the organization’s grant details. For an optional estimate, Nightwire can subtract the linked organization’s [reported costs](https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/costs) since the reading. This requires separate organization admin access to Costs. Only on a host you trust with that access, place a dedicated credential for the same organization in `openai_costs_key` beside the Nightwire config, owned by you with mode 0600. Keep keys out of Discord. Removing the file turns estimates off. An agent with host access could read this credential.
+
+Costs can lag, include other projects, or differ from amounts applied to a grant. Check the dashboard before relying on the estimate. Missing or incomplete cost reports fall back to the timestamped reading. No model requests are made for these reports.
 
 Context is an estimate based on the last recorded model request. It may lag during a turn or after compaction. Nightwire reads a bounded portion of local session logs and displays usage metadata only. Cached input is included in input, and reasoning is part of output. Cumulative usage includes repeated context. Claude sessions show a token count when recorded, without assuming a window size.
 

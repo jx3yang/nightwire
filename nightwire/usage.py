@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from time import time
 
-from . import history, runners
+from . import credits, history, runners
 from .interactive import _send
 from .state import UserError
 
@@ -269,5 +269,6 @@ async def account():
 UNAVAILABLE = "Live limits unavailable. Check the service account’s Codex login and CLI version."
 
 
-def report(body, now):
-    return f"**Codex · account usage** · <t:{now}:t>\n{body or UNAVAILABLE}"
+async def report(manager, now):
+    body, api = await asyncio.gather(account(), credits.line(manager, now))
+    return f"**Codex · account usage** · <t:{now}:t>\n{body or UNAVAILABLE}\n\n{api}", bool(body)

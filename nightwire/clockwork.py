@@ -5,7 +5,7 @@ from time import time
 
 import discord
 
-from . import usage
+from . import credits, usage
 from .controls import Card
 from .manager import UserError
 
@@ -80,13 +80,14 @@ async def hourly_report(client, now):
     row = reporting(m, now)
     if not row or row["next_due"] > now:
         return
-    body = await usage.account()
+    before = credits.grant(m)
+    message, available = await usage.report(m, now)
     # A lookup can outlive a permission change, /usage hourly:False or shutdown.
     channel = client.get_channel(cfg.channel_id)
     if m.closed or m.draining or not private_parent(channel, cfg):
         return
     current = reporting(m, now)
-    if not current or current["next_due"] != row["next_due"]:
+    if not current or current["next_due"] != row["next_due"] or before != credits.grant(m):
         return
     key = (row["owner"], row["guild"], row["channel"])
     due = (now // 3600 + 1) * 3600
@@ -97,11 +98,11 @@ async def hourly_report(client, now):
         (due, *key, row["next_due"]),
     ).rowcount:
         return
-    if not body and row["unavailable"]:
+    if not available and row["unavailable"] and before is None:
         return
     try:
         await channel.send(
-            usage.report(body, now),
+            message,
             allowed_mentions=discord.AllowedMentions.none(),
             suppress_embeds=True,
         )
@@ -112,5 +113,5 @@ async def hourly_report(client, now):
         m.db.execute(
             """UPDATE usage_reports SET unavailable=? WHERE owner=? AND guild=?
             AND channel=? AND next_due=?""",
-            (not body, *key, due),
+            (not available, *key, due),
         )
