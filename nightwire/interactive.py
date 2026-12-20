@@ -292,6 +292,8 @@ async def _codex(
                 break
             if params.get("turnId") != turn:
                 continue
+            if steering:
+                await steering.observe(method, params)
             if method == "item/completed" and params["item"]["type"] == "agentMessage":
                 item = params["item"]
                 if item.get("questions"):

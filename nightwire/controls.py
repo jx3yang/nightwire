@@ -88,6 +88,16 @@ class Card(TurnCard):
         )
         self.answer_heading = f"**{self.title}**\n" if strategy == "solo" else ""
 
+    async def steering_notice(self, mid, text, message):
+        self._guard()
+        mentions = discord.AllowedMentions.none()
+        if message is not None:
+            return await message.edit(content=text, allowed_mentions=mentions)
+        reference = self.thread.get_partial_message(mid).to_reference(fail_if_not_exists=False)
+        return await self.thread.send(
+            text, reference=reference, silent=True, allowed_mentions=mentions
+        )
+
     async def answer(self, text, *, heading=""):
         await self(text, heading=heading)
         if self.root:

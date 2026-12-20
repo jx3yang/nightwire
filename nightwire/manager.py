@@ -501,7 +501,7 @@ class Manager(Backlog):
             raise UserError("Busy. Try again in a moment.")
         seq = self._enqueue(thread_id, row, prompt, send, mid=mid)
         if steer and live and not live.disabled and not self.draining:
-            if live.offer(seq):
+            if live.offer(seq, mid):
                 if live.paused:
                     log.info("Live follow-up waiting for decision")
                     await live.notice(

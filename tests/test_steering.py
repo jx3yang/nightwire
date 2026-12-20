@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import discord
 
 from nightwire.config import Config
+from nightwire.controls import Card
 from nightwire.discord_bot import create_client
 from nightwire.manager import Manager
 from nightwire.media import Screenshot
@@ -42,7 +43,7 @@ def steer():
     msg=read('turn/steer')
     p=msg['params']
     assert p['threadId']==sid and p['expectedTurnId']=='turn'
-    assert set(p)=={'threadId','expectedTurnId','input'}
+    assert set(p)=={'threadId','expectedTurnId','input','clientUserMessageId'}
     with open('received','a') as f: print(p['input'][0]['text'],file=f)
     return msg['id']
 read('initialize')
@@ -94,10 +95,11 @@ class SteeringTests(unittest.IsolatedAsyncioTestCase):
         self.task = self.m.tasks[4]
         await self.wait(lambda: 4 in self.m.live and self.m.live[4].proc)
 
-    async def reply(self, text, attachments=()):
+    async def reply(self, text, attachments=(), mid=None):
         await self.client.on_message(
             SimpleNamespace(
                 channel=self.thread,
+                id=mid,
                 author=self.owner,
                 webhook_id=None,
                 type=discord.MessageType.reply,
@@ -207,7 +209,7 @@ done()
         data = b"\xff\xd8\xff\x01"
         attachment = Mock(filename="pic.jpeg", size=len(data), read=AsyncMock(return_value=data))
         await self.reply("", [attachment])
-        await self.wait(lambda: "Added to the current" in str(self.card.await_args_list))
+        await self.wait(lambda: "Codex accepted" in str(self.card.await_args_list))
         await self.finish()
         self.assertEqual(self.lines("starts"), ["initial"])
 
@@ -227,6 +229,70 @@ done()
         await self.finish()
         self.assertEqual((self.root / "retry-image").read_bytes(), data)
         self.assertEqual(self.lines("starts"), ["initial", "inspect"])
+
+    async def test_receipt_edits_only_for_correlated_turn_entry(self):
+        await self.start("""
+msg=read('turn/steer')
+cid=msg['params']['clientUserMessageId']
+out(id=msg['id'],result=dict(turnId='turn'))
+def entry(client,thread=sid,turn='turn',method='item/started'):
+    out(method=method,params=dict(threadId=thread,turnId=turn,item=dict(type='userMessage',clientId=client,content=[])))
+entry(cid,thread='wrong')
+entry(cid,turn='wrong')
+entry(None)
+entry('unknown')
+item('still working','commentary')
+wait('match')
+entry(cid)
+entry(cid,method='item/completed')
+wait('finish')
+done()
+""")
+        live = self.m.live[4]
+        live.send = Card(self.thread, self.config, self.m)
+        self.thread.send = AsyncMock()
+        mid = self.m.cursor(4) + 1
+        await self.reply("private follow-up", mid=mid)
+        await self.wait(lambda: "still working" in str(self.card.await_args_list))
+        self.thread.get_partial_message.assert_called_once_with(mid)
+        self.thread.send.assert_awaited_once()
+        notice = self.thread.send.await_args
+        self.assertTrue(notice.kwargs["silent"])
+        self.assertFalse(notice.kwargs["allowed_mentions"].replied_user)
+        self.assertIn("Codex accepted <t:", notice.args[0])
+        self.assertIn("Turn entry unconfirmed", notice.args[0])
+        message = self.thread.send.return_value
+        message.edit.assert_not_awaited()
+        (self.root / "match").touch()
+        await self.wait(lambda: message.edit.await_count)
+        await self.finish()
+        message.edit.assert_awaited_once()
+        content = message.edit.await_args.kwargs["content"]
+        self.assertIn("Recorded in this turn <t:", content)
+        self.assertIn("Action unverified", content)
+        self.assertNotIn("private follow-up", str(self.thread.send.mock_calls))
+        self.assertFalse(live.receipts)
+
+    async def test_identical_messages_and_event_before_ack(self):
+        await self.start("""
+a=read('turn/steer')
+out(id=a['id'],result=dict(turnId='turn'))
+b=read('turn/steer')
+cid=b['params']['clientUserMessageId']
+assert a['params']['clientUserMessageId']!=cid
+out(method='item/completed',params=dict(threadId=sid,turnId='turn',item=dict(type='userMessage',clientId=cid)))
+out(id=b['id'],result=dict(turnId='turn'))
+wait('finish')
+done()
+""")
+        await self.reply("same")
+        await self.reply("same")
+        await self.wait(lambda: "Recorded in this turn" in str(self.card.await_args_list))
+        await self.finish()
+        notices = [c.args[0] for c in self.card.await_args_list if "Codex accepted" in c.args[0]]
+        self.assertEqual(len(notices), 2)
+        self.assertIn("unconfirmed", notices[0])
+        self.assertIn("Recorded in this turn", notices[1])
 
     async def test_rejection_after_completion_preserves_order(self):
         await self.start("""
@@ -335,7 +401,7 @@ done()
         answers.put_nowait("no")
         await self.wait(
             lambda: (
-                "Added to the current" in str(self.card.await_args_list)
+                "Codex accepted" in str(self.card.await_args_list)
                 and (self.root / "received").exists()
                 and len(self.lines("received")) == 2
             )
@@ -374,7 +440,7 @@ out(method='turn/completed',params=dict(threadId=sid,turn=dict(id='continuation'
         await self.reply("more")
         self.assertEqual(self.m.pending(4), ["more"])
         release.set()
-        await self.wait(lambda: "Added to the current" in str(self.card.await_args_list))
+        await self.wait(lambda: "Codex accepted" in str(self.card.await_args_list))
         await self.finish()
         self.assertEqual(self.lines("starts"), ["initial"])
 
@@ -400,7 +466,7 @@ out(id=ident,result=dict(turnId='turn'))
 wait('finish')
 done()
 """)
-        await self.wait(lambda: "Added to the current" in str(self.card.await_args_list))
+        await self.wait(lambda: "Codex accepted" in str(self.card.await_args_list))
         await self.finish()
         self.assertEqual(self.lines("received"), ["not approval"])
         self.assertEqual(self.lines("starts"), ["initial"])
