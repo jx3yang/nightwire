@@ -8,6 +8,7 @@ import discord
 from . import credits, usage
 from .controls import Card
 from .manager import UserError
+from .state import notify_setting
 
 log = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ async def tick(client, now=None):
                 continue
             if not manager.claim(job, now):
                 continue
-            card = Card(thread, config, manager, notify=manager.prefs(tid)["notify"])
+            card = Card(thread, config, manager, notify=notify_setting(manager.prefs(tid)))
             await manager.reply(tid, job["prompt"], card)
         except (discord.HTTPException, UserError) as exc:
             log.warning("Scheduled thread unavailable (%s)", type(exc).__name__)

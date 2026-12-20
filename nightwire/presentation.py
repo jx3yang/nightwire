@@ -168,7 +168,7 @@ def chunks(text: str):
         offset = end
 
 
-async def last_answer(thread, bot_id):
+async def last_answer(thread, bot_id, owner_id):
     """Recover the latest answer from Discord without storing a local transcript."""
     headings = {
         f"**{badge}{suffix}**"
@@ -187,6 +187,9 @@ async def last_answer(thread, bot_id):
             parts.clear()
             continue
         text = message.content
+        prefix = f"<@{owner_id}> "
+        if text.removeprefix(prefix).partition("\n")[0] in headings:
+            text = text.removeprefix(prefix)
         heading = text.partition("\n")[0]
         if text.startswith(
             (
@@ -219,14 +222,14 @@ async def last_answer(thread, bot_id):
 
 
 class TurnCard:
-    """One live message per turn. Only a separate bot-authored notice can ping."""
+    """One live message per turn. Only explicit bot-authored mentions can ping the owner."""
 
     def __init__(
         self,
         thread: discord.Thread,
         config: Config,
         *,
-        notify: bool = False,
+        notify: bool | None = None,
         title: str = "Nightwire",
         controls: discord.ui.View | None = None,
     ):
@@ -251,7 +254,22 @@ class TurnCard:
         if not valid_thread(self.thread, self.config):
             raise UserError("Thread access changed. Check the channel permissions.")
 
-    async def __call__(self, text, *, heading=""):
+    async def __call__(self, text, *, heading="", ping_owner=False):
+        mentions = discord.AllowedMentions.none()
+        if ping_owner:
+            owner = discord.Object(id=self.config.owner_id)
+            heading = f"<@{owner.id}> " + heading
+            mentions.users = [owner]
+
+        async def post(content, **kwargs):
+            nonlocal mentions
+            self._guard()
+            await self.thread.send(
+                content, allowed_mentions=mentions, suppress_embeds=True, **kwargs
+            )
+            # Consume the ping only once delivery succeeds, including file fallbacks.
+            mentions = discord.AllowedMentions.none()
+
         if len(text) > ANSWER_ATTACHMENT_THRESHOLD:
             self._guard()
             if self.thread.permissions_for(self.thread.guild.me).attach_files:
@@ -259,11 +277,9 @@ class TurnCard:
                 try:
                     with io.BytesIO(text.encode()) as data:
                         file = discord.File(data, filename="nightwire-answer.md")
-                        await self.thread.send(
+                        await post(
                             heading + preview + "\n\n**Full response attached** · Markdown",
                             file=file,
-                            allowed_mentions=discord.AllowedMentions.none(),
-                            suppress_embeds=True,
                         )
                     return
                 except discord.HTTPException:
@@ -283,7 +299,7 @@ class TurnCard:
                         parts = list(chunks(body))
                         caption = parts.pop() if parts else None
                         for part in parts:
-                            await self._text(part)
+                            await post(part)
                         self._guard()
                         try:
                             with io.BytesIO(png) as data:
@@ -292,24 +308,13 @@ class TurnCard:
                                     filename=f"equation-{index}.png",
                                     description=formula[:512],
                                 )
-                                await self.thread.send(
-                                    caption,
-                                    file=image,
-                                    allowed_mentions=discord.AllowedMentions.none(),
-                                    suppress_embeds=True,
-                                )
+                                await post(caption, file=image)
                             continue
                         except discord.HTTPException:
                             body = caption or ""
                 body += "\n" + equations.readable(formula)
             for part in chunks(body):
-                await self._text(part)
-
-    async def _text(self, part):
-        self._guard()
-        await self.thread.send(
-            part, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True
-        )
+                await post(part)
 
     async def _render(self, state):
         self._guard()
@@ -381,11 +386,11 @@ class TurnCard:
                     pass
 
     async def finish(self, answer):
-        await self._end("🟢 Complete", "Your answer is ready.")
-        await self.answer(answer, heading=self.answer_heading)
+        await self._end("🟢 Complete")
+        await self.answer(answer, heading=self.answer_heading, ping_owner=self.notify is not False)
 
-    async def answer(self, text, *, heading=""):
-        await self(text, heading=heading)
+    async def answer(self, text, *, heading="", ping_owner=False):
+        await self(text, heading=heading, ping_owner=ping_owner)
 
     async def fail(self, reason):
         await self._end("🔴 Failed", "This turn needs attention.")

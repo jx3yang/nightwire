@@ -132,7 +132,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await self.manager.tasks[4]
             await self.admin.task
         messages = [call.args[0] for call in self.thread.send.await_args_list]
-        self.assertLess(messages.index("**🔷 Codex**\nchange made"), len(messages) - 1)
+        self.assertLess(messages.index("<@3> **🔷 Codex**\nchange made"), len(messages) - 1)
         self.assertIn("Local update", messages[-1])
         self.assertEqual(self.admin.exit_code, 75)
         self.client.close.assert_awaited_once()

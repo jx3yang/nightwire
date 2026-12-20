@@ -68,7 +68,7 @@ class Decision(OwnerView):
 
 
 class Card(TurnCard):
-    def __init__(self, thread, config, manager, *, notify=False):
+    def __init__(self, thread, config, manager, *, notify=None):
         super().__init__(thread, config, notify=notify)
         self.manager = manager
         self.task = None
@@ -98,8 +98,8 @@ class Card(TurnCard):
             text, reference=reference, silent=True, allowed_mentions=mentions
         )
 
-    async def answer(self, text, *, heading=""):
-        await self(text, heading=heading)
+    async def answer(self, text, *, heading="", ping_owner=False):
+        await self(text, heading=heading, ping_owner=ping_owner)
         if self.root:
             try:
                 await deliver_files(self, text)

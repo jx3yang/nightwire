@@ -76,7 +76,7 @@ Online commands can send readable data to external services and download executa
 
 Thread choices survive restarts. Use `/ask prompt:Review my notes write:False` for a read-only exception. For a general chat, `write:True` explicitly selects automatic writes for Codex and Koji. Without a saved default, general chats start read-only and named projects follow host settings.
 
-Use these as Discord slash command examples. Replace `app` with a configured alias. Choose **notify** for owner pings when the bot finishes, fails or needs a decision.
+Use these as Discord slash command examples. Replace `app` with a configured alias. Nightwire mentions you at the start of each final answer by default. Use `/tune notify:False` to mute a thread or `/tune notify:True` to include failures and decisions.
 
 ```text
 /ask agent:codex project:app prompt:Which tests cover sign-in? topic:Login tests notify:True

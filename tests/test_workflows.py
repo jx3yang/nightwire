@@ -84,6 +84,20 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(self.m.prefs(4)["notify"])
 
+    async def test_explicit_mute_survives_restart_and_other_settings(self):
+        from nightwire.state import notify_setting
+
+        self.m.bind(4, "codex", "app")
+        self.assertIn("pings completion only", self.m.settings(4))
+        self.assertIsNone(notify_setting(self.m.prefs(4)))
+        self.assertIn("pings off", self.m.tune(4, notify=False))
+        self.m.tune(4, effort="high")
+        await self.m.close()
+        self.open()
+        self.assertIs(notify_setting(self.m.prefs(4)), False)
+        self.assertIn("pings on", self.m.tune(4, notify=True))
+        self.assertIs(notify_setting(self.m.prefs(4)), True)
+
     async def test_tuning_uses_the_same_options_as_the_runner(self):
         self.m.bind(4, "codex", "app")
         self.m.bind(5, "claude", "app")

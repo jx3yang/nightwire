@@ -16,6 +16,12 @@ class UserError(Exception):
     """Safe to show in Discord."""
 
 
+def notify_setting(prefs):
+    # Legacy 0 is the default (completion only), 1 also covers failures and
+    # decisions. NULL stores an explicit mute without changing the schema.
+    return {0: None, 1: True, None: False}[prefs["notify"]]
+
+
 class State:
     def initialize(self):
         self.db.executescript("""
@@ -88,7 +94,7 @@ class State:
                 None if model == "default" else model,
                 None if effort == "default" else effort,
                 persona or old["persona"],
-                old["notify"] if notify is None else int(notify),
+                old["notify"] if notify is None else (1 if notify else None),
                 str(tid),
             ),
         )
@@ -96,10 +102,11 @@ class State:
 
     def settings(self, tid):
         p = self.prefs(tid)
+        pings = {None: "completion only", True: "on", False: "off"}[notify_setting(p)]
         return (
             f"{p['strategy']} · {p['model'] or 'default model'} · "
             f"{p['effort'] or 'default'} effort · {p['persona']} persona · "
-            f"pings {'on' if p['notify'] else 'off'}"
+            f"pings {pings}"
         )
 
     def record(self, tid, state):

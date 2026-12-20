@@ -78,10 +78,11 @@ class TestCard(unittest.IsolatedAsyncioTestCase):
         edits = self.thread.send.return_value.edit.await_args_list
         self.assertEqual(len(edits), 2)
         self.assertIsNone(edits[-1].kwargs["view"])
-        initial, ping, reply = self.thread.send.await_args_list
+        initial, reply = self.thread.send.await_args_list
         self.assertEqual(initial.kwargs["view"], self.controls)
-        self.assertEqual(ping.kwargs["allowed_mentions"].users[0].id, 123)
-        self.assertFalse(reply.kwargs["allowed_mentions"].users)
+        self.assertTrue(reply.args[0].startswith("<@123> "))
+        self.assertEqual([u.id for u in reply.kwargs["allowed_mentions"].users], [123])
+        self.assertFalse(reply.kwargs["allowed_mentions"].roles)
         self.assertFalse(reply.kwargs["allowed_mentions"].everyone)
 
     async def test_stop_and_guard(self):
@@ -117,7 +118,7 @@ class TestCard(unittest.IsolatedAsyncioTestCase):
         self.card.message.edit.side_effect = TimeoutError()
         await self.card.progress("Building")
         await self.card.finish("answer")
-        self.assertEqual(self.thread.send.await_args.args[0], "answer")
+        self.assertEqual(self.thread.send.await_args.args[0], "<@123> answer")
 
     async def test_controls_last_until_task_exit(self):
         card = Card(self.thread, SimpleNamespace(owner_id=123), Mock())
@@ -169,7 +170,36 @@ class TestCard(unittest.IsolatedAsyncioTestCase):
         await self.card(source)
         self.assertGreater(self.thread.send.await_count, 2)
 
-    async def test_no_ping_default(self):
+    async def test_default_completion_mentions_only_on_first_chunk(self):
+        card = TurnCard(self.thread, SimpleNamespace(owner_id=123))
+        await card.start("working")
+        await card.finish("🎨" * 2400 + " @everyone <@456>")
+        initial, first, *rest = self.thread.send.await_args_list
+        self.assertFalse(initial.kwargs["allowed_mentions"].users)
+        self.assertTrue(first.args[0].startswith("<@123> "))
+        self.assertEqual([u.id for u in first.kwargs["allowed_mentions"].users], [123])
+        self.assertTrue(rest)
+        for part in rest:
+            self.assertFalse(part.kwargs["allowed_mentions"].users)
+            self.assertFalse(part.kwargs["allowed_mentions"].everyone)
+        for part in [first, *rest]:
+            self.assertLessEqual(len(part.args[0].encode("utf-16-le")), 4000)
+
+    async def test_completion_on_attachment_and_explicit_mute(self):
+        self.thread.permissions_for.return_value.attach_files = True
+        await self.card.start("working")
+        await self.card.finish("X" * 50001)
+        _, preview = self.thread.send.await_args_list
+        self.assertTrue(preview.args[0].startswith("<@123> "))
+        self.assertEqual(preview.kwargs["allowed_mentions"].users[0].id, 123)
+        self.assertIn("file", preview.kwargs)
+        muted = TurnCard(self.thread, SimpleNamespace(owner_id=123), notify=False)
+        await muted.start("working")
+        await muted.finish("answer")
+        self.assertEqual(self.thread.send.await_args.args[0], "answer")
+        self.assertFalse(self.thread.send.await_args.kwargs["allowed_mentions"].users)
+
+    async def test_no_failure_ping_default(self):
         card = TurnCard(self.thread, SimpleNamespace(owner_id=123))
         await card.start("start")
         await card.fail("failed")

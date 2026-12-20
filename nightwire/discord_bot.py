@@ -23,6 +23,7 @@ from .media import Screenshot
 from .presentation import AttachmentError, last_answer, with_attachments
 from .presentation import chunks as chunks
 from .recovery import Inbox
+from .state import notify_setting
 
 log = logging.getLogger(__name__)
 Agent = Literal["claude", "codex", "koji"]
@@ -172,7 +173,7 @@ class NightwireClient(discord.Client):
 
     def card(self, thread):
         prefs = self.manager.prefs(thread.id)
-        return Card(thread, self.config, self.manager, notify=bool(prefs["notify"]))
+        return Card(thread, self.config, self.manager, notify=notify_setting(prefs))
 
     async def on_message(self, message: discord.Message):
         if not self.inbox.eligible(message):
@@ -245,7 +246,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         topic,
         strategy="solo",
         session=None,
-        notify=False,
+        notify=None,
         write=None,
         name=None,
     ):
@@ -365,8 +366,10 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 await manager.start(thread.id, agent, project, prompt, send, **access)
             else:
                 await manager.start(thread.id, agent, project, prompt, send, strategy=strategy)
-        if notify:
-            manager.db.execute("UPDATE prefs SET notify=1 WHERE tid=?", (str(thread.id),))
+        if notify is not None:
+            manager.db.execute(
+                "UPDATE prefs SET notify=? WHERE tid=?", (1 if notify else None, str(thread.id))
+            )
         await i.edit_original_response(content=f"Follow progress and reply in {thread.mention}.")
 
     @tree.command(guild=scope, description="Start a conversation in a new thread.")
@@ -376,13 +379,16 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         write="True permits automatic edits across ~/Projects if granted. False forces read-only.",
     )
     @app_commands.describe(name="Exact name for a new thread. Overrides the generated title.")
+    @app_commands.describe(
+        notify="Defaults to final answers. True adds failures and decisions. False mutes mentions."
+    )
     async def ask(
         interaction: discord.Interaction,
         prompt: str,
         agent: Agent = "codex",
         project: str | None = None,
         topic: str = "",
-        notify: bool = False,
+        notify: bool | None = None,
         write: bool | None = None,
         name: app_commands.Range[str, 1, 100] | None = None,
     ):
@@ -394,6 +400,9 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         guild=scope, description="Compare independent answers or have one agent review the other."
     )
     @app_commands.describe(name="Exact name for a new thread. Overrides the generated title.")
+    @app_commands.describe(
+        notify="Defaults to final answers. True adds failures and decisions. False mutes mentions."
+    )
     async def swarm(
         interaction: discord.Interaction,
         lead: Agent,
@@ -401,7 +410,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         strategy: Literal["compare", "review"],
         prompt: str,
         topic: str = "",
-        notify: bool = False,
+        notify: bool | None = None,
         name: app_commands.Range[str, 1, 100] | None = None,
     ):
         await launch(interaction, lead, project, prompt, topic, strategy, notify=notify, name=name)
@@ -593,6 +602,9 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         guild=scope,
         description="Change model, effort, persona or notification settings for this thread.",
     )
+    @app_commands.describe(
+        notify="True mentions you on completion, failure and decisions. False mutes mentions."
+    )
     async def tune(
         interaction: discord.Interaction,
         model: str | None = None,
@@ -736,7 +748,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             return
         thread = interaction.channel
         row = manager._thread(thread.id)
-        previous = await last_answer(thread, client.user.id)
+        previous = await last_answer(thread, client.user.id, config.owner_id)
         if previous is None:
             await interaction.edit_original_response(
                 content="No previous Nightwire answer found in this thread."
@@ -957,7 +969,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 except UserError as exc:
                     await self(f"Deployment skipped. {exc}")
 
-        card = ShipCard(interaction.channel, config, manager, notify=bool(prefs["notify"]))
+        card = ShipCard(interaction.channel, config, manager, notify=notify_setting(prefs))
         await manager.reply(tid, prompt, card)
         await interaction.edit_original_response(
             content=(

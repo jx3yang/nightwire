@@ -5,10 +5,12 @@ GUIDES = {
     "status": (
         "Session status and context",
         "status context usage tune",
-        "statusline model effort tokens window limits quota hourly billing api credits renewal",
+        "notify pings statusline model effort tokens window limits quota hourly billing api credits renewal",
         """In a **task thread**, use `/status` for the closest thing to a terminal status line. It shows the agent, workspace, permissions, activity, queue, configured model and effort, plus a compact context meter.
 
 `/context` shows the last recorded model when available, token counts, context used and free, and session totals. A session total includes repeated context and can exceed the window. Estimates can lag during a turn or after compaction. In the **private parent**, use `/context page:2` to browse five linked threads per page.
+
+Final answers mention you once by default. Use `/tune notify:False` to mute this thread or `/tune notify:True` to include failures and decisions.
 
 `/tune effort:xhigh` changes effort for an idle Codex thread if the model supports it. Use `/tune effort:default` to clear the override. “Default” means the CLI chooses. The exact effort may be unavailable. Use `/tune model:default` to clear a model override.
 

@@ -141,7 +141,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(call.kwargs["view"].children[0].label, "Stop")
             await card.finish("@everyone")
             reply = self.thread.send.await_args
-            self.assertIn(badge, reply.args[0])
+            self.assertTrue(reply.args[0].startswith(f"<@3> **{badge}**"))
             self.assertFalse(reply.kwargs["allowed_mentions"].everyone)
 
     def replay_history(self, *messages):
@@ -209,6 +209,17 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         call = self.thread.send.await_args
         self.assertEqual(call.args[0], "**🔶 Claude**\n@everyone")
         self.assertFalse(call.kwargs["allowed_mentions"].everyone)
+
+    async def test_resend_strips_owner_mention_and_keeps_chunks(self):
+        self.replay_history(
+            self.previous("more"),
+            self.previous("<@3> **🔷 Codex**\nfirst"),
+        )
+        await self.command("resend")(self.interaction)
+        self.thread.send.assert_awaited_once()
+        call = self.thread.send.await_args
+        self.assertEqual(call.args[0], "**🔷 Codex**\nfirst\nmore")
+        self.assertFalse(call.kwargs["allowed_mentions"].users)
 
     async def test_resend_markdown_attachment(self):
         file = SimpleNamespace(
