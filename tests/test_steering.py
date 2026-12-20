@@ -194,6 +194,23 @@ done()
         self.assertEqual(self.lines("received"), ["and this"])
         self.assertEqual(self.lines("starts"), ["initial"])
 
+    async def test_image_only_live_reply(self):
+        await self.start("""
+msg=read('turn/steer')
+text,image=msg['params']['input']
+assert text['text']=='[Image attached without a caption.]'
+assert image['type']=='localImage' and Path(image['path']).read_bytes().hex()=='ffd8ff01'
+out(id=msg['id'],result=dict(turnId='turn'))
+wait('finish')
+done()
+""")
+        data = b"\xff\xd8\xff\x01"
+        attachment = Mock(filename="pic.jpeg", size=len(data), read=AsyncMock(return_value=data))
+        await self.reply("", [attachment])
+        await self.wait(lambda: "Added to the current" in str(self.card.await_args_list))
+        await self.finish()
+        self.assertEqual(self.lines("starts"), ["initial"])
+
     async def test_declined_screenshot_retries_with_image(self):
         await self.start("""
 msg=read('turn/steer')

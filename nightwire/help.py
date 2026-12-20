@@ -30,7 +30,7 @@ For API credits, check [Credit grants](https://platform.openai.com/settings/orga
         "Steer, queue or stop",
         "queue redirect stop diff",
         "follow-up cancel progress steering pending",
-        """In a **task thread**, send text with an optional PNG or JPEG screenshot to steer a live solo Codex turn. During a decision, your reply waits and joins the turn once you answer with the buttons and approve any required edits. Text cannot grant approval. Other attachments queue separately.
+        """In a **task thread**, send text, a PNG or JPEG, or both to steer a live solo Codex turn. During a decision, your reply waits and joins the turn once you answer with the buttons and approve any required edits. Text cannot grant approval. Other attachments queue separately.
 `/queue prompt:Run the full suite` requests a separate turn. `/queue` lists pending replies. `/queue page:2` shows more. `/queue drop:7` removes the seventh pending reply.
 `/diff` shows a short Git status. Check this and the queue before using `/queue resume:True` after an interruption.
 **Both stop and redirect clear queued replies.** `/stop` cancels current work. `/redirect prompt:Inspect the logs` also starts a replacement. Existing edits and future schedules remain.""",
@@ -89,7 +89,7 @@ Use `/sessions agent:koji`, `/resume session:<32-character ID>`, `/context` and 
         """Use `/resend` in a task thread to replay the last answer with current formatting and linked files. This uses Discord history and costs no model tokens.
 Click **Open original** for trusted HTML on the desktop running Nightwire, including ratings and exports. **Quick preview** is sandboxed. Use `/resend` to refresh the controls.
 To receive a file on your phone, ask the agent to save it in this workspace and include a Markdown link like `[Listen](out/demo.mp3)`. Linked media and new documents arrive together as attachments. Tap **Attach file** for older documents and other file types anywhere under `~/Projects`. The bot needs **Attach Files**.
-In a **task thread**, send instructions with one PNG or JPEG up to 4 MiB, or up to four UTF-8 text files totaling 64 KiB.
+In a **task thread**, send one PNG or JPEG up to 4 MiB with or without a caption. For text files, include instructions and up to four UTF-8 files totaling 64 KiB.
 Voice notes require a configured local Whisper model. Nightwire transcribes OGG or Opus notes up to 2 MiB and two minutes, then sends text to the agent.
 If a Codex tool reports `[omitted 1 audio items ...]` for a short WAV, try writing FFmpeg output to a temporary WAV file first. Wait for FFmpeg to finish before reading it. Streaming WAV headers may lack final lengths.""",
     ),

@@ -91,8 +91,11 @@ async def with_attachments(
         ".jpg",
         ".jpeg",
     }:
-        if not text.strip() or attachments[0].size > 4 * 1024 * 1024:
-            raise AttachmentError("Include instructions with a single PNG or JPEG up to 4 MiB.")
+        if attachments[0].size > 4 * 1024 * 1024:
+            raise AttachmentError("Send one PNG or JPEG up to 4 MiB.")
+        if not text.strip():
+            # Some CLI adapters require a nonempty prompt even for image input.
+            text = "[Image attached without a caption.]"
         data = await _read(attachments[0], 4 * 1024 * 1024)
         if data.startswith(b"\x89PNG\r\n\x1a\n"):
             return Screenshot(text, data, "png")

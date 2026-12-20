@@ -232,6 +232,10 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         await self.m.reply(4, prompt, self.send)
         await self.m.tasks[4]
         self.assertFalse(paths[0].exists())
+        await self.m.reply(4, await with_attachments("  ", [f]), self.send)
+        await self.m.tasks[4]
+        self.assertEqual(self.run.await_args.args[2], "[Image attached without a caption.]")
+        self.assertFalse(paths[1].exists())
         f.read.return_value = b"fake"
         with self.assertRaises(AttachmentError):
             await with_attachments("review", [f])

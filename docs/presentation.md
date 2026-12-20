@@ -56,4 +56,4 @@ Send one Ogg or Opus recording in an Ogg container, up to 2 MiB and two minutes 
 
 ## Screenshots
 
-Send one PNG or JPEG with a text instruction, up to 4 MiB. Nightwire checks file signatures and uses a private temporary directory during the turn. Codex receives a local image path and Claude receives base64 image content. The temporary copy is removed when the turn exits normally or is cancelled. Discord, CLI history and providers may retain the image. Use a vision-capable model and remove sensitive content first.
+Send one PNG or JPEG up to 4 MiB with or without a caption. For image-only messages, Nightwire includes the neutral label `[Image attached without a caption.]` for agents that require text. Nightwire checks file signatures and uses a private temporary directory during the turn. Codex receives a local image path and Claude receives base64 image content. The temporary copy is removed when the turn exits normally or is cancelled. Discord, CLI history and providers may retain the image. Use a vision-capable model and remove sensitive content first.

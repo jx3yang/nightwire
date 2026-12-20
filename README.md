@@ -110,7 +110,7 @@ Use `/ask name:Roblox prompt:Review the inventory system` to create a thread cal
 
 ### Follow up during a Codex turn
 
-In a solo Codex thread, send a text reply while work is running. You can include one PNG or JPEG screenshot up to 4 MiB. For example, “Why that approach?” or “Keep the current schema.” Nightwire confirms when Codex accepts it into the active turn. Codex progress notes appear automatically as quiet messages in the thread, even before you reply. The status card shows tool activity and plan progress when available. A tool already running may need to finish before Codex responds. Check `/status` for **live replies**.
+In a solo Codex thread, send text or one PNG or JPEG up to 4 MiB while work is running. Captions are optional. For example, “Why that approach?” or “Keep the current schema.” Nightwire confirms when Codex accepts it into the active turn. Codex progress notes appear automatically as quiet messages in the thread, even before you reply. The status card shows tool activity and plan progress when available. A tool already running may need to finish before Codex responds. Check `/status` for **live replies**.
 
 Interactive Codex threads support this automatically. To enable it for other solo Codex threads, including read-only chats and resumed sessions, set `codex_steering = true` above `[projects]` in config.toml and restart. This uses the [Codex app server](https://developers.openai.com/codex/app-server/) with local CLI configuration. Review [interactive permissions](docs/interactive.md) first. Write access stays within the original thread’s scope. **Follow-ups in an approved writable turn share its approval.**
 
@@ -165,7 +165,7 @@ Account limits come from the signed-in [Codex app server](https://developers.ope
 | Check a project | /status shows elapsed time and settings. /diff shows Git branch and changed filenames, including pre-existing changes. |
 | Adjust the lead | /tune accepts a model ID, effort (including Codex `xhigh`), persona and notification switch when idle. Use default to clear overrides. Reviewer and architect personas enforce read-only access. |
 | Change provider | /switch takes a new lead and a brief. It clears the schedule, sessions, model and effort, preserves the thread and strategy, and sends only your brief to the new session. |
-| Send context | Reply with instructions and up to four UTF-8 files, one screenshot or an optional voice note. [Limits and local transcription](docs/presentation.md) |
+| Send context | Send a screenshot with or without a caption, a voice note, or instructions with up to four UTF-8 files. [Limits and local transcription](docs/presentation.md) |
 | Set a check-in | /schedule in a read-only project starts after a delay in minutes. Choose once, daily or weekly. Set a positive total run count for repeats. /unschedule cancels future runs. |
 | Get a daily summary | /digest privately shows 24-hour counts and up to ten recent threads. /digest hour:13 posts daily at 13:00 UTC in the parent channel. Use hour:-1 to turn it off. |
 | Receive [files on your phone](docs/presentation.md#receiving-files-on-your-phone) | Ask for a Markdown link to a workspace file. Nightwire groups linked media and fresh documents into attachments. Tap **Attach file** for older documents and other file types anywhere under `~/Projects`. |
