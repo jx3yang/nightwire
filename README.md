@@ -110,14 +110,14 @@ Use `/ask name:Roblox prompt:Review the inventory system` to create a thread cal
 
 ### Follow up during a Codex turn
 
-In a solo Codex thread, send a normal text reply while work is running. For example, “Why that approach?” or “Keep the current schema.” Nightwire confirms when Codex accepts it into the active turn. Codex progress notes appear automatically as quiet messages in the thread, even before you reply. The status card shows tool activity and plan progress when available. A tool already running may need to finish before Codex responds. Check `/status` for **live replies**.
+In a solo Codex thread, send a text reply while work is running. You can include one PNG or JPEG screenshot up to 4 MiB. For example, “Why that approach?” or “Keep the current schema.” Nightwire confirms when Codex accepts it into the active turn. Codex progress notes appear automatically as quiet messages in the thread, even before you reply. The status card shows tool activity and plan progress when available. A tool already running may need to finish before Codex responds. Check `/status` for **live replies**.
 
 Interactive Codex threads support this automatically. To enable it for other solo Codex threads, including read-only chats and resumed sessions, set `codex_steering = true` above `[projects]` in config.toml and restart. This uses the [Codex app server](https://developers.openai.com/codex/app-server/) with local CLI configuration. Review [interactive permissions](docs/interactive.md) first. Write access stays within the original thread’s scope. **Follow-ups in an approved writable turn share its approval.**
 
 - Use `/queue prompt:Run the full test suite afterwards` to request a separate turn. It starts immediately if idle.
 - Use `/redirect` to cancel and replace active work. This clears pending replies.
-- Plain text sent while a decision is open waits in the queue. Once you answer the questions and approve any requested edits, Nightwire sends those replies to the continuing Codex turn in order. Text never counts as approval. If you decline writes, check `/queue` for held replies.
-- Attachments, recovered messages, replies during maintenance, Claude turns and multi-agent workflows use the queue. Subsequent messages respect an existing queue boundary.
+- Text and screenshots sent while a decision is open wait in the queue. Once you answer the questions and approve any requested edits, Nightwire sends those replies to the continuing Codex turn in order. Text never counts as approval. If you decline writes, check `/queue` for held replies.
+- Other attachments, recovered messages, replies during maintenance, Claude turns and multi-agent workflows use the queue. Subsequent messages respect an existing queue boundary.
 
 ### Bot avatar and agent icons
 

@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from . import gpu, windows
-from .media import claude_content
+from .media import claude_content, codex_input
 from .runners import (
     Commentary,
     RunnerError,
@@ -236,10 +236,8 @@ async def _codex(
                     "threadId": current,
                     "approvalPolicy": "never",
                     "sandboxPolicy": sandbox,
-                    "input": [{"type": "text", "text": prompt, "text_elements": []}],
+                    "input": codex_input(prompt, image_path),
                 }
-                if image_path:
-                    data["input"].append({"type": "localImage", "path": str(image_path)})
                 if effort:
                     data["effort"] = effort
                 await call(3, "turn/start", data)
@@ -276,7 +274,9 @@ async def _codex(
                                 ask,
                                 "Allow Codex commands and edits for one follow-up turn with your answers?"
                                 + (
-                                    " Live text follow-ups share this approval." if steering else ""
+                                    " Live replies including screenshots share this approval."
+                                    if steering
+                                    else ""
                                 ),
                                 ["Deny", "Allow once"],
                             )
@@ -369,7 +369,7 @@ async def run(
                     " Includes Windows PowerShell as your Windows user, outside the Linux sandbox."
                 )
             if steering:
-                question += " Live text follow-ups share this approval."
+                question += " Live replies including screenshots share this approval."
             if await _choice(ask, question, ["Deny", "Allow once"]) != "Allow once":
                 raise RunnerError("Writable turn declined.")
         args = [

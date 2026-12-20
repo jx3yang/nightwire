@@ -1,8 +1,8 @@
 import asyncio
 import logging
 import sqlite3
+from contextlib import ExitStack
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import monotonic
 
 from . import gpu, history, icons, koji_runner, runners, windows
@@ -500,7 +500,7 @@ class Manager(Backlog):
         if active and (active.cancelling() or thread_id not in self.queues):
             raise UserError("Busy. Try again in a moment.")
         seq = self._enqueue(thread_id, row, prompt, send, mid=mid)
-        if steer and isinstance(prompt, str) and live and not live.disabled and not self.draining:
+        if steer and live and not live.disabled and not self.draining:
             if live.offer(seq):
                 if live.paused:
                     log.info("Live follow-up waiting for decision")
@@ -541,12 +541,13 @@ class Manager(Backlog):
             self.active_windows.pop(thread_id, None)
 
     async def _turn(self, row, prompt, session, send):
-        if isinstance(prompt, Screenshot):
-            with TemporaryDirectory(prefix="nightwire-") as tmp:
-                path = Path(tmp) / ("screenshot." + prompt.extension)
-                path.write_bytes(prompt.data)
-                return await self._execute(row, prompt.text, session, send, path)
-        return await self._execute(row, prompt, session, send, None)
+        live = self.live.get(int(row["id"]))
+        with live.images if live else ExitStack() as images:
+            path = None
+            if isinstance(prompt, Screenshot):
+                path = images.enter_context(prompt.local_path())
+                prompt = prompt.text
+            return await self._execute(row, prompt, session, send, path)
 
     async def _execute(self, row, prompt, session, send, image_path):
         tid = int(row["id"])

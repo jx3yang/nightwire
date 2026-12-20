@@ -1,4 +1,4 @@
-"""Drive Discord text through the real subprocess adapter against a scripted Codex."""
+"""Drive Discord replies through the real subprocess adapter against a scripted Codex."""
 
 import asyncio
 import os
@@ -15,6 +15,7 @@ import discord
 from nightwire.config import Config
 from nightwire.discord_bot import create_client
 from nightwire.manager import Manager
+from nightwire.media import Screenshot
 
 SID = "0199a213-81c0-7800-8aa1-bbab2a035a53"
 
@@ -49,7 +50,10 @@ out(id=1,result={})
 read('initialized')
 assert read('thread/resume')['params']['threadId']==sid
 out(id=2,result=dict(thread=dict(id=sid),approvalPolicy='never',cwd=str(Path.cwd()),sandbox=dict(type='readOnly',networkAccess=False)))
-text=read('turn/start')['params']['input'][0]['text']
+inputs=read('turn/start')['params']['input']
+text=inputs[0]['text']
+if len(inputs)>1:
+    Path('retry-image').write_bytes(Path(inputs[1]['path']).read_bytes())
 with open('starts','a') as f: print(text,file=f)
 out(id=3,result=dict(turn=dict(id='turn')))
 if text!='initial':
@@ -90,7 +94,7 @@ class SteeringTests(unittest.IsolatedAsyncioTestCase):
         self.task = self.m.tasks[4]
         await self.wait(lambda: 4 in self.m.live and self.m.live[4].proc)
 
-    async def reply(self, text):
+    async def reply(self, text, attachments=()):
         await self.client.on_message(
             SimpleNamespace(
                 channel=self.thread,
@@ -98,7 +102,7 @@ class SteeringTests(unittest.IsolatedAsyncioTestCase):
                 webhook_id=None,
                 type=discord.MessageType.reply,
                 content=text,
-                attachments=[],
+                attachments=attachments,
             )
         )
 
@@ -157,6 +161,55 @@ done()
         await self.finish()
         self.assertEqual(self.lines("starts"), ["initial"])
         self.assertEqual(self.m._thread(4)["session"], SID)
+
+    async def test_screenshot_steers_after_decision_and_survives_ack(self):
+        await self.start("""
+msg=read('turn/steer')
+p=msg['params']
+assert p['threadId']==sid and p['expectedTurnId']=='turn'
+text,image=p['input']
+assert text['text']=='check this' and image['type']=='localImage'
+path=Path(image['path'])
+Path('image-path').write_text(str(path))
+out(id=msg['id'],result=dict(turnId='turn'))
+ident=steer()
+assert path.read_bytes().hex()=='89504e470d0a1a0a01'
+out(id=ident,result=dict(turnId='turn'))
+wait('finish')
+done()
+""")
+        data = b"\x89PNG\r\n\x1a\n\x01"
+        attachment = Mock(filename="test.png", size=len(data), read=AsyncMock(return_value=data))
+        live = self.m.live[4]
+        live.paused = True
+        await self.reply("check this", [attachment])
+        await self.reply("and this")
+        self.assertEqual(self.m.pending(4), [Screenshot("check this", data, "png"), "and this"])
+        live.resume()
+        await self.wait(lambda: (self.root / "received").exists())
+        path = Path((self.root / "image-path").read_text())
+        self.assertEqual(path.read_bytes(), data)
+        await self.finish()
+        self.assertFalse(path.exists())
+        self.assertEqual(self.lines("received"), ["and this"])
+        self.assertEqual(self.lines("starts"), ["initial"])
+
+    async def test_declined_screenshot_retries_with_image(self):
+        await self.start("""
+msg=read('turn/steer')
+assert msg['params']['input'][1]['type']=='localImage'
+out(id=msg['id'],error=dict(code=-32600))
+wait('finish')
+done()
+""")
+        data = b"\xff\xd8\xfftest"
+        attachment = Mock(filename="test.jpg", size=len(data), read=AsyncMock(return_value=data))
+        await self.reply("inspect", [attachment])
+        await self.wait(lambda: self.m.pending_count(4) == 1)
+        self.assertEqual(self.m.pending(4), [Screenshot("inspect", data, "jpeg")])
+        await self.finish()
+        self.assertEqual((self.root / "retry-image").read_bytes(), data)
+        self.assertEqual(self.lines("starts"), ["initial", "inspect"])
 
     async def test_rejection_after_completion_preserves_order(self):
         await self.start("""

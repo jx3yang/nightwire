@@ -9,6 +9,7 @@ from weakref import WeakValueDictionary
 import aiohttp
 import discord
 
+from .media import Screenshot
 from .presentation import AttachmentError, with_attachments
 from .state import UserError
 
@@ -138,7 +139,7 @@ class Inbox:
                 tid,
                 prompt,
                 send,
-                steer=not recovered and not message.attachments,
+                steer=not recovered and (not message.attachments or isinstance(prompt, Screenshot)),
                 mid=mid,
                 recovered=recovered,
             )

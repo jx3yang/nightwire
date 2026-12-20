@@ -1,8 +1,11 @@
-"""One active Codex turn. Only plain owner replies can join it."""
+"""One active Codex turn. Owner replies can include a screenshot."""
 
 import asyncio
 import json
 import logging
+from contextlib import ExitStack
+
+from .media import Screenshot, codex_input
 
 log = logging.getLogger(__name__)
 
@@ -13,6 +16,7 @@ class Steering:
         self.tid = tid
         self.send = send
         self.eligible = set()
+        self.images = ExitStack()
         self.proc = None
         self.pending = None
         self.request_id = 100
@@ -36,7 +40,7 @@ class Steering:
         self.pump()
 
     def offer(self, seq):
-        # A forced separate turn, attachment or recovered message forms a queue boundary.
+        # A forced separate turn, non-image attachment or recovered message forms a queue boundary.
         if self.manager.pending_count(self.tid) != len(self.eligible) + 1:
             return False
         self.eligible.add(seq)
@@ -70,10 +74,15 @@ class Steering:
             "params": {
                 "threadId": self.thread,
                 "expectedTurnId": self.turn,
-                "input": [{"type": "text", "text": prompt, "text_elements": []}],
             },
         }
         try:
+            path = None
+            if isinstance(prompt, Screenshot):
+                # Codex may read the image after acknowledging the steer.
+                path = self.images.enter_context(prompt.local_path())
+                prompt = prompt.text
+            request["params"]["input"] = codex_input(prompt, path)
             self.proc.stdin.write((json.dumps(request) + "\n").encode())
         except (OSError, RuntimeError):
             self.restore()
