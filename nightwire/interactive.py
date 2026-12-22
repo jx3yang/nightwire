@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from . import gpu, windows
-from .media import claude_content, codex_input
+from .media import ImagePaths, claude_content, codex_input
 from .runners import (
     Commentary,
     RunnerError,
@@ -353,7 +353,7 @@ async def run(
     writable: bool = False,
     model: str | None = None,
     effort: str | None = None,
-    image_path: Path | None = None,
+    image_path: ImagePaths = None,
     steering=None,
     confirm_writes: bool = True,
     network: bool = False,

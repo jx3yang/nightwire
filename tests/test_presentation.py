@@ -23,18 +23,25 @@ class TestInput(unittest.IsolatedAsyncioTestCase):
 
     async def test_rejections(self):
         for files in (
-            [file("test.exe")],
+            [file("bad.png")],
             [file("../app.py")],
-            [file(data=b"\0")],
-            [file(data=b"\xff")],
-            [file()] * 5,
+            [file(data=b"")],
+            [file("bad\\name")],
+            [file()] * 11,
             [file("hello.ogg")],
-            [file(data=b"a" * 40000)] * 2,
+            [SimpleNamespace(filename="big", size=41 * 1024 * 1024)],
         ):
             with self.assertRaises(AttachmentError):
                 await with_attachments("review", files)
         with self.assertRaises(AttachmentError):
-            await with_attachments("", [file()])
+            await with_attachments("", [])
+
+    async def test_ten_files_without_extension_allowlist(self):
+        names = ["data [2].tex", "Dockerfile", "résumé #1.R", ".gitignore", "a+b.abc"] * 2
+        result = await with_attachments("review", [file(name) for name in names])
+        self.assertEqual([item["filename"] for item in json.loads(result.splitlines()[-1])], names)
+        with self.assertRaisesRegex(AttachmentError, "Attachment 2 of 2"):
+            await with_attachments("review", [file(), file("../secret")])
 
     async def test_voice_opt_in(self):
         audio = file("note.ogg", b"audio")

@@ -9,6 +9,7 @@ from discord.utils import time_snowflake
 
 from .media import Screenshot
 from .state import State, UserError
+from .uploads import BATCH_BYTES, BATCH_FILES, AttachmentError, Uploads
 
 Send = Callable[[str], Awaitable[None]]
 
@@ -22,6 +23,9 @@ class Backlog(State):
             tid TEXT NOT NULL, guild TEXT NOT NULL, channel TEXT NOT NULL,
             interactive INTEGER NOT NULL, prompt TEXT NOT NULL,
             image BLOB, extension TEXT);
+        CREATE TABLE IF NOT EXISTS staged_files (
+            tid TEXT, mid INTEGER, position INTEGER, filename TEXT, data BLOB,
+            PRIMARY KEY(tid,mid,position));
         CREATE TABLE IF NOT EXISTS inbox_activation (
             owner TEXT PRIMARY KEY, guild TEXT, channel TEXT, release TEXT);
         CREATE TABLE IF NOT EXISTS discord_cursor (
@@ -111,6 +115,42 @@ class Backlog(State):
             0
         ]
 
+    def stage_files(self, tid, mid, files):
+        self._validate(tid)
+        key = (str(tid),)
+        count, size = self.db.execute(
+            "SELECT count(*),coalesce(sum(length(data)),0) FROM staged_files WHERE tid=?", key
+        ).fetchone()
+        count += len(files)
+        if count > BATCH_FILES or size + sum(len(data) for _, data in files) > BATCH_BYTES:
+            raise AttachmentError(
+                "Batch exceeds 100 files or 40 MiB. Nothing added. Use !send or !clearfiles first."
+            )
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.receipt(tid, mid)
+            if not files:
+                self.db.execute("DELETE FROM staged_files WHERE tid=? AND mid<?", (str(tid), mid))
+                return 0
+            self.db.executemany(
+                "INSERT INTO staged_files VALUES (?,?,?,?,?)",
+                [(str(tid), mid, i, name, data) for i, (name, data) in enumerate(files)],
+            )
+        return count
+
+    def staged_prompt(self, tid, mid, text):
+        self._validate(tid)
+        files = [
+            (r[0], r[1])
+            for r in self.db.execute(
+                "SELECT filename,data FROM staged_files WHERE tid=? AND mid<? ORDER BY mid,position",
+                (str(tid), mid),
+            )
+        ]
+        if not files:
+            raise AttachmentError("No staged files. Attach up to 10 files with !add first.")
+        return Uploads(text or "[Files attached without a caption.]", files, staged_before=mid)
+
     def _enqueue(self, tid, row, prompt, send, *, seq=None, mid=None):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -121,7 +161,18 @@ class Backlog(State):
         return seq
 
     def _insert(self, tid, row, prompt, seq):
-        image = prompt if isinstance(prompt, Screenshot) else None
+        data = extension = None
+        if isinstance(prompt, Uploads):
+            data, extension = prompt.pack(), "uploads"
+            # A delayed history replay must never consume a newer upload.
+            if prompt.staged_before is not None and seq is None:
+                self.db.execute(
+                    "DELETE FROM staged_files WHERE tid=? AND mid<?",
+                    (str(tid), prompt.staged_before),
+                )
+            prompt = prompt.text
+        elif isinstance(prompt, Screenshot):
+            data, extension, prompt = prompt.data, prompt.extension, prompt.text
         return self.db.execute(
             """INSERT INTO backlog
             (seq,tid,guild,channel,interactive,prompt,image,extension)
@@ -132,9 +183,9 @@ class Backlog(State):
                 str(self.config.guild_id),
                 str(self.config.channel_id),
                 row["project"] in self.config.interactive,
-                image.text if image else prompt,
-                image.data if image else None,
-                image.extension if image else None,
+                prompt,
+                data,
+                extension,
             ),
         ).lastrowid
 
@@ -163,6 +214,8 @@ class Backlog(State):
     def _decode(item):
         if item["image"] is None:
             return item["prompt"]
+        if item["extension"] == "uploads":
+            return Uploads.unpack(item["prompt"], item["image"])
         if item["extension"] not in ("jpeg", "png"):
             raise UserError("Unexpected attachment. Use /stop to clear the queue.")
         return Screenshot(item["prompt"], item["image"], item["extension"])
@@ -210,6 +263,7 @@ class Backlog(State):
             self.record(tid, "Idle")
 
     def _clear(self, tid):
+        self.db.execute("DELETE FROM staged_files WHERE tid=?", (str(tid),))
         self.db.execute("DELETE FROM backlog WHERE tid=?", (str(tid),))
         self.queues.pop(tid, None)
 

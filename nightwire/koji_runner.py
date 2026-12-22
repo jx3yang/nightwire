@@ -10,6 +10,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import gpu, runners, windows
+from .media import image_paths
 
 ERRORS = {
     "missing": "Install a trusted koji-code checkout at ~/Projects/koji-code.",
@@ -79,7 +80,7 @@ async def run(
             windows_access=windows_access,
             model=model,
             effort=effort,
-            image=str(image_path) if image_path else None,
+            images=[str(path) for path in image_paths(image_path)],
         )
         proc.stdin.write(json.dumps(request).encode() + b"\n")
         await proc.stdin.drain()

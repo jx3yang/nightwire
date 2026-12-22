@@ -89,11 +89,11 @@ Use `/sessions agent:koji`, `/resume session:<32-character ID>`, `/context` and 
     "audio": (
         "Audio and attachments",
         "resend",
-        "voice wav ffmpeg files image screenshot html browser preview",
+        "voice wav ffmpeg files image screenshot html browser preview uploads batch !add !send !clearfiles",
         """Use `/resend` in a task thread to replay the last answer with current formatting and linked files. This uses Discord history and costs no model tokens.
 Click **Open original** for trusted HTML on the desktop running Nightwire, including ratings and exports. **Quick preview** is sandboxed. Use `/resend` to refresh the controls.
 To receive a file on your phone, ask the agent to save it in this workspace and include a Markdown link like `[Listen](out/demo.mp3)`. Linked media and new documents arrive together as attachments. Tap **Attach file** for older documents and other file types anywhere under `~/Projects`. The bot needs **Attach Files**.
-In a **task thread**, send one PNG or JPEG up to 4 MiB with or without a caption. For text files, include instructions and up to four UTF-8 files totaling 64 KiB.
+In a **task thread**, send up to 10 files at once. For more, caption each group `!add`, then send `!send Review all files` without attachments. Up to 100 files or 40 MiB total, 4 MiB per PNG/JPEG. `!clearfiles` discards staged files. Larger text and binary files get temporary paths.
 Voice notes require a configured local Whisper model. Nightwire transcribes OGG or Opus notes up to 2 MiB and two minutes, then sends text to the agent.
 If a Codex tool reports `[omitted 1 audio items ...]` for a short WAV, try writing FFmpeg output to a temporary WAV file first. Wait for FFmpeg to finish before reading it. Streaming WAV headers may lack final lengths.""",
     ),

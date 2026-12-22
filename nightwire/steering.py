@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from time import time
 from uuid import uuid4
 
-from .media import Screenshot, codex_input
+from .media import codex_input
+from .uploads import prepare_input
 
 log = logging.getLogger(__name__)
 
@@ -99,11 +100,8 @@ class Steering:
             },
         }
         try:
-            path = None
-            if isinstance(prompt, Screenshot):
-                # Codex may read the image after acknowledging the steer.
-                path = self.images.enter_context(prompt.local_path())
-                prompt = prompt.text
+            # Keep images available after acknowledgement until the turn ends.
+            prompt, path = prepare_input(prompt, self.images)
             request["params"]["input"] = codex_input(prompt, path)
             self.proc.stdin.write((json.dumps(request) + "\n").encode())
         except (OSError, RuntimeError):

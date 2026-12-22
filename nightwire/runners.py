@@ -12,7 +12,7 @@ from pathlib import Path
 from uuid import UUID
 
 from . import gpu, windows
-from .media import claude_content
+from .media import ImagePaths, claude_content, image_paths
 
 
 class Commentary(str):
@@ -189,7 +189,7 @@ async def run(
     windows_access: bool = False,
     model: str | None = None,
     effort: str | None = None,
-    image_path: Path | None = None,
+    image_path: ImagePaths = None,
 ) -> tuple[str, str]:
     """Use local CLI logins. Never pass service credentials or prompt text in argv."""
     args = _command(agent, session, writable, model=model, effort=effort)
@@ -204,7 +204,7 @@ async def run(
         args.insert(2, "--skip-git-repo-check")
     if image_path:
         if agent == "codex":
-            args[2:2] = ["--image", str(image_path)]
+            args[2:2] = [arg for path in image_paths(image_path) for arg in ("--image", str(path))]
         else:
             args.extend(["--input-format", "stream-json"])
             prompt = (

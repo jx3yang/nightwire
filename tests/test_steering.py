@@ -213,6 +213,30 @@ done()
         await self.finish()
         self.assertEqual(self.lines("starts"), ["initial"])
 
+    async def test_ten_images_share_one_steer(self):
+        await self.start("""
+msg=read('turn/steer')
+entries=msg['params']['input']
+assert len(entries)==11
+assert all(x['type']=='localImage' for x in entries[1:])
+assert [Path(x['path']).read_bytes()[-1] for x in entries[1:]]==list(range(10))
+out(id=msg['id'],result=dict(turnId='turn'))
+wait('finish')
+done()
+""")
+        files = [
+            Mock(
+                filename="copy.jpg",
+                size=4,
+                read=AsyncMock(return_value=b"\xff\xd8\xff" + bytes([n])),
+            )
+            for n in range(10)
+        ]
+        await self.reply("compare", files)
+        await self.wait(lambda: "Codex accepted" in str(self.card.await_args_list))
+        await self.finish()
+        self.assertEqual(self.lines("starts"), ["initial"])
+
     async def test_declined_screenshot_retries_with_image(self):
         await self.start("""
 msg=read('turn/steer')

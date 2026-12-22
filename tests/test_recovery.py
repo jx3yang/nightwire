@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sqlite3
 import unittest
 from pathlib import Path
@@ -107,6 +108,85 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         await self.client.inbox.scan()
         await self.finish()
         self.assertEqual([c.args[2] for c in self.run.await_args_list], ["prompt 1", "prompt 2"])
+
+    async def test_batch_across_restart_and_replay(self):
+        def upload(name, data=b"content"):
+            return SimpleNamespace(filename=name, size=len(data), read=AsyncMock(return_value=data))
+
+        first = self.message(
+            1, content="!add", attachments=[upload(f"doc [{i}].tex") for i in range(10)]
+        )
+        await self.client.on_message(first)
+        await self.client.on_message(first)
+        self.run.assert_not_awaited()
+        self.assertIn("Staged 10/100 files", self.send.await_args.args[0])
+        await self.client.close()
+        self.open()
+        await self.client.on_message(
+            self.message(
+                2,
+                content="!add",
+                attachments=[
+                    upload("report.pdf", b"%PDF\x00binary"),
+                    upload("report.pdf", b"\xffnontext"),
+                    upload("big.csv", b"X" * 70000),
+                ],
+            )
+        )
+        self.assertIn("Staged 13/100 files", self.send.await_args.args[0])
+        self.run.assert_not_awaited()
+        self.m.begin_drain()
+        await self.client.on_message(self.message(3, content="!send compare everything"))
+        self.assertEqual(self.m.pending_count(4), 1)
+        self.assertFalse(self.m.db.execute("SELECT 1 FROM staged_files").fetchone())
+        await self.client.close()
+        self.open()
+        paths = []
+
+        async def inspect(*args, **opts):
+            self.assertTrue(args[2].startswith("compare everything"))
+            manifest = json.loads(args[2].splitlines()[-1])
+            self.assertEqual(len(manifest), 13)
+            self.assertEqual(manifest[0]["filename"], "doc [0].tex")
+            paths.extend(Path(entry["path"]) for entry in manifest[-3:])
+            self.assertEqual(
+                [p.read_bytes() for p in paths], [b"%PDF\x00binary", b"\xffnontext", b"X" * 70000]
+            )
+            return "sid", "ok"
+
+        self.run.side_effect = inspect
+        await self.client.inbox.scan()
+        await self.finish()
+        self.run.assert_awaited_once()
+        self.assertEqual(len(paths), 3)
+        self.assertFalse(any(path.exists() for path in paths))
+        self.assertEqual(self.m.pending_count(4), 0)
+        self.assertEqual(await self.client.inbox.scan(), 0)
+
+    async def test_delayed_submission_never_consumes_later_files(self):
+        self.m.stage_files(4, self.base + 1, [("old.txt", b"old")])
+        self.m.stage_files(4, self.base + 3, [("new.txt", b"new")])
+        self.m.begin_drain()
+        await self.client.inbox.accept(self.message(2, content="!send review"), recovered=True)
+        self.assertEqual(self.m.pending(4)[0].files, [("old.txt", b"old")])
+        self.assertEqual(
+            self.m.staged_prompt(4, self.base + 4, "next").files, [("new.txt", b"new")]
+        )
+
+    async def test_batch_failure_and_clear_do_not_launch(self):
+        f = SimpleNamespace(filename="a.py", size=1, read=AsyncMock(return_value=b"a"))
+        await self.client.on_message(self.message(1, content="!add", attachments=[f]))
+        await self.client.on_message(self.message(2, content="!add", attachments=[f] * 11))
+        submit = self.message(3, content="!send inspect")
+        self.assertEqual(len(self.m.staged_prompt(4, submit.id, "inspect").files), 1)
+        with patch.object(self.m, "_insert", side_effect=sqlite3.OperationalError()):
+            await self.client.on_message(submit)
+        self.assertFalse(self.m.seen(4, submit.id))
+        self.assertEqual(len(self.m.staged_prompt(4, submit.id, "inspect").files), 1)
+        await self.client.on_message(self.message(4, content="!clearfiles"))
+        await self.client.on_message(self.message(5, content="!send"))
+        self.assertIn("No staged files", self.send.await_args.args[0])
+        self.run.assert_not_awaited()
 
     async def test_private_commands(self):
         i = SimpleNamespace(

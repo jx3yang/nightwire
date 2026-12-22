@@ -1,4 +1,4 @@
-"""One owner-supplied screenshot per message."""
+"""Image inputs for agent adapters."""
 
 import base64
 from contextlib import contextmanager
@@ -21,19 +21,29 @@ class Screenshot:
             yield path
 
 
-def codex_input(prompt: str, image_path: Path | None):
+ImagePaths = Path | list[Path] | None
+
+
+def image_paths(value: ImagePaths):
+    return [value] if isinstance(value, Path) else value or []
+
+
+def codex_input(prompt: str, image_path: ImagePaths):
     items = [{"type": "text", "text": prompt, "text_elements": []}]
-    if image_path:
-        items.append({"type": "localImage", "path": str(image_path)})
+    for path in image_paths(image_path):
+        items.append({"type": "localImage", "path": str(path)})
     return items
 
 
-def claude_content(prompt: str, image_path: Path | None):
+def claude_content(prompt: str, image_path: ImagePaths):
     if not image_path:
         return prompt
-    source = {
-        "type": "base64",
-        "media_type": "image/" + image_path.suffix[1:],
-        "data": base64.b64encode(image_path.read_bytes()).decode("ascii"),
-    }
-    return [{"type": "image", "source": source}, {"type": "text", "text": prompt}]
+    items = []
+    for path in image_paths(image_path):
+        source = {
+            "type": "base64",
+            "media_type": "image/" + path.suffix[1:],
+            "data": base64.b64encode(path.read_bytes()).decode("ascii"),
+        }
+        items.append({"type": "image", "source": source})
+    return [*items, {"type": "text", "text": prompt}]

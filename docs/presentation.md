@@ -38,7 +38,15 @@ Enable **Attach Files** for the bot. If a file exceeds the server limit, ask for
 
 ## Sending files
 
-Reply with instructions and up to four UTF-8 source or text files totaling at most 64 KiB. Nightwire rejects binary content and unexpected filenames, then sends the contents to the model as JSON alongside your prompt. Treat attachments as untrusted input. Do not include secrets. Files are never saved directly to your project by the uploader.
+Send up to **10 files per Discord message** in a task thread. Captions are optional. Use an ordinary message for a single group. To combine multiple messages into one request, use these literal captions and messages in the same thread.
+
+1. Attach up to 10 files and type just `!add`. Wait for the staged count.
+2. Repeat with more groups. You can stage up to 100 files and 40 MiB total.
+3. Send `!send Compare all the reports` without attachments. Replace the instruction with your own. Use `!clearfiles` instead to discard the batch.
+
+Staging uses no agent turns. It survives a restart. Ordinary messages do not consume staged files. Staged data stays in the local Nightwire database until submitted or cleared. Stopping, resetting or closing a thread also clears its staged files. After submission the usual queue and delivery rules apply.
+
+Nightwire accepts Unicode, punctuation, dotfiles, extensionless names and duplicate names. Path separators, control characters and empty files are rejected. Small UTF-8 text files go inline as untrusted JSON up to 64 KiB combined. Larger files and binary data get private, numbered temporary paths for the turn. Agents need suitable tools and access to those paths to interpret files such as PDFs and spreadsheets. Nightwire does not extract uploaded archives. Avoid uploading secrets.
 
 ## Optional voice notes
 
@@ -56,4 +64,4 @@ Send one Ogg or Opus recording in an Ogg container, up to 2 MiB and two minutes 
 
 ## Screenshots
 
-Send one PNG or JPEG up to 4 MiB with or without a caption. For image-only messages, Nightwire includes the neutral label `[Image attached without a caption.]` for agents that require text. Nightwire checks file signatures and uses a private temporary directory during the turn. Codex receives a local image path and Claude receives base64 image content. The temporary copy is removed when the turn exits normally or is cancelled. Discord, CLI history and providers may retain the image. Use a vision-capable model and remove sensitive content first.
+Send PNG or JPEG images up to 4 MiB each with or without a caption. Image-only groups support live steering on solo Codex turns. Mixed attachments queue when busy. Model image limits still apply. Nightwire checks file signatures and uses a private temporary directory during the turn. Codex receives a local image path and Claude receives base64 image content. The temporary copy is removed when the turn exits normally or is cancelled. Discord, CLI history and providers may retain the image. Use a vision-capable model and remove sensitive content first.

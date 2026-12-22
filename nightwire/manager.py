@@ -14,6 +14,7 @@ from .power import Power
 from .previews import Previews
 from .state import PERSONAS, UserError
 from .steering import Steering
+from .uploads import Uploads, prepare_input
 
 log = logging.getLogger(__name__)
 SHARED_PERMISSIONS = ("codex", "koji")
@@ -465,7 +466,7 @@ class Manager(Backlog):
     async def reply(
         self,
         thread_id: int,
-        prompt: str | Screenshot,
+        prompt: str | Screenshot | Uploads,
         send: Send,
         *,
         steer=False,
@@ -475,7 +476,7 @@ class Manager(Backlog):
         row = self._validate(thread_id)
         if mid is not None and self.seen(thread_id, mid):
             return
-        if not (prompt.text if isinstance(prompt, Screenshot) else prompt).strip():
+        if not (prompt.text if isinstance(prompt, (Screenshot, Uploads)) else prompt).strip():
             raise UserError("Please enter a text prompt.")
         active = self.tasks.get(thread_id)
         count = self.pending_count(thread_id)
@@ -518,7 +519,7 @@ class Manager(Backlog):
             elif not steer:
                 reason = (
                     "Attachment"
-                    if mid is not None or isinstance(prompt, Screenshot)
+                    if mid is not None or isinstance(prompt, (Screenshot, Uploads))
                     else "Separate turn requested"
                 )
             elif not live or live.disabled:
@@ -543,10 +544,7 @@ class Manager(Backlog):
     async def _turn(self, row, prompt, session, send):
         live = self.live.get(int(row["id"]))
         with live.images if live else ExitStack() as images:
-            path = None
-            if isinstance(prompt, Screenshot):
-                path = images.enter_context(prompt.local_path())
-                prompt = prompt.text
+            prompt, path = prepare_input(prompt, images)
             return await self._execute(row, prompt, session, send, path)
 
     async def _execute(self, row, prompt, session, send, image_path):
@@ -900,6 +898,7 @@ class Manager(Backlog):
                     "codex_modes",
                     "windows_access",
                     "thread_keepalive",
+                    "staged_files",
                     "discord_cursor",
                     "discord_receipts",
                 ):
@@ -918,6 +917,7 @@ class Manager(Backlog):
                 "Use /close to end this imported session, then /ask in a registered project."
             )
         self.unschedule(thread_id)
+        self.db.execute("DELETE FROM staged_files WHERE tid=?", (str(thread_id),))
         self.db.execute("DELETE FROM peers WHERE tid=?", (str(thread_id),))
         self.db.execute("UPDATE threads SET session=NULL WHERE id=?", (str(thread_id),))
         self.reset_cursor(thread_id)

@@ -12,6 +12,7 @@ import discord
 from .media import Screenshot
 from .presentation import AttachmentError, with_attachments
 from .state import UserError
+from .uploads import Uploads, image_type, read_files
 
 log = logging.getLogger(__name__)
 
@@ -123,11 +124,36 @@ class Inbox:
                 return False
             send = self.client.card(message.channel)
             try:
-                prompt = await with_attachments(
-                    message.content,
-                    message.attachments,
-                    voice_model=getattr(self.client.config, "voice_model", None),
-                )
+                parts = message.content.strip().split(maxsplit=1)
+                command = parts[0].lower() if parts else ""
+                if command in ("!add", "!clearfiles", "!send"):
+                    if mid is None:
+                        raise AttachmentError("Cannot identify this upload. Please resend.")
+                    attachments = message.attachments
+                    if command == "!add" and attachments and len(parts) == 1:
+                        files = await read_files(attachments)
+                        if not self.eligible(message) or (mid is not None and m.seen(tid, mid)):
+                            return False
+                        count = m.stage_files(tid, mid, files)
+                        await send(
+                            f"**Staged {count}/100 files** · Add another group with `!add`, finish with `!send instructions` or discard with `!clearfiles`."
+                        )
+                        return False
+                    if command == "!clearfiles" and not attachments and len(parts) == 1:
+                        m.stage_files(tid, mid, [])
+                        await send("Cleared staged files in this thread.")
+                        return False
+                    if command != "!send" or attachments:
+                        raise AttachmentError(
+                            "Attach files with just `!add`. Then send `!send instructions` without attachments, or `!clearfiles` to discard."
+                        )
+                    prompt = m.staged_prompt(tid, mid, parts[1] if len(parts) > 1 else "")
+                else:
+                    prompt = await with_attachments(
+                        message.content,
+                        message.attachments,
+                        voice_model=getattr(self.client.config, "voice_model", None),
+                    )
             except AttachmentError as exc:
                 await send(str(exc))
                 if mid is not None:
@@ -139,7 +165,15 @@ class Inbox:
                 tid,
                 prompt,
                 send,
-                steer=not recovered and (not message.attachments or isinstance(prompt, Screenshot)),
+                steer=not recovered
+                and (
+                    isinstance(prompt, Screenshot)
+                    or (isinstance(prompt, str) and not message.attachments)
+                    or (
+                        isinstance(prompt, Uploads)
+                        and all(image_type(data) for _, data in prompt.files)
+                    )
+                ),
                 mid=mid,
                 recovered=recovered,
             )

@@ -17,7 +17,7 @@ When resuming, Nightwire requests `excludeTurns` so the app server keeps the con
 
 ## Live Codex replies
 
-Nightwire sends owner text, a PNG or JPEG image, or both to a single active turn with `turn/steer`, the thread ID and the expected turn ID. There is one request awaiting acknowledgement at a time. A rejected request returns to its original place in the queue. If delivery is uncertain, Nightwire warns the owner instead of replaying a possible edit. Follow-ups already accepted into a turn cannot be dropped separately. The usual approval, cancellation and restart rules still apply.
+Nightwire sends owner text, PNG or JPEG images, or both to a single active turn with `turn/steer`, the thread ID and the expected turn ID. There is one request awaiting acknowledgement at a time. A rejected request returns to its original place in the queue. If delivery is uncertain, Nightwire warns the owner instead of replaying a possible edit. Follow-ups already accepted into a turn cannot be dropped separately. The usual approval, cancellation and restart rules still apply.
 
 A live reply gets one silent Discord receipt. **Codex accepted** means a successful steering response named the expected turn. **Recorded in this turn** means Codex also emitted a `userMessage` item with the matching thread, turn and client message ID. Nightwire assigns a fresh random `clientUserMessageId` to each request, so identical replies stay distinct. The timestamps show when Nightwire observed each signal. Events may arrive in either order.
 

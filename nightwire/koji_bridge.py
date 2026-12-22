@@ -101,21 +101,21 @@ def main():
         agent.checkpoint = lambda status: session.save(agent, status, ask=strict)
         prompt = request["prompt"]
         explicit = None
-        if not request["image"]:
+        if not request["images"]:
             command, _, task = prompt.partition(" ")
             if command in ("!agent", "!swarm", "!cook") and task.strip():
                 explicit = MODES[command[1:]]
                 prompt = task.strip()
-        if request["image"]:
-            path = Path(request["image"])
-            image = base64.b64encode(path.read_bytes()).decode("ascii")
-            prompt = [
-                {"type": "input_text", "text": prompt},
-                {
-                    "type": "input_image",
-                    "image_url": f"data:image/{path.suffix[1:]};base64,{image}",
-                },
-            ]
+        if request["images"]:
+            prompt = [{"type": "input_text", "text": prompt}]
+            for path in map(Path, request["images"]):
+                image = base64.b64encode(path.read_bytes()).decode("ascii")
+                prompt.append(
+                    {
+                        "type": "input_image",
+                        "image_url": f"data:image/{path.suffix[1:]};base64,{image}",
+                    }
+                )
         send("started", session=session.id)
         try:
             options = {"effort": request["effort"]} if request["effort"] else {}
