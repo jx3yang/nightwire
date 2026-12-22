@@ -623,6 +623,21 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             await interaction.edit_original_response(content=result)
 
     @tree.command(
+        guild=scope,
+        description="Check or toggle silent daily reminders to keep this thread visible.",
+    )
+    async def keepalive(interaction: discord.Interaction, enabled: bool | None = None):
+        if await begin(interaction):
+            active = manager.keepalive(interaction.channel.id, enabled)
+            await interaction.edit_original_response(
+                content=(
+                    "Keepalive **on** · After 23h 50m of silence, Nightwire posts a quiet reminder. No agent runs."
+                    if active
+                    else "Keepalive **off** · This thread can archive normally."
+                )
+            )
+
+    @tree.command(
         guild=scope, description="See active and recent tasks or only those needing attention."
     )
     async def board(

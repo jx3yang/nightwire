@@ -167,11 +167,14 @@ Account limits come from the signed-in [Codex app server](https://developers.ope
 | Change provider | /switch takes a new lead and a brief. It clears the schedule, sessions, model and effort, preserves the thread and strategy, and sends only your brief to the new session. |
 | Send context | Send a screenshot with or without a caption, a voice note, or instructions with up to four UTF-8 files. [Limits and local transcription](docs/presentation.md) |
 | Set a check-in | /schedule in a read-only project starts after a delay in minutes. Choose once, daily or weekly. Set a positive total run count for repeats. /unschedule cancels future runs. |
+| Keep a thread visible | `/keepalive` shows the setting. Use `/keepalive enabled:False` in a thread to opt out or `enabled:True` to restore. |
 | Get a daily summary | /digest privately shows 24-hour counts and up to ten recent threads. /digest hour:13 posts daily at 13:00 UTC in the parent channel. Use hour:-1 to turn it off. |
 | Receive [files on your phone](docs/presentation.md#receiving-files-on-your-phone) | Ask for a Markdown link to a workspace file. Nightwire groups linked media and fresh documents into attachments. Tap **Attach file** for older documents and other file types anywhere under `~/Projects`. |
 | Open an HTML report | Click **Open original** to open a trusted report directly on the desktop running Nightwire. **Quick preview** offers a [sandboxed view](docs/presentation.md#opening-html-on-your-computer). |
 | Replay the last answer | `/resend` in a task thread uses the current formatting and attachment rules without a model call. |
 | Find a command | `/help` opens a private guide in the parent or a task thread. Search by command or keyword, such as `/help topic:status`, `/help topic:effort` or `/help topic:audio`. |
+
+By default, Nightwire posts a silent reminder after **23 hours and 50 minutes without a message** in each linked thread. Regular messages reset the timer. The reminder uses no agent credits and never mentions you. It can [reopen an archived thread](https://docs.discord.com/developers/topics/threads#active--archived-threads), including one you archived manually. Disable keepalive before archiving a thread you want to stay hidden. Locked and closed threads are skipped. The setting survives restarts. After downtime, Nightwire sends at most one overdue reminder per thread.
 
 Nightwire listens for thread deletions and checks uncached threads at startup and every five minutes. A confirmed deletion clears queued messages, schedules, thread settings, activity and session mappings. Local CLI history and existing edits remain. Reopening a closed thread does not restart the agent. Use /resume in the parent channel to reconnect saved history.
 

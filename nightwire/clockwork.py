@@ -1,8 +1,10 @@
 """Finite schedules and a daily activity summary."""
 
+import asyncio
 import logging
 from time import time
 
+import aiohttp
 import discord
 
 from . import credits, usage
@@ -11,6 +13,10 @@ from .manager import UserError
 from .state import notify_setting
 
 log = logging.getLogger(__name__)
+
+# Allow a little slack before Discord's one-day inactivity cutoff.
+KEEPALIVE_INTERVAL = 86400 - 600
+KEEPALIVE_MESSAGE = "🌙 Keeping this thread visible · Disable with `/keepalive enabled:False`"
 
 
 async def tick(client, now=None):
@@ -47,6 +53,65 @@ async def tick(client, now=None):
 
     if not manager.draining and not manager.closed:
         await hourly_report(client, now)
+        await keep_threads_visible(client, now)
+
+
+async def keep_threads_visible(client, now):
+    from .discord_bot import valid_thread
+
+    m = client.manager
+    if m.closed or m.draining:
+        return
+    rows = m.db.execute(
+        """SELECT t.id FROM threads t LEFT JOIN thread_keepalive k ON k.tid=t.id
+           WHERE t.owner=? AND COALESCE(k.enabled,1)=1 AND COALESCE(k.next_due,0)<=?""",
+        (str(client.config.owner_id), now),
+    ).fetchall()
+    for row in rows:
+        if m.closed or m.draining:
+            return
+        tid = int(row["id"])
+        if (
+            tid in m.terminating
+            or discord.utils.snowflake_time(tid).timestamp() > now - KEEPALIVE_INTERVAL
+        ):
+            continue
+        try:
+            # Reserve the check across concurrent ticks. Retry unavailable threads later.
+            m._owned(tid)
+            if not m.db.execute(
+                """INSERT INTO thread_keepalive(tid,next_due) VALUES (?,?)
+                   ON CONFLICT(tid) DO UPDATE SET next_due=excluded.next_due
+                   WHERE enabled=1 AND next_due<=?""",
+                (str(tid), now + 600, now),
+            ).rowcount:
+                continue
+            async with asyncio.timeout(15):
+                thread = client.get_channel(tid) or await client.fetch_channel(tid)
+                if (
+                    m.closed
+                    or m.draining
+                    or not valid_thread(thread, client.config)
+                    or thread.id != tid
+                    or thread.locked
+                    or not m.keepalive(tid)
+                ):
+                    continue
+                latest = discord.utils.snowflake_time(thread.last_message_id or tid).timestamp()
+                due = int(latest) + KEEPALIVE_INTERVAL
+                if due <= now:
+                    await thread.send(
+                        KEEPALIVE_MESSAGE,
+                        silent=True,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
+                    due = now + KEEPALIVE_INTERVAL
+                if not m.closed:
+                    m.db.execute(
+                        "UPDATE thread_keepalive SET next_due=? WHERE tid=?", (due, str(tid))
+                    )
+        except (discord.HTTPException, aiohttp.ClientError, OSError, UserError) as exc:
+            log.warning("Thread keepalive deferred (%s)", type(exc).__name__)
 
 
 def reporting(manager, now, enabled=None):

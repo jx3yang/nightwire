@@ -899,6 +899,7 @@ class Manager(Backlog):
                     "read_only_threads",
                     "codex_modes",
                     "windows_access",
+                    "thread_keepalive",
                     "discord_cursor",
                     "discord_receipts",
                 ):

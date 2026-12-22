@@ -58,9 +58,10 @@ For API credits, check [Credit grants](https://platform.openai.com/settings/orga
     ),
     "overview": (
         "Board and schedules",
-        "board digest schedule unschedule",
-        "notifications inbox daily jobs",
+        "board digest schedule unschedule keepalive",
+        "notifications inbox daily jobs visibility archive pin reminders",
         """From either location, `/board` lists tasks. `/board inbox:True` filters for decisions, failures and held work.
+In a task thread, `/keepalive` checks silent daily reminders. They start enabled and only post after 23h 50m of inactivity. Use `/keepalive enabled:False` to disable or `enabled:True` to restore.
 `/digest` summarizes the last 24 hours. `/digest hour:13` posts daily at 13:00 UTC in the parent. Use `hour:-1` to disable.
 In an idle **read-only thread**, `/schedule minutes:60 repeat:daily runs:7 prompt:Check test results` starts in one hour. A new schedule replaces the existing one. `/unschedule` cancels future runs.""",
     ),

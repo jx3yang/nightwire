@@ -28,6 +28,8 @@ class State:
         CREATE TABLE IF NOT EXISTS prefs (
             tid TEXT PRIMARY KEY, model TEXT, effort TEXT, persona TEXT DEFAULT 'default',
             notify INTEGER DEFAULT 0, strategy TEXT DEFAULT 'solo');
+        CREATE TABLE IF NOT EXISTS thread_keepalive (
+            tid TEXT PRIMARY KEY, enabled INTEGER DEFAULT 1, next_due INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS power_preferences (
             owner TEXT PRIMARY KEY, enabled INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS codex_defaults (
@@ -68,6 +70,19 @@ class State:
         self._thread(tid)
         self.db.execute("INSERT OR IGNORE INTO prefs(tid) VALUES (?)", (str(tid),))
         return self.db.execute("SELECT * FROM prefs WHERE tid=?", (str(tid),)).fetchone()
+
+    def keepalive(self, tid, enabled=None):
+        self._owned(tid)
+        if enabled is not None:
+            self.db.execute(
+                """INSERT INTO thread_keepalive(tid,enabled) VALUES (?,?)
+                   ON CONFLICT(tid) DO UPDATE SET enabled=excluded.enabled""",
+                (str(tid), enabled),
+            )
+        row = self.db.execute(
+            "SELECT enabled FROM thread_keepalive WHERE tid=?", (str(tid),)
+        ).fetchone()
+        return row is None or bool(row[0])
 
     def idle(self, tid):
         row = self._thread(tid)
