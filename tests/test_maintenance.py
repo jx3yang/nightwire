@@ -85,8 +85,9 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_general_writes_require_config_and_explicit_scope(self):
         with self.assertRaisesRegex(UserError, "general_writable"):
             await self.call("ask", prompt="edit", write=True)
-        with self.assertRaisesRegex(UserError, "general chats"):
-            await self.call("ask", prompt="edit", write=True, project="nightwire")
+        for name in ("ask", "resume", "swarm", "sessions"):
+            command = self.client.tree.get_command(name, guild=self.client.guild_scope)
+            self.assertNotIn("project", [p.name for p in command.parameters])
         self.channel.create_thread.assert_not_called()
         path = self.state / "config.toml"
         path.write_text(
@@ -123,6 +124,17 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             args = spawn.await_args.args[0]
             self.assertIn("--skip-git-repo-check", args)
             self.assertIn("read-only", args)
+
+    async def test_ship_from_general_chat_names_the_checkout(self):
+        await self.manager.close()
+        self.cfg = Config(1, 2, 3, {}, frozenset({GENERAL_WRITE}), frozenset({GENERAL_WRITE}))
+        self.open()
+        self.manager.bind(4, "codex", GENERAL_WRITE)
+        self.interaction.channel = self.thread
+        with patch.object(self.manager, "reply") as reply:
+            await self.call("ship", prompt="edit")
+            self.assertIn(str(self.source), reply.await_args.args[1])
+            self.assertTrue(reply.await_args.args[1].endswith("edit"))
 
     async def test_ship_finishes_before_restart_and_reports_once(self):
         self.interaction.channel = self.thread

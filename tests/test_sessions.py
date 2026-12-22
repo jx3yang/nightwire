@@ -117,7 +117,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         view = self.view()
         self.assertIn(outside, view.content)
         self.assertNotIn(private, view.content)
-        await self.command(self.i, project="app")
+        await self.command(self.i, query="app")
         view = self.view()
         self.assertLessEqual(len(view.content.encode("utf-16-le")), 4000)
         self.assertNotIn(outside, view.content)
@@ -128,6 +128,14 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(ids[0], page.content)
         self.assertTrue(page.children[-1].disabled)
         self.assertTrue(view.is_finished())
+
+    async def test_resume_autocomplete_includes_unregistered_folders(self):
+        sid = self.save("Outside", cwd=self.other)
+        self.save("Blocked", cwd=self.storage)
+        self.i.namespace = SimpleNamespace(agent=None)
+        cmd = self.client.tree.get_command("resume", guild=self.client.guild_scope)
+        options = await cmd._params["session"].autocomplete(self.i, "")
+        self.assertEqual([option.value for option in options], [sid])
 
     async def test_access_rechecked(self):
         self.save("Test")

@@ -973,7 +973,7 @@ class Manager(Backlog):
         row = self.idle(thread_id)
         if row["project"] == "saved session":
             raise UserError(
-                "Use /close to end this imported session, then /ask in a registered project."
+                "Use /close to end this imported session, then /ask to start a new chat."
             )
         self.unschedule(thread_id)
         self.db.execute("DELETE FROM staged_files WHERE tid=?", (str(thread_id),))

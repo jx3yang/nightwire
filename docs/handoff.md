@@ -4,11 +4,10 @@
 
 Run `/sessions` in the private parent channel. Codex is the default. The list shows the five most recently updated matches per page, including eligible sessions outside registered projects. Select **Next** or **Previous** to navigate. Run the command again to refresh or after five minutes of inactivity.
 
-- `/sessions project:app` filters to a configured project.
-- `/sessions query:login` searches project names, saved titles and session IDs.
+- `/sessions query:login` searches folder names, saved titles and session IDs.
 - `/sessions agent:claude` browses Claude Code history.
 
-Only you see the browser. It sends Discord the session ID, project alias or folder name, timestamp, existing thread link and saved Codex title when available. Missing titles display as Untitled. No transcript excerpts are used. Exit the original terminal agent before choosing **Resume**. **Open** returns the link to an existing Discord thread. Connecting a session does not start a model turn until you reply.
+Only you see the browser. It sends Discord the session ID, folder name, timestamp, existing thread link and saved Codex title when available. Missing titles display as Untitled. No transcript excerpts are used. Exit the original terminal agent before choosing **Resume**. **Open** returns the link to an existing Discord thread. Connecting a session does not start a model turn until you reply.
 
 ## Change access without moving the conversation
 
@@ -30,7 +29,7 @@ Nightwire reads the provider and original working directory from local session m
 
 Use `/resume session:<UUID> write:True` to enable automatic Codex edits within host grants, or `write:False` to select read-only access. An explicit choice updates an existing linked thread in place. Omitting the option preserves its current mode.
 
-**Agent** and **project** are optional filters. The picker defaults to recent Codex sessions across registered projects. Type part of the UUID to narrow suggestions. Select Claude to browse its sessions. Pasting the full ID searches both providers unless an agent is specified. If multiple project aliases share the same path, choose one explicitly.
+The optional **agent** filter defaults to Codex for suggestions. Type part of the session ID to narrow suggestions across folders. Pasting the full ID searches all supported agents unless you specify one. Multiple aliases for the same directory fall back to read-only access.
 
 An exact match to a registered project uses that project's current permissions. A session rooted exactly at `~/Projects` can inherit the [Codex default](../README.md#choose-how-codex-handles-edits) when general writes are authorized. Other local sessions with a valid original directory open in a read-only thread without registering the directory. Nightwire excludes its private state directory and its ancestors and descendants. Use /close or /handback to end an unregistered session. These threads do not support /reset or /switch.
 

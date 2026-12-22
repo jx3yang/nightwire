@@ -297,7 +297,13 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         commands = {c.name: c for c in client.tree.get_commands(guild=client.guild_scope)}
         for command in commands.values():
             self.assertLessEqual(len(command.to_dict(client.tree)["description"]), 100)
-        await commands["ask"].callback(interaction, "hello", "codex", "app", notify=True)
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        (Path(folder.name) / "Projects").mkdir()
+        home = patch.object(Path, "home", return_value=Path(folder.name))
+        home.start()
+        self.addCleanup(home.stop)
+        await commands["ask"].callback(interaction, "hello", "codex", notify=True)
         await self.m.tasks[4]
         self.assertTrue(self.m.prefs(4)["notify"])
         await client.on_message(
@@ -348,8 +354,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
             await cmd.callback(i, sid)
             self.channel.create_thread.assert_awaited_once()
             self.assertIn("<#4>", i.edit_original_response.await_args.kwargs["content"])
-            with self.assertRaises(UserError):
-                await cmd.callback(i, sid, project="wrong")
+            self.assertEqual(self.m._thread(4)["cwd"], str(self.root))
             await self.m.reply(4, "continue", self.send)
             await self.m.tasks[4]
             self.assertEqual(self.run.await_args.args[3], sid)

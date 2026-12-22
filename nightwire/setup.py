@@ -33,7 +33,7 @@ def setup(path: Path) -> None:
     guild = _discord_id("Server")
     channel = _discord_id("Channel")
     owner = _discord_id("Your user")
-    print("Nightwire will automatically discover Git projects under ~/Projects.")
+    print("New chats start in ~/Projects. Mention the folder to work on in your prompt.")
     lines = [
         f"guild_id = {guild}",
         f"channel_id = {channel}",
