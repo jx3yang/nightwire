@@ -29,7 +29,7 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
                 NIGHTWIRE_PREVIOUS="legacy",
             )
         )
-        self.cfg = Config(1, 2, 3, {"app": self.root})
+        self.cfg = Config(1, 2, 3, codex_steering=False)
         self.enterContext(patch("nightwire.config.load", return_value=self.cfg))
         self.enterContext(patch("nightwire.config.token", return_value="fake"))
         self.path = self.root / "config.toml"
@@ -95,7 +95,8 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_trial_positions_are_replaced_once(self):
         db = self.root / "sessions.sqlite"
         m = Manager(self.cfg, db)
-        m.bind(4, "codex", "app")
+        folder = Path(self.enterContext(TemporaryDirectory())).resolve()
+        m.bind(4, "codex", folder, mode="read")
         m.reset_cursor(4, 10)
         await m.close()
         m = Manager(self.cfg, db)

@@ -1,5 +1,6 @@
 """Per-thread preferences and minimal activity history. No transcripts."""
 
+from pathlib import Path
 from time import time
 
 PERSONAS = {
@@ -155,7 +156,7 @@ class State:
             age = f" <t:{r['updated']}:R>" if r["updated"] else ""
             due = f" · next <t:{r['due']}:R> ×{r['remaining']}" if r["due"] else ""
             lines.append(
-                f"<#{r['id']}> · {r['agent']} / {r['project']} · {r['state'] or 'Idle'}{age}{due}"
+                f"<#{r['id']}> · {r['agent']} / {Path(r['cwd']).name} · {r['state'] or 'Idle'}{age}{due}"
             )
         return lines
 

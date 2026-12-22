@@ -370,9 +370,34 @@ async def run(
     windows_access: bool = False,
     full_host: bool = False,
 ) -> tuple[str, str]:
-    if full_host and not (agent == "codex" and writable and network and windows_access):
-        raise RunnerError(
-            "Full host requires a writable Codex turn with Windows and network access."
+    if full_host and not (writable and network and (windows_access or not windows.is_wsl())):
+        raise RunnerError("Full host requires writes, network, and Windows access on WSL.")
+    if agent == "claude" and full_host:
+        if (
+            confirm_writes
+            and await _choice(
+                ask,
+                "Allow Claude unrestricted host and network access for this turn?",
+                ["Deny", "Allow once"],
+            )
+            != "Allow once"
+        ):
+            raise RunnerError("Writable turn declined.")
+        from . import runners
+
+        return await runners.run(
+            agent,
+            cwd,
+            prompt,
+            session,
+            emit,
+            writable=True,
+            network=network,
+            windows_access=windows_access,
+            full_host=True,
+            model=model,
+            effort=effort,
+            image_path=image_path,
         )
     args = _command(agent, session, writable, model=model, effort=effort)
     if agent == "codex":
@@ -393,12 +418,11 @@ async def run(
                 raise RunnerError("Writable turn declined.")
         args = [
             "codex",
-            "--disable",
-            "apps",
-            "--disable",
-            "hooks",
-            "--disable",
-            "plugins",
+            *(
+                []
+                if full_host
+                else ["--disable", "apps", "--disable", "hooks", "--disable", "plugins"]
+            ),
             "--enable",
             "default_mode_request_user_input",
             "app-server",

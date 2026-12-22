@@ -1,17 +1,12 @@
 # Answer questions and approve work from Discord
 
-Add `interactive = ["app"]` above `[projects]` in the configuration, substituting your project alias. Restart Nightwire. This switches that project to bidirectional CLI protocols. Keep it read-only until you are ready to grant edits through the separate `writable` setting.
+New conversations start in `~/Projects` with automatic edits and full host access by default. For a read-only conversation, use `/ask write:False`. Check `/permissions` before sending instructions.
 
 When the agent sends a structured question, pick one of the displayed choices. Each question can have up to 25 choices. When labels are long, Nightwire shows the full text with numbered buttons. Nightwire waits until you answer or the turn ends. Use `/board inbox:True` to find pending questions. Plain text cannot grant approval. In a live solo Codex thread it waits until all questions are answered and any required edits approved. Nightwire then sends eligible replies in order to the active turn or its continuation. Use `/queue prompt:…` for an independent turn. The interactive clients decline unsupported requests, including multi-select, free text and Codex questions marked secret. Never put credentials in Discord.
 
-Codex in `ask` mode requests approval for each writable turn. Use `/permissions mode:write` for automatic writes or `/permissions mode:read` for read-only access. Automatic writes keep the sandbox checks and ordinary questions. See [Codex defaults](../README.md#choose-how-codex-handles-edits) to apply a mode across threads. Claude permissions are unchanged.
+Use `/permissions mode:ask` for turn approval, `mode:write` for automatic writes or `mode:read` for read-only access. See [shared defaults](../README.md#choose-how-agents-handle-edits). A full-host approval grants user-level access beyond the starting folder. Restricted Claude uses individual edit prompts. Koji can require additional approvals on restored sessions.
 
-| Client | Scope of “Allow once” |
-| --- | --- |
-| Codex | One entire writable turn, including commands and edits in the workspace sandbox. Declining stops that turn. Nightwire refuses native sandbox escalations. |
-| Claude Code | One restricted Edit or Write permission request within the project. The prompt shows the file path and omits contents. Claude's managed policy may allow some operations without a prompt. |
-
-The ordinary read-only setting still allows access to readable data. Use only trusted repositories, CLI configuration, and a dedicated account free of sensitive data. The Codex app-server loads local config, including configured MCP integrations. Disable external tools locally before using this mode. Nightwire disables Codex hooks and plugins via CLI flags. Network access defaults to off. The owner can use `/permissions scope:codex-default network:True` to allow internet access on subsequent writable Codex turns. Use `network:False` to disable it. Nightwire checks the requested network policy and workspace on start and resume before sending the prompt, then applies the same policy to the turn. Read-only Codex turns stay offline. This override leaves the terminal CLI configuration unchanged. Claude runs with restricted tools. Ordinary final replies still work if a model asks questions as text.
+Codex app-server checks the session, working directory, approval policy and sandbox before sending a prompt. Full-host turns use normal local CLI configuration. Restricted Codex turns disable apps, hooks and plugins. The separate Windows grant can allow host commands even when the Linux workspace is restricted. Only use trusted configuration and repositories.
 
 When resuming, Nightwire requests `excludeTurns` so the app server keeps the conversation history without sending every prior turn back to Discord’s worker in a single protocol response. This keeps long sessions usable without resetting or truncating them.
 

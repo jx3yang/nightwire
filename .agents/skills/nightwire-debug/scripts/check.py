@@ -26,16 +26,11 @@ def config_summary(path):
         if type(value) is not int or not 10**16 <= value < 2**64:
             return f"invalid {key}"
     flags = []
-    for key, default in (("discover", True), ("general_writable", False)):
+    for key, default in (("codex_steering", True), ("codex_hourly", False)):
         enabled = data.get(key, default)
         if type(enabled) is not bool:
             return f"invalid {key}"
         flags.append(f"{key}={'on' if enabled else 'off'}")
-    for key in ("writable", "interactive"):
-        aliases = data.get(key, [])
-        if not isinstance(aliases, list) or not all(isinstance(a, str) for a in aliases):
-            return f"invalid {key}"
-        flags.append(f"{key}={len(aliases)} aliases")
     return ", ".join(flags)
 
 

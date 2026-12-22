@@ -1,17 +1,13 @@
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock, patch
-
-import discord
+from unittest.mock import patch
 
 from nightwire.config import load
-from nightwire.discord_bot import create_client
-from nightwire.manager import Manager
+from nightwire.manager import Manager, UserError
 
 
-class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
+class DirectoryTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -19,67 +15,65 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         mock = patch.object(Path, "home", return_value=home)
         mock.start()
         self.addCleanup(mock.stop)
-        self.root = home / "Projects"
-        self.root.mkdir()
         self.path = home / "config.toml"
         self.ids = (
             "guild_id=12345678901234567\nchannel_id=12345678901234568\nowner_id=12345678901234569\n"
         )
+
+    async def test_old_aliases_are_ignored_and_no_registry_created(self):
+        self.path.write_text(
+            self.ids + 'discover=false\nwritable=["old"]\n[projects]\nold="/missing/folder"\n'
+        )
+        cfg = load(self.path)
+        self.assertFalse(hasattr(cfg, "projects"))
+        self.assertFalse(self.path.with_suffix(".aliases.sqlite").exists())
+
+    async def test_missing_projects_created_and_symlinks_rejected(self):
+        home = self.path.parent
+        state = home / "state"
+        state.mkdir()
         self.path.write_text(self.ids)
+        m = Manager(load(self.path), state / "db")
+        self.addAsyncCleanup(m.close)
+        self.assertEqual(m.default_directory(), home / "Projects")
+        (home / "Projects").rmdir()
+        (home / "Projects").symlink_to(state)
+        with self.assertRaises(UserError):
+            m.default_directory()
 
-    def repo(self, name):
-        folder = self.root / name
-        (folder / ".git").mkdir(parents=True)
-        return folder
+    async def test_upgrade_uses_stored_folder_and_retains_explicit_access(self):
+        self.path.write_text(self.ids)
+        cfg = load(self.path)
+        state = self.path.parent / "private"
+        state.mkdir()
+        db = state / "db"
+        m = Manager(cfg, db)
+        folder = m.default_directory()
+        for tid, mode in enumerate(("read", "ask", "write"), 1):
+            m.bind(tid, "codex", folder, mode=mode)
+        m.db.execute("UPDATE threads SET project='old-alias'")
+        m.codex_network(False)
+        await m.close()
+        self.path.write_text(self.ids + '[projects]\nold-alias="/deleted"\n')
+        m = Manager(load(self.path), db)
+        self.addAsyncCleanup(m.close)
+        self.assertFalse(m.codex_network())
+        for tid, mode in enumerate(("read", "ask", "write"), 1):
+            self.assertEqual(m.permission_mode(m._thread(tid)), mode)
+            self.assertEqual(m._thread(tid)["cwd"], str(folder))
 
-    async def test_direct_checkouts(self):
-        folder = self.repo("LAM")
-        self.repo("outer/nested")
-        self.repo(".hidden")
-        (self.root / "linked").symlink_to(folder)
-        work = self.root / "My Worktree"
-        work.mkdir()
-        (work / ".git").write_text("gitdir: ../repo/.git/worktrees/example")
-        config = load(self.path)
-        self.assertEqual(config.projects, {"lam": folder, "my-worktree": work})
-        self.assertFalse(config.writable)
-
-    async def test_persistent_reservations(self):
-        original = self.repo("foo bar")
-        self.path.write_text(self.ids + 'writable=["foo-bar"]\n')
-        config = load(self.path)
-        other = self.repo("Foo Bar")
-        await config.discovery.refresh(config.projects)
-        self.assertEqual(config.projects["foo-bar-2"], other)
-        self.assertEqual(load(self.path).projects["foo-bar"], original)
-        original.rename(self.root / ".removed")
-        await config.discovery.refresh(config.projects)
-        self.assertNotIn("foo-bar", config.projects)
-        self.assertNotIn("foo-bar-2", config.writable)
-        with self.assertRaisesRegex(ValueError, "writable"):
-            load(self.path)
-
-    async def test_manual(self):
-        app = self.repo("app")
-        self.repo("other")
-        manual = f'[projects]\ncustom="{app}"\n'
-        self.path.write_text(self.ids + manual)
-        self.assertEqual(set(load(self.path).projects), {"custom", "other"})
-        self.path.write_text(self.ids + "discover=false\n" + manual)
-        self.assertEqual(load(self.path).projects, {"custom": app})
-
-    async def test_autocomplete_includes_new_projects(self):
-        config = load(self.path)
-        self.assertEqual(config.projects, {})
-        client = create_client(config, Mock(spec=Manager))
-        command = client.tree.get_command("ask", guild=client.guild_scope)
-        channel = Mock(spec=discord.TextChannel, id=config.channel_id)
-        channel.guild = Mock(id=config.guild_id)
-        channel.permissions_for.return_value.view_channel = False
-        user = SimpleNamespace(id=config.owner_id, bot=False)
-        interaction = SimpleNamespace(channel=channel, guild_id=config.guild_id, user=user)
-        self.repo("Demo App")
-        complete = command._params["project"].autocomplete
-        self.assertEqual([r.value for r in await complete(interaction, "demo")], ["demo-app"])
-        user.id = 1
-        self.assertFalse(await complete(interaction, ""))
+    async def test_host_defaults_across_agents_and_operating_systems(self):
+        self.path.write_text(self.ids)
+        state = self.path.parent / "state"
+        state.mkdir()
+        m = Manager(load(self.path), state / "db")
+        self.addAsyncCleanup(m.close)
+        for tid, agent in enumerate(("codex", "claude", "koji"), 1):
+            m.bind(tid, agent, m.default_directory())
+            for wsl in (True, False):
+                with patch("nightwire.windows.is_wsl", return_value=wsl):
+                    self.assertEqual(m.codex_windows(tid), wsl)
+                    self.assertIn("FULL HOST", m.status(tid))
+                    self.assertEqual(m.permission_mode(m._thread(tid)), "write")
+            m.set_full_host(tid, False)
+            self.assertNotIn("FULL HOST", m.status(tid))

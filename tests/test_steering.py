@@ -4,7 +4,6 @@ import asyncio
 import os
 import sys
 import unittest
-from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -65,13 +64,14 @@ if text!='initial':
 
 class SteeringTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.state_folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.enterContext(patch.dict(os.environ, HOME=str(self.root), PATH=str(self.root)))
-        self.config = Config(1, 2, 3, {"demo": self.root}, codex_steering=True)
-        self.m = Manager(self.config, self.root / "db")
-        self.m.bind(4, "codex", "demo", session=SID)
+        self.config = Config(1, 2, 3, codex_steering=True)
+        self.m = Manager(self.config, self.state_folder / "db")
+        self.m.bind(4, "codex", self.root, session=SID, mode="read")
         self.client = create_client(self.config, self.m)
         self.addAsyncCleanup(self.client.close)
         parent = Mock(spec=discord.TextChannel, id=2)
@@ -470,8 +470,9 @@ out(method='turn/completed',params=dict(threadId=sid,turn=dict(id='continuation'
 
     async def write_decision(self, choice):
         await self.m.terminate(4)
-        self.m.config = replace(self.config, writable=frozenset({"demo"}))
-        self.m.bind(4, "codex", "demo", session=SID, mode="ask")
+        self.m.codex_network(False)
+        await self.m.set_windows(None, False)
+        self.m.bind(4, "codex", self.root, session=SID, mode="ask")
 
         async def decide(*args):
             await self.reply("not approval")

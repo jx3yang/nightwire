@@ -12,6 +12,7 @@ from nightwire.power import LEASE, Power
 
 class PowerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.state_folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.power = Power()
         self.power.args = [sys.executable, "-I", "-B", "-c", LEASE]
 
@@ -60,8 +61,8 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_real_turn_pauses_for_decision_and_releases_on_stop(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
-        cfg = Config(1, 2, 3, {"app": root}, interactive=frozenset({"app"}))
-        m = Manager(cfg, root / "db")
+        cfg = Config(1, 2, 3)
+        m = Manager(cfg, self.state_folder / "db")
         self.addAsyncCleanup(m.close)
         send = AsyncMock()
         waiting = asyncio.Event()
@@ -81,7 +82,7 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Future()
 
         with patch("nightwire.interactive.run", side_effect=runner):
-            await m.start(4, "codex", "app", "first", send)
+            await m.start(4, "codex", root, "first", send, mode="read")
             await asyncio.wait_for(waiting.wait(), 2)
             self.assertFalse(m.power.active)
             proceed.set()
@@ -91,7 +92,7 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(m.power.active)
         m.keep_awake(False)
         await m.close()
-        other = Manager(cfg, root / "db")
+        other = Manager(cfg, self.state_folder / "db")
         self.addAsyncCleanup(other.close)
         self.assertFalse(other.power.enabled)
 

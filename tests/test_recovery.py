@@ -16,8 +16,9 @@ from nightwire.manager import Manager
 
 class RecoveryTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.state_folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
-        self.cfg = Config(1, 2, 3, {"app": self.root})
+        self.cfg = Config(1, 2, 3, codex_steering=False)
         self.parent = Mock(spec=discord.TextChannel, id=2)
         self.parent.guild = Mock(id=1)
         self.parent.permissions_for.return_value.view_channel = False
@@ -29,11 +30,11 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.send = AsyncMock()
         self.run = self.enterContext(patch("nightwire.runners.run", return_value=("sid", "done")))
         self.open()
-        self.m.bind(4, "codex", "app")
+        self.m.bind(4, "codex", self.root, mode="read")
         self.base = self.m.cursor(4)
 
     def open(self):
-        self.m = Manager(self.cfg, self.root / "sessions.sqlite")
+        self.m = Manager(self.cfg, self.state_folder / "sessions.sqlite")
         self.client = create_client(self.cfg, self.m)
         self.addAsyncCleanup(self.client.close)
         self.client.get_channel = {2: self.parent, 4: self.thread}.get
@@ -320,7 +321,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(inbox.probe_failures, 0)
 
     async def test_history_timeouts_summarized_and_cursor_preserved(self):
-        self.m.bind(5, "codex", "app")
+        self.m.bind(5, "codex", self.root, mode="read")
         inbox = self.client.inbox
         with (
             patch.object(inbox, "scan_thread", side_effect=TimeoutError()),
@@ -336,7 +337,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_slow_history_does_not_block_other_threads(self):
         inbox = self.client.inbox
         fast = asyncio.Event()
-        self.m.bind(5, "codex", "app")
+        self.m.bind(5, "codex", self.root, mode="read")
 
         async def check(tid):
             if tid == 4:

@@ -11,11 +11,12 @@ from nightwire.runners import RunnerError
 
 class ManagerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.state_folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
-        self.path = self.folder / "sessions.sqlite"
-        self.config = Config(1, 2, 3, {"app": self.folder})
+        self.path = self.state_folder / "sessions.sqlite"
+        self.config = Config(1, 2, 3, codex_steering=False)
         self.open()
         self.send = AsyncMock()
         mock = patch("nightwire.manager.runners.run", return_value=("abc", "answer"))
@@ -27,7 +28,7 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.manager.close)
 
     async def start(self):
-        await self.manager.start(1, "codex", "app", "first", self.send)
+        await self.manager.start(1, "codex", self.folder, "first", self.send, mode="read")
         return self.manager.tasks[1]
 
     async def test_order_restart_and_reset(self):
@@ -48,7 +49,6 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.run.await_args.kwargs["writable"])
 
     async def test_independent_writers_start_without_waiting_for_other_threads(self):
-        self.manager.config = Config(1, 2, 3, {"app": self.folder}, frozenset({"app"}))
         started = asyncio.Queue()
         release = asyncio.Event()
 
@@ -61,7 +61,7 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         self.run.side_effect = hold
         tids = range(1, 13)
         for tid in tids:
-            await self.manager.start(tid, "codex", "app", str(tid), self.send)
+            await self.manager.start(tid, "codex", self.folder, str(tid), self.send)
         await self.manager.reply(1, "follow-up", self.send)
         tasks = list(self.manager.tasks.values())
         try:
@@ -123,13 +123,12 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.manager.tasks)
         self.run.assert_not_awaited()
 
-    async def test_scope_change(self):
+    async def test_explicit_read_survives_restart(self):
         await (await self.start())
         await self.manager.close()
-        self.config = Config(1, 2, 3, {"app": self.folder}, frozenset(["app"]))
+        self.config = Config(1, 2, 3, codex_steering=False)
         self.open()
-        with self.assertRaises(UserError):
-            await self.manager.reply(1, "next", self.send)
+        self.assertFalse(self.manager._thread(1)["writable"])
 
     async def test_throttle_and_error(self):
         async def fail(agent, folder, prompt, session, emit, **kwargs):

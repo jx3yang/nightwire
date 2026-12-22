@@ -247,16 +247,14 @@ class SupervisorTests(unittest.TestCase):
         """Simulate Discord login and Codex only. Use two processes and one database."""
         self.s.startup = 10
         self.s.max_failures = 1
-        project = self.root / "app"
-        project.mkdir()
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.config.write_text(
             "guild_id=10000000000000000\nchannel_id=20000000000000000\n"
-            "owner_id=30000000000000000\ndiscover=false\n[projects]\n"
-            f"app={json.dumps(str(project))}\n"
+            "owner_id=30000000000000000\ncodex_steering=false\n"
         )
         worker = self.initial / "nightwire" / "__main__.py"
         worker.write_text(
-            f"import sys\nsys.path[:0] = {list(sys.path)!r}\ndel sys.modules['nightwire']\n"
+            f"import sys\nTEST_FOLDER={str(folder)!r}\nsys.path[:0] = {list(sys.path)!r}\ndel sys.modules['nightwire']\n"
             + r"""
 import asyncio, os
 from pathlib import Path
@@ -278,7 +276,7 @@ async def login(client, token):
     first = not manager.thread_ids()
     await client.on_ready()
     if first:
-        manager.bind(4, 'codex', 'app')
+        manager.bind(4, 'codex', Path(TEST_FOLDER),mode='read')
         client.maintenance.request('restart', 4)
         await manager.reply(4, 'pending', AsyncMock())
         await client.maintenance.task

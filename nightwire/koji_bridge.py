@@ -63,7 +63,8 @@ def main():
         ]
         return original_run(shell, "exec " + shlex.join(args))
 
-    Shell.run = run
+    if not request["full_host"]:
+        Shell.run = run
 
     class NightwireResponses(Responses):
         def create(self, instructions, items, tools, **kwargs):
@@ -76,7 +77,7 @@ def main():
                 )
             return super().create(instructions, items, tools, **kwargs)
 
-    api = NightwireResponses(key)
+    api = Responses(key) if request["full_host"] else NightwireResponses(key)
     if request["model"]:
         api.model = request["model"]
     cwd = Path.cwd()

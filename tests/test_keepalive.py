@@ -22,8 +22,9 @@ def snowflake(stamp):
 
 class KeepaliveTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.state_folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.home = Path(self.enterContext(TemporaryDirectory()))
-        self.cfg = Config(1, 2, 3, {"demo": self.home})
+        self.cfg = Config(1, 2, 3, codex_steering=False)
         self.parent = Mock(spec=discord.TextChannel, id=2)
         self.parent.guild = Mock(id=1)
         self.parent.permissions_for.return_value.view_channel = False
@@ -31,10 +32,10 @@ class KeepaliveTests(unittest.IsolatedAsyncioTestCase):
         self.thread.parent = self.parent
         self.thread.last_message_id = snowflake(NOW - KEEPALIVE_INTERVAL)
         self.open()
-        self.m.bind(4, "codex", "demo")
+        self.m.bind(4, "codex", self.home, mode="read")
 
     def open(self):
-        self.m = Manager(self.cfg, self.home / "db")
+        self.m = Manager(self.cfg, self.state_folder / "db")
         self.client = create_client(self.cfg, self.m)
         self.client.get_channel = {2: self.parent, 4: self.thread}.get
         self.addAsyncCleanup(self.client.close)
@@ -81,7 +82,7 @@ class KeepaliveTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("off", i.edit_original_response.await_args.kwargs["content"])
         await self.client.close()
         self.open()
-        self.m.bind(5, "codex", "demo")
+        self.m.bind(5, "codex", self.home, mode="read")
         self.assertTrue(self.m.keepalive(5))
         await self.m.terminate(5)
         await tick(self.client, NOW)

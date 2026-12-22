@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import discord
 
 from nightwire import runners
-from nightwire.config import GENERAL_WRITE, Config, load
+from nightwire.config import Config
 from nightwire.discord_bot import create_client
 from nightwire.manager import Manager, UserError
 
@@ -51,7 +51,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             response=AsyncMock(),
             edit_original_response=AsyncMock(),
         )
-        self.cfg = Config(1, 2, 3, {"nightwire": self.source}, frozenset({"nightwire"}))
+        self.cfg = Config(1, 2, 3, codex_steering=False)
         self.open()
 
     def open(self):
@@ -71,7 +71,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         command = self.client.tree.get_command("ask", guild=self.client.guild_scope)
         self.assertEqual([p.name for p in command.parameters if p.required], ["prompt"])
         with patch("nightwire.runners.run", return_value=("session", "answer")) as run:
-            await self.call("ask", prompt="random")
+            await self.call("ask", prompt="random", write=False)
             await self.manager.tasks[4]
             self.assertEqual(run.await_args.args[:4], ("codex", self.projects, "random", None))
             self.assertFalse(run.await_args.kwargs["writable"])
@@ -82,39 +82,16 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(run.await_args.args[:4], ("codex", self.projects, "next", "session"))
             self.assertFalse(run.await_args.kwargs["writable"])
 
-    async def test_general_writes_require_config_and_explicit_scope(self):
-        with self.assertRaisesRegex(UserError, "general_writable"):
-            await self.call("ask", prompt="edit", write=True)
-        with self.assertRaisesRegex(UserError, "general chats"):
-            await self.call("ask", prompt="edit", write=True, project="nightwire")
-        self.channel.create_thread.assert_not_called()
-        path = self.state / "config.toml"
-        path.write_text(
-            "guild_id=10000000000000000\nowner_id=20000000000000000\nchannel_id=30000000000000000\ngeneral_writable=true\n"
-        )
-        config = load(path)
-        self.assertIn(GENERAL_WRITE, config.interactive)
-        await self.manager.close()
-        self.cfg = Config(1, 2, 3, {}, config.writable, config.interactive)
-        self.open()
-        with patch("nightwire.interactive.run", return_value=("saved", "done")) as run:
-            await self.call("ask", prompt="edit", write=True)
+    async def test_default_writes_without_registration(self):
+        for name in ("ask", "resume", "swarm", "sessions"):
+            command = self.client.tree.get_command(name, guild=self.client.guild_scope)
+            self.assertNotIn("project", [p.name for p in command.parameters])
+        with patch("nightwire.runners.run", return_value=("saved", "done")) as run:
+            await self.call("ask", prompt="edit")
             await self.manager.tasks[4]
             self.assertEqual(run.await_args.args[1], self.projects)
             self.assertTrue(run.await_args.kwargs["writable"])
-            self.assertIn("ask", run.await_args.kwargs)
-            self.assertIn(
-                "writes across repositories", self.channel.create_thread.await_args.kwargs["name"]
-            )
-        self.manager.begin_drain()
-        await self.manager.reply(4, "next", AsyncMock())
-        await self.manager.close()
-        self.cfg = Config(1, 2, 3, {})
-        self.open()
-        self.assertIn(4, await self.manager.recover(self.client))
-        self.assertFalse(self.manager.tasks)
-        with self.assertRaises(UserError):
-            self.manager._thread(4)
+            self.assertTrue(run.await_args.kwargs["full_host"])
 
     async def test_no_git_required_for_general_questions(self):
         with patch("nightwire.runners._spawn", side_effect=OSError) as spawn:
@@ -124,9 +101,20 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("--skip-git-repo-check", args)
             self.assertIn("read-only", args)
 
+    async def test_ship_from_general_chat_names_the_checkout(self):
+        await self.manager.close()
+        self.cfg = Config(1, 2, 3, codex_steering=False)
+        self.open()
+        self.manager.bind(4, "codex", self.projects)
+        self.interaction.channel = self.thread
+        with patch.object(self.manager, "reply") as reply:
+            await self.call("ship", prompt="edit")
+            self.assertIn(str(self.source), reply.await_args.args[1])
+            self.assertTrue(reply.await_args.args[1].endswith("edit"))
+
     async def test_ship_finishes_before_restart_and_reports_once(self):
         self.interaction.channel = self.thread
-        self.manager.bind(4, "codex", "nightwire")
+        self.manager.bind(4, "codex", self.source)
         with patch("nightwire.runners.run", return_value=("sid", "change made")):
             await self.call("ship", prompt="edit")
             await self.manager.tasks[4]
@@ -155,7 +143,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.control / "notice.json").exists())
 
     async def test_failed_turn_does_not_deploy(self):
-        self.manager.bind(4, "codex", "nightwire")
+        self.manager.bind(4, "codex", self.source)
         started = asyncio.Event()
         finish = asyncio.Event()
 

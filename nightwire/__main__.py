@@ -26,12 +26,7 @@ def doctor(path):
         agents.append("koji")
         print("koji — checkout present")
     settings = config.load(path)
-    if settings.discovery and not settings.projects:
-        print("No Git projects yet. Watching ~/Projects for new checkouts.")
-    for name, directory in settings.projects.items():
-        mode = "edits enabled" if name in settings.writable else "read-only"
-        protocol = "interactive" if name in settings.interactive else "standard"
-        print(f"{name} ({mode}, {protocol}) — {directory}")
+    print("New chats start in ~/Projects. Check /permissions for the saved access mode.")
     if settings.voice_model:
         from importlib.util import find_spec
 

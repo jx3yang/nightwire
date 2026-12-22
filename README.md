@@ -2,6 +2,8 @@
 
 Talk to local Codex, Claude Code and Koji sessions from a private Discord channel. Start one thread per task. You can have several going at once, including multiple conversations with the same agent.
 
+**Full host access is the default for new installations.** A Discord message can run commands and change files anywhere your OS account can, including other repositories and personal files. On WSL this includes Windows. Only connect a trusted account and channel. Use `/ask write:False` for a read-only chat.
+
 ![Simulated Nightwire demo showing how to browse saved Codex sessions with /sessions, resume one in a Discord thread and ask a follow-up question.](docs/nightwire-demo.gif)
 
 ## Get help from your coding agent
@@ -41,50 +43,46 @@ The wizard writes `~/.config/nightwire/config.toml` and optionally `~/.config/ni
 Use a trusted [koji-code](https://github.com/jx3yang/koji-code) checkout at `~/Projects/koji-code`. Run `~/Projects/koji-code/koji-code auth` once in a terminal, then `~/Projects/koji-code/koji-code doctor`. **Koji uses paid OpenAI API credits independently of your Codex subscription.** Nightwire starts an isolated Python process that imports your local Koji code on each turn. Changes to that checkout take effect immediately. Only grant write access to it if you trust the agent to change your harness.
 
 - `/ask agent:koji prompt:Check the tests` uses the same defaults as Codex. Check them with `/permissions scope:codex-default`. Use `write:False` for read-only inspection.
-- Koji and its workers run Bash through the local `codex sandbox` command. Install the Codex CLI for shell access. This uses no Codex model calls. Network, GPU and Windows settings follow Codex. The Koji API connection is independent of shell networking.
+- Koji and its workers use their native Bash runner in full-host mode. Restricted turns require the local Codex CLI for `codex sandbox`. The Koji API connection is independent of shell networking.
 - Automatic writes also allow delegation, which can spend additional credits. In ask mode you approve once per writable turn. Koji checkpoints saved with `--ask` or interrupted during command execution still require individual approvals.
 - Ask naturally or send a plain text message starting with `!agent `, `!swarm ` or `!cook ` with the default persona. Koji chooses worker models and effort for its native modes. Nightwire’s separate `/swarm lead:koji` pairs Koji with Codex. Compare and reviewer roles have read-only tools.
 - Replies queue while busy. Use `/stop` to cancel, `/tune` to choose a model or effort, and `/context` for saved API token totals. Exit the terminal session first. Use `/sessions agent:koji`, `/resume session:<32-character ID>` or `/handback`. Finish interrupted delegated workflows in Koji’s terminal before reconnecting. The worker uses the saved API key file and the default state directory or its own `XDG_STATE_HOME`.
 
-## Automatic project discovery
+## Working folders
 
-Nightwire checks the immediate folders in `~/Projects` for Git repositories and worktrees at startup, every 30 seconds and when you open Discord project autocomplete. New projects start read-only. Hidden folders, symlinks, folders without a .git entry and projects containing Nightwire's credentials are skipped. Only keep trusted checkouts here.
+New chats and swarms start in `~/Projects`. Nightwire creates the folder if needed. Mention the repository in your prompt or work across folders. The starting folder determines what commands like `git status` see. For a Git summary of a particular repository, ask the agent to run `git -C folder status`.
 
-For repository tasks, choose the project from the suggestions in /ask. For example, `LAM` becomes `lam` and `My App` becomes `my-app`. Collisions get a numeric suffix. A local alias registry (`config.aliases.sqlite`) keeps those assignments stable across restarts so a new folder cannot take over an old alias. Run `.venv/bin/nightwire doctor` to see the mapping.
-
-Existing entries under `[projects]` take priority. You can still add a custom alias or a directory outside the scan there. Set `discover = false` above `[projects]` for manual-only access. Restart after editing the configuration.
+Existing threads keep their folders and access choices. Saved sessions reopen in their recorded directories. Use `/sessions query:login` to search folder names, titles and session IDs. The old TOML project lists, discovery and per-folder settings are ignored. There is no alias registry to maintain.
 
 ## Try it
 
-Only the prompt is required. `/ask prompt:How do rainbows form?` starts a Codex conversation in `~/Projects`, initially read-only. Reply in the thread to continue. The directory must exist, be outside Nightwire’s private state and not be a symlink. It can contain several repositories or none.
+Only the prompt is required. `/ask prompt:How do rainbows form?` starts a Codex conversation. Reply in the thread to continue.
 
-To authorize general edits, set `general_writable = true` above `[projects]` in `~/.config/nightwire/config.toml` and restart. **General edits cover all of ~/Projects, including repositories marked read-only under their own aliases.** Named projects require their own grant.
+### Choose how agents handle edits
 
-### Choose how Codex and Koji handle edits
+Check `/permissions` inside a thread or `/permissions scope:codex-default` for shared defaults. The existing scope name applies to Codex, Claude and Koji.
 
-Run `/permissions scope:codex-default mode:write` once in the private channel for automatic edits. This applies to new eligible chats, newly connected sessions and idle writable Codex and Koji threads without individual overrides. Existing read-only threads stay read-only. Retry after busy threads finish. Check the saved default with `/permissions scope:codex-default`.
-
-| In a task thread | What happens |
+| In a thread | Behavior |
 | --- | --- |
-| `/permissions mode:write` | Codex and Koji can run commands and edit within the authorized workspace without a Discord confirmation. |
-| `/permissions mode:ask` | **Allow once** approves one writable turn, including live follow-ups. |
-| `/permissions mode:read` | Edits are disabled. |
+| `/permissions mode:write` | Automatic edits. Full host is the default. |
+| `/permissions mode:ask` | Approve each writable turn, including live follow-ups. Restricted Claude asks about individual file edits. |
+| `/permissions mode:read` | Keep the thread read-only. |
+| `/permissions full_host:False` | Restrict the agent. Windows PowerShell remains a separate grant for Codex and Koji. |
+| `/permissions windows:False` | Disable Windows access and native full host on WSL. |
 
-For automatic edits and internet access together, run `/permissions scope:codex-default mode:write network:True` in the private channel. Network access starts off. The owner can change it independently with `/permissions scope:codex-default network:False` or `network:True`. This applies to **all writable Codex and Koji threads**, including existing threads with individual write or ask overrides. Active turns keep their current policy until they finish. Let queued writable replies finish before enabling the network. Use `/status` in the thread to check.
+Use `/permissions scope:codex-default mode:read` to change the default. It also updates idle writable threads without an individual override. Existing read-only threads remain read-only. Busy threads may be skipped. Use `write:False` for an individual new chat or resume. Compare mode, reviewers and architects remain read-only.
 
-Online commands can send readable data to external services and download executable code. Only enable this for trusted tasks. Git pushes require working host credentials, and package installs need writable locations such as a project virtual environment. Host restrictions still apply.
+New installations enable network access for writable turns. Existing network preferences survive updates, including offline settings. Change this with `/permissions scope:codex-default network:True` or `network:False`. Disabling network access restricts the Linux shell. Windows PowerShell can still access the network if separately enabled. Active turns keep their original settings.
 
-Thread choices survive restarts. Use `/ask prompt:Review my notes write:False` for a read-only exception. For a general chat, `write:True` explicitly selects automatic writes for Codex and Koji. Without a saved default, general chats start read-only and named projects follow host settings.
-
-Use these as Discord slash command examples. Replace `app` with a configured alias. Nightwire mentions you at the start of each final answer by default. Use `/tune notify:False` to mute a thread or `/tune notify:True` to include failures and decisions.
+Nightwire mentions you at the start of each final answer by default. Use `/tune notify:False` to mute a thread or `/tune notify:True` to include failures and decisions.
 
 ```text
-/ask agent:codex project:app prompt:Which tests cover sign-in? topic:Login tests notify:True
-/swarm lead:claude project:app strategy:compare prompt:Where could the login race originate?
-/swarm lead:codex project:app strategy:review prompt:Fix the race and test it.
+/ask agent:codex prompt:In app/, which tests cover sign-in? topic:Login tests notify:True
+/swarm lead:claude strategy:compare prompt:Where could the login race in app/ originate?
+/swarm lead:codex strategy:review prompt:Fix the race in app/ and test it.
 ```
 
-**Compare** runs both agents read-only in parallel and preserves both conversations for follow-ups. **Review** runs the lead first and gives a fresh read-only reviewer the request, current working tree and up to 24,000 characters of the answer. Both providers receive the prompt and attachments. Only the lead can edit, and only if its project permits it. Each follow-up repeats the chosen strategy. Each agent consumes its own quota.
+**Compare** runs both agents read-only in parallel and preserves both conversations for follow-ups. **Review** runs the lead first and gives a fresh read-only reviewer the request, current working tree and up to 24,000 characters of the answer. Both providers receive the prompt and attachments. Only the lead can edit, and only if the thread permits it. Each follow-up repeats the chosen strategy. Each agent consumes its own quota.
 
 ### NVIDIA GPUs on WSL2
 
@@ -96,15 +94,11 @@ This depends on Codex's Linux sandbox launcher behavior (tested with CLI 0.177.4
 
 ### Windows PowerShell from WSL2
 
-Windows access starts off. **Upgrade notice** — existing writable Codex threads with both Windows and network enabled default to **FULL HOST** on their next turn, including resumed sessions. Codex uses `danger-full-access` with native Bash and WSL interop. Commands can read and modify anything accessible to the Linux and Windows accounts, including other projects, credentials and Nightwire itself. Read-only turns, comparison agents, reviewers and architects stay restricted.
+On WSL, writable turns default to native Windows access with networking enabled. Ask the agent to run `powershell.exe` directly from Bash. Nightwire adds PowerShell and System32 to the child PATH for services that start with a Linux-only PATH. Full host uses no Nightwire Windows MCP.
 
-Use `/permissions full_host:False` in a thread or `/permissions scope:codex-default full_host:False` globally to keep the Linux workspace sandbox. A global disable clears positive overrides. Re-enabling with `full_host:True` respects thread opt-outs and still requires both grants. Active turns retain their original access.
+Use `/permissions windows:False` for a thread or `/permissions scope:codex-default windows:False` globally. A global disable clears positive overrides. Setting `windows:True` tests PowerShell before saving. Thread opt-outs survive changes to the default.
 
-Even with full host disabled, Windows access is powerful. **This grants arbitrary PowerShell execution as your Windows user, including files outside the project and Windows networking even if Linux network access is off.** Use it only with trusted tasks, repositories and Discord access. In `write` mode there is no extra Nightwire approval per script. In `ask` mode the turn approval covers Windows access as well.
-
-1. In the private channel, run `/permissions scope:codex-default windows:True` on its own. Nightwire tests PowerShell before saving the grant. Existing and newly created writable Codex and Koji threads inherit it on their next turn. Read-only turns, comparison agents and Claude do not receive this tool.
-2. Check `/status` in a writable thread. With **FULL HOST**, ask “Run powershell.exe from Bash and show the Windows version.” Nightwire skips its Windows MCP server in this mode. Koji accepts `powershell.exe -Command` followed by a raw script through its Bash tool. With the Linux workspace sandbox, Codex uses a local [Codex MCP tool](https://developers.openai.com/codex/mcp/) called `nightwire_windows` with no network listener or global Codex configuration changes.
-3. Use `/permissions windows:False` in one thread to opt out, or `windows:True` to grant it individually. `/permissions scope:codex-default windows:False` clears all positive grants, preserving thread opt-outs. Already running turns keep their original access. Use `/stop` to end them.
+With `full_host:False` and Windows still enabled, Codex can use the fallback PowerShell tool and Koji accepts `powershell.exe -Command` followed by raw script. **This still allows arbitrary Windows commands and Windows networking.** Disable Windows separately to remove that access.
 
 Nightwire needs [WSL interop](https://learn.microsoft.com/en-us/windows/wsl/filesystems#run-windows-tools-from-linux) and Windows PowerShell at `/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe`. If the probe fails, check that `powershell.exe -NoProfile -NonInteractive -Command 'Write-Output OK'` works in the WSL terminal launching Nightwire. A systemd service may have different interop settings. The fallback PowerShell tool is approved for the granted turn and accepts a noninteractive script up to 16,384 characters, returns up to 32 KiB to Codex, and times out after 60 seconds. Avoid sharing secrets in tool output. A timeout or stop cannot undo Windows side effects or guarantee that programs launched separately have stopped.
 
@@ -116,7 +110,7 @@ Use `/ask name:Roblox prompt:Review the inventory system` to create a thread cal
 
 In a solo Codex thread, send text or up to 10 PNG or JPEG images (4 MiB each) while work is running. Captions are optional. For example, “Why that approach?” or “Keep the current schema.” Nightwire replies silently to your message with the time Codex accepted it. If Codex reports that exact message in the active turn, the same receipt updates to **Recorded in this turn**. These timestamps show when Nightwire saw each event. Only the answer or the resulting work can show whether the agent followed your instruction. Codex progress notes appear automatically as quiet messages in the thread, even before you reply. The status card shows tool activity and plan progress when available. A tool already running may need to finish before Codex responds. Check `/status` for **live replies**.
 
-Interactive Codex threads support this automatically. To enable it for other solo Codex threads, including read-only chats and resumed sessions, set `codex_steering = true` above `[projects]` in config.toml and restart. This uses the [Codex app server](https://developers.openai.com/codex/app-server/) with local CLI configuration. Review [interactive permissions](docs/interactive.md) first. Write access stays within the original thread’s scope. **Follow-ups in an approved writable turn share its approval.**
+Live steering is enabled by default for solo Codex. To disable it, set `codex_steering = false` at the top of config.toml and restart.
 
 - Use `/queue prompt:Run the full test suite afterwards` to request a separate turn. It starts immediately if idle.
 - Use `/redirect` to cancel and replace active work. This clears pending replies.
@@ -160,9 +154,9 @@ Account limits come from the signed-in [Codex app server](https://developers.ope
 | Restart or revert | /restart waits for active turns. /rollback switches to the previous healthy release. |
 | Follow progress | Open the thread. The status card updates in place. Reply normally or tap a question button when prompted. |
 | See everything running | /board shows recent threads, current activity and upcoming jobs. Use /board inbox:True for structured questions, failures and interrupted tasks. |
-| Find a session | Use `/sessions` in the private channel for a list visible only to you. Filter by project, agent or a query. Choose a numbered button to resume a session or find its existing thread. |
+| Find a session | Use `/sessions` in the private channel for a list visible only to you. Filter by agent or search by folder, title or ID. Choose a numbered button to resume a session or find its existing thread. |
 | Change thread access | In the existing thread, use `/permissions mode:write` or `/permissions mode:read`. Check the current mode with `/permissions`. The session ID and history stay in place. |
-| Take over a terminal conversation | Exit the terminal CLI. In the private channel use `/resume session:<full UUID>`. Agent and project are optional filters. Use `write:True` to request edits or `write:False` for read-only access. Use /handback for a local resume command. [Handoff details](docs/handoff.md) |
+| Take over a terminal conversation | Exit the terminal CLI. In the private channel use `/resume session:<full UUID>`. The agent filter is optional. Use `write:True` to request edits or `write:False` for read-only access. Use /handback for a local resume command. [Handoff details](docs/handoff.md) |
 | Change course | /queue lists pending messages. Use /queue page:2 for more. /queue drop:7 removes the seventh pending reply. /redirect cancels the active turn, clears the queue and sends a replacement prompt. |
 | Stop or reset | Tap Stop or use /stop. Existing edits remain. /reset starts fresh on the next reply and clears the schedule. Discord and CLI history remain. |
 | End a session | Use /close to terminate all work, release the session and archive the thread. Deleting the thread also terminates it. Archiving alone preserves the session and schedules. |
@@ -170,7 +164,7 @@ Account limits come from the signed-in [Codex app server](https://developers.ope
 | Adjust the lead | /tune accepts a model ID, effort (including Codex `xhigh`), persona and notification switch when idle. Use default to clear overrides. Reviewer and architect personas enforce read-only access. |
 | Change provider | /switch takes a new lead and a brief. It clears the schedule, sessions, model and effort, preserves the thread and strategy, and sends only your brief to the new session. |
 | Send context | Send up to 10 files per message. For more, caption each group `!add`, then send `!send Review all files` once. [Limits and local transcription](docs/presentation.md) |
-| Set a check-in | /schedule in a read-only project starts after a delay in minutes. Choose once, daily or weekly. Set a positive total run count for repeats. /unschedule cancels future runs. |
+| Set a check-in | /schedule in a read-only thread starts after a delay in minutes. Choose once, daily or weekly. Set a positive total run count for repeats. /unschedule cancels future runs. |
 | Keep a thread visible | `/keepalive` shows the setting. Use `/keepalive enabled:False` in a thread to opt out or `enabled:True` to restore. |
 | Get a daily summary | /digest privately shows 24-hour counts and up to ten recent threads. /digest hour:13 posts daily at 13:00 UTC in the parent channel. Use hour:-1 to turn it off. |
 | Receive [files on your phone](docs/presentation.md#receiving-files-on-your-phone) | Ask for a Markdown link to a workspace file. Nightwire groups linked media and fresh documents into attachments. Tap **Attach file** for older documents and other file types anywhere under `~/Projects`. |
@@ -227,20 +221,11 @@ The unit expects this checkout at `~/Projects/nightwire` and the CLIs on its PAT
 
 ## Permissions and privacy
 
-Use your own authenticated [Codex CLI](https://developers.openai.com/codex/noninteractive/) or [Claude Code](https://code.claude.com/docs/en/cli-reference) installation. Codex was tested with 0.177.4. Claude requires 2.1.248+ for restricted mode. Each CLI uses its normal local login. The runner passes only HOME, absolute PATH entries and locale variables, so API-key-only shell setups won't work. Normal model usage charges or quotas apply.
+Use your own authenticated [Codex CLI](https://developers.openai.com/codex/noninteractive/) or [Claude Code](https://code.claude.com/docs/en/cli-reference) installation. Codex was tested with 0.177.4. Claude requires 2.1.248+ for restricted mode. Each CLI uses its normal local login. The runner passes an allowlist including HOME, absolute PATH entries and locale variables, so API-key-only shell setups won't work. Normal model usage charges or quotas apply.
 
-Both agents start read-only. To enable structured questions for a project, add the first setting **above** `[projects]` in config.toml. Add the second only if edits are desired. Replace app with the project alias, restart and use a new thread.
+In full-host mode Codex uses `danger-full-access` and loads normal CLI configuration. Claude runs with its native tool set and `bypassPermissions`. Koji uses its own shell and worker permissions. These modes skip command approvals that a terminal client might otherwise display. Existing Koji checkpoints can still require decisions. Nightwire preserves the service environment allowlist. Shell startup files, interactive prompts and terminal-only environment variables can differ. See [interactive permissions](docs/interactive.md).
 
-```toml
-interactive = ["app"]
-writable = ["app"]
-```
-
-Interactive Codex asks once per writable turn unless you select automatic writes. Claude can ask per file operation. Decisions stay open until answered or the turn ends. Use `/stop` to cancel and clear pending replies. Codex app-server reads local configuration including configured MCP integrations. Use trusted configuration with external tools disabled. See [interactive permissions](docs/interactive.md). **A writable project without interactive mode can make edits without a Discord approval.**
-
-Codex can run commands in read-only, workspace-write or [full-host mode](#windows-powershell-from-wsl2). Claude uses restricted mode with Read, Glob and Grep, plus Edit and Write for writable projects. A changed project path blocks the old mapping. After changing write grants, select an authorized mode with `/permissions` in the existing thread.
-
-Project aliases select working directories. **Read-only still allows disclosure of readable files.** Codex in particular may read outside the repository. Use a dedicated account or isolated machine with only the files and credentials you trust the agents to access. Keep secrets outside writable projects. Only grant edits to Nightwire itself if you trust the agent with the bot installation. Protect the owner account with MFA. Prompts and replies are visible to Discord and the model provider. The bot stores thread mappings beside the config, and the CLIs may save transcripts.
+**Read-only still allows disclosure of readable files.** Codex in particular may read outside the repository. Use a dedicated account or isolated machine with only the files and credentials you trust the agents to access. Keep secrets outside writable projects. Only grant edits to Nightwire itself if you trust the agent with the bot installation. Protect the owner account with MFA. Prompts and replies are visible to Discord and the model provider. The bot stores thread mappings beside the config, and the CLIs may save transcripts.
 
 ## Checks
 

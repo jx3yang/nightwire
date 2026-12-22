@@ -38,6 +38,10 @@ if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }
 """
 
 
+def is_wsl():
+    return "microsoft" in platform.release().lower() or bool(os.environ.get("WSL_DISTRO_NAME"))
+
+
 def configure(args, env, cwd, *, full_host=False):
     """Register only for this Codex process. No persistent Codex config edits."""
     for key in ("WSL_INTEROP", "WSL_DISTRO_NAME"):

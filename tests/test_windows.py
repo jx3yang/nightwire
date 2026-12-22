@@ -15,11 +15,13 @@ from nightwire.manager import Manager, UserError
 
 class WindowsTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.state_folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
-        self.config = Config(1, 2, 3, {"app": self.root}, frozenset({"app"}))
-        self.m = Manager(self.config, self.root / "db")
+        self.config = Config(1, 2, 3, codex_steering=False)
+        self.m = Manager(self.config, self.state_folder / "db")
         self.addAsyncCleanup(self.m.close)
-        self.m.bind(4, "codex", "app")
+        self.m.bind(4, "codex", self.root)
+        self.enterContext(patch("nightwire.windows.is_wsl", return_value=False))
         self.host = self.enterContext(patch("nightwire.windows.probe", return_value=True))
 
     async def test_failed_probe_and_queue_never_enable(self):
@@ -38,23 +40,22 @@ class WindowsTests(unittest.IsolatedAsyncioTestCase):
     async def test_default_override_read_only_and_restart(self):
         await self.m.set_windows(None, True)
         self.assertIn("Windows on", self.m.status(4))
-        self.m.bind(5, "codex", "app")
-        self.m.bind(6, "claude", "app")
-        self.m.bind(7, "codex", "app")
+        self.m.bind(5, "codex", self.root)
+        self.m.bind(6, "claude", self.root)
+        self.m.bind(7, "codex", self.root)
         self.m.permissions(7, "read")
         await self.m.set_windows(5, False)
-        with self.assertRaises(UserError):
-            await self.m.set_windows(6, True)
+        await self.m.set_windows(6, True)
         with self.assertRaises(UserError):
             await self.m.set_windows(7, True)
         await self.m.close()
-        m = Manager(self.config, self.root / "db")
+        m = Manager(self.config, self.state_folder / "db")
         self.addAsyncCleanup(m.close)
         for tid in (4, 5, 6, 7):
             with patch("nightwire.runners.run", return_value=(str(tid), "ok")) as run:
                 await m.reply(tid, "work", AsyncMock())
                 await m.tasks[tid]
-                self.assertEqual(bool(run.await_args.kwargs.get("windows_access")), tid == 4)
+                self.assertEqual(bool(run.await_args.kwargs.get("windows_access")), tid in (4, 6))
         m.tune(4, persona="reviewer")
         with patch("nightwire.runners.run", return_value=("4", "ok")) as run:
             await m.reply(4, "review", AsyncMock())

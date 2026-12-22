@@ -21,12 +21,12 @@ For API credits, check [Credit grants](https://platform.openai.com/settings/orga
     "start": (
         "Start or resume",
         "ask sessions resume swarm",
-        "project new chat name compare review history",
+        "folder new chat name compare review history",
         """Start in the **private parent channel**.
-`/ask prompt:Explain this repo project:nightwire name:Walkthrough` creates a named thread. Omit project for a Codex chat in `~/Projects`. Reply in the thread to continue.
-`/sessions query:training` searches titles, projects and session IDs. Select a result to resume.
+`/ask prompt:Explain the Nightwire repo name:Walkthrough` creates a named Codex thread in `~/Projects`. Reply in the thread to continue.
+`/sessions query:training` searches titles, folders and session IDs. Select a result to resume.
 `/resume session:<UUID>` uses a full local session ID. Finish any active terminal turn and exit that client first. Existing links can take you back to the same thread.
-`/swarm lead:codex project:nightwire strategy:review prompt:Check the tests` asks a second agent to review the lead. Use `compare` for two independent read-only answers.""",
+`/swarm lead:codex strategy:review prompt:Check Nightwire tests` asks a second agent to review the lead. Use `compare` for two independent read-only answers.""",
     ),
     "queue": (
         "Steer, queue or stop",
@@ -42,9 +42,8 @@ For API credits, check [Credit grants](https://platform.openai.com/settings/orga
         "Permissions and GPU",
         "permissions gpu",
         "write read network windows cuda access approve",
-        """In a **task thread**, check `/permissions` before changing access. For Codex and Koji, `/permissions mode:read` disables edits, `mode:ask` asks before each writable turn and `mode:write` permits automatic edits within host grants. General edits can cover **all of ~/Projects**.
-`/permissions scope:codex-default` checks defaults from either location. Adding `network:True` enables internet access for writable Codex and Koji turns. Windows access is a separate grant outside the Linux sandbox and includes host networking.
-With both Windows and network granted, writable Codex defaults to **FULL HOST** with unrestricted Linux and Windows user access via Bash. Use `/permissions full_host:False` here or add `scope:codex-default` globally to keep Linux workspace limits. Use `windows:False` to remove Windows access.
+        """Use `/permissions` in a thread or `/permissions scope:codex-default` for the shared defaults. New chats and resumed sessions use automatic writes and full user access unless you chose a restriction. This can include files outside ~/Projects, networking and native Windows commands on WSL.
+`/permissions mode:read` disables edits. `mode:ask` requests approval. `mode:write` enables automatic writes. Use `full_host:False` for restricted Linux access. Windows PowerShell is a separate grant for Codex and Koji. Use `windows:False` to disable it too.
 `/gpu` tests CUDA in a disposable Codex shell. If it fails, compare with `nvidia-smi` in WSL.""",
     ),
     "handoff": (
@@ -81,9 +80,9 @@ In an idle **read-only thread**, `/schedule minutes:60 repeat:daily runs:7 promp
         "Koji API sessions",
         "",
         "koji-code cook agent swarm bash",
-        """Use `/ask agent:koji prompt:Check my tests`. Koji and its workers share Codex defaults and project grants. Check `/permissions scope:codex-default` or use `write:False` for read-only inspection. Koji and delegation use **paid OpenAI API credits**.
+        """Use `/ask agent:koji prompt:Check my tests`. Koji and its workers share Codex write and network defaults. Check `/permissions scope:codex-default` or use `write:False` for read-only inspection. Koji and delegation use **paid OpenAI API credits**.
 
-Bash uses the local `codex sandbox` command. Ask mode prompts once per writable turn. Saved Koji sessions with `--ask` still require individual approvals. Try `!agent Find the bug`, `!swarm Review the repo` or `!cook Optimize the parser` as plain messages. Follow-ups queue.
+Koji uses native Bash by default and `codex sandbox` for restricted turns. Ask mode prompts once per writable turn. Saved Koji sessions with `--ask` still require individual approvals. Try `!agent Find the bug`, `!swarm Review the repo` or `!cook Optimize the parser` as plain messages. Follow-ups queue.
 
 Use `/sessions agent:koji`, `/resume session:<32-character ID>`, `/context` and `/handback`. Exit the terminal Koji client before resuming.""",
     ),

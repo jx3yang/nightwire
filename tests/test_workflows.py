@@ -16,11 +16,12 @@ from nightwire.runners import RunnerError
 
 class Workflows(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.state_folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.config = Config(1, 2, 3, {"app": self.root, "edit": self.root}, frozenset(["edit"]))
-        self.path = self.root / "db"
+        self.config = Config(1, 2, 3, codex_steering=False)
+        self.path = self.state_folder / "db"
         self.open()
         mock = patch("nightwire.manager.runners.run", return_value=("abc", "answer"))
         self.run = mock.start()
@@ -48,7 +49,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
             return agent, agent.upper()
 
         self.run.side_effect = answer
-        await self.m.start(4, "codex", "edit", "plan", self.send, strategy="compare")
+        await self.m.start(4, "codex", self.root, "plan", self.send, strategy="compare")
         await self.m.tasks[4]
         self.assertEqual(self.m._thread(4)["session"], "codex")
         self.assertEqual([c.kwargs["writable"] for c in self.run.await_args_list], [False, False])
@@ -57,7 +58,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
 
     async def test_review_independent_and_preserves_lead_on_failure(self):
         self.run.side_effect = [("lead-id", "fixed it"), RunnerError("unavailable")]
-        await self.m.start(4, "codex", "edit", "fix", self.send, strategy="review")
+        await self.m.start(4, "codex", self.root, "fix", self.send, strategy="review")
         await self.m.tasks[4]
         lead, peer = self.run.await_args_list
         self.assertTrue(lead.kwargs["writable"])
@@ -68,9 +69,9 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Failed", self.m.board(inbox=True)[0])
 
     async def test_preferences_and_session_binding(self):
-        self.m.bind(4, "codex", "edit", session="sid")
+        self.m.bind(4, "codex", self.root, session="sid")
         with self.assertRaises(UserError):
-            self.m.bind(5, "codex", "edit", session="sid")
+            self.m.bind(5, "codex", self.root, session="sid")
         with self.assertRaises(UserError):
             self.m.tune(4, model="--bad")
         self.m.tune(4, persona="reviewer", model="demo", effort="high", notify=True)
@@ -87,7 +88,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
     async def test_explicit_mute_survives_restart_and_other_settings(self):
         from nightwire.state import notify_setting
 
-        self.m.bind(4, "codex", "app")
+        self.m.bind(4, "codex", self.root, mode="read")
         self.assertIn("pings completion only", self.m.settings(4))
         self.assertIsNone(notify_setting(self.m.prefs(4)))
         self.assertIn("pings off", self.m.tune(4, notify=False))
@@ -99,8 +100,8 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         self.assertIs(notify_setting(self.m.prefs(4)), True)
 
     async def test_tuning_uses_the_same_options_as_the_runner(self):
-        self.m.bind(4, "codex", "app")
-        self.m.bind(5, "claude", "app")
+        self.m.bind(4, "codex", self.root, mode="read")
+        self.m.bind(5, "claude", self.root, mode="read")
         for level in ("none", "minimal", "xhigh"):
             self.m.tune(4, effort=level)
             self.assertEqual(self.m.prefs(4)["effort"], level)
@@ -110,7 +111,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
                 self.m.tune(tid, effort=level)
 
     async def test_long_recurring_schedule_still_needs_explicit_count(self):
-        self.m.bind(4, "codex", "app")
+        self.m.bind(4, "codex", self.root, mode="read")
         self.m.schedule(4, "x" * 2100, 900, 86400, 365)
         self.assertEqual(next(self.m.due(900))["remaining"], 365)
         for period, count in [(0, 2), (86400, 0)]:
@@ -118,8 +119,8 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
                 self.m.schedule(4, "invalid", 900, period, count)
 
     async def test_schedule_restart_safety_and_no_burst(self):
-        self.m.bind(4, "claude", "app")
-        self.m.bind(5, "codex", "edit")
+        self.m.bind(4, "claude", self.root, mode="read")
+        self.m.bind(5, "codex", self.root)
         with self.assertRaises(UserError):
             self.m.schedule(5, "check", 900, 0, 1)
         self.m.schedule(4, "check", 900, 86400, 2)
@@ -151,7 +152,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         self.channel.send.assert_awaited_once()
 
     async def test_buttons_owner_and_task_scope(self):
-        self.m.bind(4, "codex", "app")
+        self.m.bind(4, "codex", self.root, mode="read")
         card = Card(self.thread, self.config, self.m)
         card.task = asyncio.create_task(asyncio.sleep(60))
         self.m.tasks[4] = card.task
@@ -172,7 +173,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await view.interaction_check(i))
 
     async def test_active_question_is_visible_in_inbox(self):
-        self.m.config = Config(1, 2, 3, {"app": self.root}, interactive=frozenset(["app"]))
+        self.m.config = Config(1, 2, 3)
 
         async def question(*args, ask, **kwargs):
             self.assertEqual(await ask("choose", ["ok"]), "ok")
@@ -184,7 +185,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
 
         self.send.ask.side_effect = answer
         with patch("nightwire.interactive.run", side_effect=question):
-            await self.m.start(4, "codex", "app", "test", self.send)
+            await self.m.start(4, "codex", self.root, "test", self.send, mode="read")
             await self.m.tasks[4]
         self.assertFalse(self.m.board(inbox=True))
         self.assertIn("Done", self.m.board()[0])
@@ -202,7 +203,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
             return "sid", "done"
 
         self.run.side_effect = work
-        await self.m.start(4, "codex", "edit", "work", self.send)
+        await self.m.start(4, "codex", self.root, "work", self.send)
         await self.m.reply(4, "next", self.send)
         await self.m.tasks[4]
         self.assertEqual(self.run.await_count, 2)
@@ -210,7 +211,9 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
 
     async def test_compare_resumes_both_agents(self):
         self.run.side_effect = [("a", "one"), ("b", "two"), ("a", "three"), ("b", "four")]
-        await self.m.start(4, "codex", "app", "compare", self.send, strategy="compare")
+        await self.m.start(
+            4, "codex", self.root, "compare", self.send, strategy="compare", mode="read"
+        )
         await self.m.tasks[4]
         await self.m.close()
         self.open()
@@ -242,7 +245,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
             return "id", "answer"
 
         self.run.side_effect = run
-        self.m.bind(4, "codex", "app")
+        self.m.bind(4, "codex", self.root, mode="read")
         await self.m.reply(4, prompt, self.send)
         await self.m.tasks[4]
         self.assertFalse(paths[0].exists())
@@ -267,14 +270,10 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private text", result)
 
     async def test_approval_mode_cannot_silently_downgrade(self):
-        self.m.config = Config(
-            1, 2, 3, {"edit": self.root}, frozenset(["edit"]), frozenset(["edit"])
-        )
-        self.m.bind(4, "codex", "edit")
+        self.m.bind(4, "codex", self.root, mode="ask")
         await self.m.close()
         self.open()
-        with self.assertRaises(UserError):
-            await self.m.reply(4, "edit", self.send)
+        self.assertEqual(self.m.permission_mode(self.m._thread(4)), "ask")
 
     async def test_discord_round_trip_with_real_manager(self):
         from datetime import UTC, datetime
@@ -296,8 +295,17 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         )
         commands = {c.name: c for c in client.tree.get_commands(guild=client.guild_scope)}
         for command in commands.values():
-            self.assertLessEqual(len(command.to_dict(client.tree)["description"]), 100)
-        await commands["ask"].callback(interaction, "hello", "codex", "app", notify=True)
+            schema = command.to_dict(client.tree)
+            self.assertLessEqual(len(schema["description"]), 100)
+            for option in schema.get("options", []):
+                self.assertLessEqual(len(option["description"]), 100)
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        (Path(folder.name) / "Projects").mkdir()
+        home = patch.object(Path, "home", return_value=Path(folder.name))
+        home.start()
+        self.addCleanup(home.stop)
+        await commands["ask"].callback(interaction, "hello", "codex", notify=True, write=False)
         await self.m.tasks[4]
         self.assertTrue(self.m.prefs(4)["notify"])
         await client.on_message(
@@ -341,20 +349,18 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         cmd = client.tree.get_command("resume", guild=client.guild_scope)
         self.assertEqual([p.name for p in cmd.parameters if p.required], ["session"])
         sid = str(uuid4())
-        self.config.projects.pop("edit")
         with patch("nightwire.history.locate", return_value=SavedSession(sid, "codex", self.root)):
             await cmd.callback(i, sid)
             self.assertEqual(self.m._thread(4)["session"], sid)
             await cmd.callback(i, sid)
             self.channel.create_thread.assert_awaited_once()
             self.assertIn("<#4>", i.edit_original_response.await_args.kwargs["content"])
-            with self.assertRaises(UserError):
-                await cmd.callback(i, sid, project="wrong")
+            self.assertEqual(self.m._thread(4)["cwd"], str(self.root))
             await self.m.reply(4, "continue", self.send)
             await self.m.tasks[4]
             self.assertEqual(self.run.await_args.args[3], sid)
 
-    async def test_unregistered_saved_session_stays_read_only(self):
+    async def test_explicit_read_only_resume_and_reset_preserve_folder(self):
         from uuid import uuid4
 
         from nightwire.history import SavedSession
@@ -362,13 +368,12 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory() as tmp:
             cwd = Path(tmp).resolve()
             saved = SavedSession(str(uuid4()), "codex", cwd)
-            self.m.bind(4, "codex", "saved session", session=saved.id, saved=saved)
+            self.m.bind(4, "codex", cwd, session=saved.id, saved=saved, mode="read")
             await self.m.close()
             self.open()
             await self.m.reply(4, "continue", self.send)
             await self.m.tasks[4]
             self.assertEqual(self.run.await_args.args[1], cwd)
             self.assertFalse(self.run.await_args.kwargs["writable"])
-            self.assertNotIn(cwd, self.config.projects.values())
-            with self.assertRaises(UserError):
-                await self.m.reset(4)
+            await self.m.reset(4)
+            self.assertEqual(self.m._thread(4)["cwd"], str(cwd))

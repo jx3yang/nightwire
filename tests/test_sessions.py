@@ -29,7 +29,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.other.mkdir()
         self.storage = self.home / "state"
         self.storage.mkdir()
-        self.config = Config(1, 2, 3, {"app": self.app})
+        self.config = Config(1, 2, 3, codex_steering=False)
         self.manager = Manager(self.config, self.storage / "db")
         self.client = create_client(self.config, self.manager)
         self.addAsyncCleanup(self.client.close)
@@ -117,7 +117,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         view = self.view()
         self.assertIn(outside, view.content)
         self.assertNotIn(private, view.content)
-        await self.command(self.i, project="app")
+        await self.command(self.i, query="app")
         view = self.view()
         self.assertLessEqual(len(view.content.encode("utf-16-le")), 4000)
         self.assertNotIn(outside, view.content)
@@ -128,6 +128,14 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(ids[0], page.content)
         self.assertTrue(page.children[-1].disabled)
         self.assertTrue(view.is_finished())
+
+    async def test_resume_autocomplete_includes_unregistered_folders(self):
+        sid = self.save("Outside", cwd=self.other)
+        self.save("Blocked", cwd=self.storage)
+        self.i.namespace = SimpleNamespace(agent=None)
+        cmd = self.client.tree.get_command("resume", guild=self.client.guild_scope)
+        options = await cmd._params["session"].autocomplete(self.i, "")
+        self.assertEqual([option.value for option in options], [sid])
 
     async def test_access_rechecked(self):
         self.save("Test")
@@ -190,7 +198,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_terminal_claims_session_after_enqueue(self):
         sid = self.save("Terminal session")
-        self.manager.bind(4, "codex", "app", session=sid)
+        self.manager.bind(4, "codex", self.app, session=sid, mode="read")
         notify = AsyncMock()
         with patch("nightwire.runners.run", return_value=(sid, "ok")) as run:
             await self.manager.reply(4, "queued", notify)
@@ -205,12 +213,10 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.manager.pending_count(4), 0)
 
     def enable_general(self):
-        from nightwire.config import GENERAL_WRITE
 
         self.projects = self.home / "Projects"
         self.projects.mkdir()
-        grants = frozenset({GENERAL_WRITE})
-        self.manager.config = Config(1, 2, 3, {"app": self.app}, grants, grants)
+        self.manager.config = Config(1, 2, 3)
         self.client = create_client(self.manager.config, self.manager)
         self.addAsyncCleanup(self.client.close)
         self.client.get_channel = {4: self.thread}.get
@@ -220,23 +226,23 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         ).callback
 
     async def test_codex_default_preserves_read_only_and_overrides(self):
-        from nightwire.config import GENERAL, GENERAL_WRITE
 
         self.enable_general()
         m = self.manager
-        m.bind(5, "codex", GENERAL_WRITE)
-        m.bind(6, "codex", GENERAL)
-        m.bind(7, "codex", GENERAL_WRITE)
-        m.bind(8, "claude", GENERAL_WRITE)
+        m.bind(5, "codex", self.projects)
+        m.bind(6, "codex", self.projects, mode="read")
+        m.bind(7, "codex", self.projects)
+        m.bind(8, "claude", self.projects)
         m.permissions(7, "ask")
-        self.assertEqual(m.permission_mode(m._thread(5)), "ask")
+        self.assertEqual(m.permission_mode(m._thread(5)), "write")
         self.i.user.id = 99
         await self.permissions(self.i, "write", "codex-default")
-        self.assertIsNone(m.codex_default())
+        self.assertEqual(m.codex_default(), "write")
         self.i.user.id = 3
         await self.permissions(self.i, "write", "codex-default")
         self.assertEqual(
-            [m.permission_mode(m._thread(i)) for i in range(5, 9)], ["write", "read", "ask", "ask"]
+            [m.permission_mode(m._thread(i)) for i in range(5, 9)],
+            ["write", "read", "ask", "write"],
         )
         sid = self.save("new", cwd=self.projects)
         await self.resume(self.i, sid)
@@ -244,7 +250,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         m.permissions(4, "read")
         await self.resume(self.i, sid)
         self.assertFalse(m._thread(4)["writable"])
-        m.bind(9, "codex", "app")
+        m.bind(9, "codex", self.app, mode="read")
         self.assertFalse(m._thread(9)["writable"])
         await m.close()
         reopened = Manager(m.config, self.storage / "db")
@@ -255,11 +261,11 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reopened.permission_mode(reopened._thread(5)), "ask")
 
     async def test_default_skips_busy_threads_until_retried(self):
-        from nightwire.config import GENERAL_WRITE
 
         self.enable_general()
         m = self.manager
-        m.bind(4, "codex", GENERAL_WRITE)
+        m.set_codex_default("ask")
+        m.bind(4, "codex", self.projects)
         with patch("nightwire.interactive.run", return_value=(str(uuid4()), "ok")) as run:
             await m.reply(4, "first", AsyncMock())
             self.assertIn("Skipped 1", m.set_codex_default("write"))
@@ -269,10 +275,9 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(m.permission_mode(m._thread(4)), "write")
 
     async def test_windows_access_authorized_by_owner_and_scoped_to_turn(self):
-        from nightwire.config import GENERAL_WRITE
 
         self.enable_general()
-        self.manager.bind(4, "codex", GENERAL_WRITE)
+        self.manager.bind(4, "codex", self.projects)
         with patch("nightwire.windows.probe", return_value=True) as probe:
             self.i.user.id = 9
             await self.permissions(self.i, scope="codex-default", windows=True)
@@ -290,12 +295,12 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.manager.codex_windows())
 
     @patch("nightwire.windows.probe", return_value=True)
-    async def test_native_codex_host_default_and_opt_out(self, probe):
-        from nightwire.config import GENERAL_WRITE
+    @patch("nightwire.windows.is_wsl", return_value=True)
+    async def test_native_codex_host_default_and_opt_out(self, wsl, probe):
 
         self.enable_general()
         m = self.manager
-        m.bind(4, "codex", GENERAL_WRITE)
+        m.bind(4, "codex", self.projects)
         m.codex_network(True)
         await m.set_windows(None, True)
         self.i.channel = self.thread
@@ -323,11 +328,11 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(run.await_args.kwargs.get("windows_access"))
 
     async def test_owner_can_enable_network_on_existing_writable_threads(self):
-        from nightwire.config import GENERAL_WRITE
 
         self.enable_general()
         m = self.manager
-        m.bind(4, "codex", GENERAL_WRITE)
+        m.bind(4, "codex", self.projects)
+        m.codex_network(False)
         self.i.user.id = 99
         await self.permissions(self.i, scope="codex-default", network=True)
         self.assertFalse(m.codex_network())
@@ -415,7 +420,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             await m.tasks[4]
             self.assertTrue(run.await_args.kwargs["confirm_writes"])
         self.thread.id = 5
-        with patch("nightwire.runners.run", return_value=(str(uuid4()), "ok")) as run:
+        with patch("nightwire.interactive.run", return_value=(str(uuid4()), "ok")) as run:
             await ask(self.i, "inspect", name="read", write=False)
             await m.tasks[5]
             self.assertFalse(run.await_args.kwargs["writable"])
@@ -424,8 +429,8 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
     async def test_existing_saved_thread_changes_mode_and_resumes_same_session(self):
         self.enable_general()
         sid = self.save("Legacy", cwd=self.projects)
-        await self.resume(self.i, sid)
-        self.assertEqual(self.manager._thread(4)["project"], "saved session")
+        await self.resume(self.i, sid, write=False)
+        self.assertEqual(self.manager._thread(4)["cwd"], str(self.projects))
         self.i.channel = self.thread
         await self.permissions(self.i)
         self.assertIn("Read-only", self.i.edit_original_response.await_args.kwargs["content"])
@@ -463,22 +468,19 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.channel.create_thread.assert_awaited_once()
         self.assertEqual(self.manager.linked_thread(sid), 4)
 
-    async def test_no_write_for_arbitrary_directory_or_unapproved_project(self):
+    async def test_resume_original_folder_with_default_writes(self):
         self.enable_general()
-        for folder in (self.other, self.app):
-            sid = self.save("Unapproved", cwd=folder)
-            with self.assertRaises(UserError):
-                await self.resume(self.i, sid, write=True)
-        self.channel.create_thread.assert_not_called()
+        sid = self.save("Other", cwd=self.other)
         await self.resume(self.i, sid)
-        with self.assertRaises(UserError):
-            self.manager.permissions(4, "write")
-        self.assertFalse(self.manager._thread(4)["writable"])
+        row = self.manager._thread(4)
+        self.assertEqual(row["cwd"], str(self.other))
+        self.assertTrue(row["writable"])
+        self.assertEqual(self.manager.permission_mode(row), "write")
 
     async def test_permissions_owner_idle_and_schedule(self):
         self.enable_general()
         sid = self.save("Original", cwd=self.projects)
-        await self.resume(self.i, sid)
+        await self.resume(self.i, sid, write=False)
         await self.permissions(self.i, "write")
         self.i.channel = self.thread
         self.i.user.id = 99
@@ -495,8 +497,8 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.manager._thread(4)["writable"])
 
     async def test_named_read_override_survives_reopen(self):
-        self.manager.config = Config(1, 2, 3, {"app": self.app}, frozenset({"app"}))
-        self.manager.bind(4, "codex", "app")
+        self.manager.config = Config(1, 2, 3, codex_steering=False)
+        self.manager.bind(4, "codex", self.app, mode="read")
         self.manager.permissions(4, "read")
         cfg = self.manager.config
         await self.manager.close()

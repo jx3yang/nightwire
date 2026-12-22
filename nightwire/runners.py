@@ -46,6 +46,7 @@ def _command(
     *,
     model: str | None = None,
     effort: str | None = None,
+    full_host: bool = False,
 ) -> list[str]:
     overrides = []
     if model:
@@ -64,30 +65,34 @@ def _command(
         _session_id(session)
     if agent == "codex":
         sandbox = "workspace-write" if writable else "read-only"
-        args = ["codex", "exec", "--json", "--ignore-user-config", "--sandbox", sandbox, *overrides]
+        args = ["codex", "exec", "--json", "--skip-git-repo-check"]
+        if full_host:
+            sandbox = "danger-full-access"
+        else:
+            args.append("--ignore-user-config")
+        args.extend(["--sandbox", sandbox, *overrides])
         if session:
-            if not writable:
-                args.append("--skip-git-repo-check")
             args.extend(["resume", session])
         return [*args, "-"]
     if agent == "claude":
-        tools = "Read,Glob,Grep" + (",Edit,Write" if writable else "")
-        args = [
-            "claude",
-            "-p",
-            "--verbose",
-            "--output-format",
-            "stream-json",
-            "--restricted",
-            "--disable-slash-commands",
-            "--disallowedTools",
-            "mcp__*",
-            "--tools",
-            tools,
-            "--permission-mode",
-            "acceptEdits" if writable else "dontAsk",
-            *overrides,
-        ]
+        args = ["claude", "-p", "--verbose", "--output-format", "stream-json"]
+        if full_host:
+            args.extend(["--permission-mode", "bypassPermissions"])
+        else:
+            tools = "Read,Glob,Grep" + (",Edit,Write" if writable else "")
+            args.extend(
+                [
+                    "--restricted",
+                    "--disable-slash-commands",
+                    "--disallowedTools",
+                    "mcp__*",
+                    "--tools",
+                    tools,
+                    "--permission-mode",
+                    "acceptEdits" if writable else "dontAsk",
+                ]
+            )
+        args.extend(overrides)
         if session:
             args.extend(["--resume", session])
         return args
@@ -193,22 +198,11 @@ async def run(
     image_path: ImagePaths = None,
 ) -> tuple[str, str]:
     """Use local CLI logins. Never pass service credentials or prompt text in argv."""
-    if full_host and not (agent == "codex" and writable and network and windows_access):
-        raise RunnerError(
-            "Full host requires a writable Codex turn with Windows and network access."
-        )
-    args = _command(agent, session, writable, model=model, effort=effort)
-    if full_host:
-        args[args.index("--sandbox") + 1] = "danger-full-access"
-    elif agent == "codex" and writable:
+    if full_host and not (writable and network and (windows_access or not windows.is_wsl())):
+        raise RunnerError("Full host requires writes, network, and Windows access on WSL.")
+    args = _command(agent, session, writable, model=model, effort=effort, full_host=full_host)
+    if agent == "codex" and writable and not full_host:
         args[2:2] = ["-c", f"sandbox_workspace_write.network_access={str(network).lower()}"]
-    if (
-        agent == "codex"
-        and not writable
-        and not session
-        and cwd == (Path.home() / "Projects").resolve()
-    ):
-        args.insert(2, "--skip-git-repo-check")
     if image_path:
         if agent == "codex":
             args[2:2] = [arg for path in image_paths(image_path) for arg in ("--image", str(path))]
@@ -226,7 +220,7 @@ async def run(
     env = environment()
     if agent == "codex":
         gpu.configure(env)
-    if agent == "codex" and writable and windows_access:
+    if (agent == "codex" or full_host) and writable and windows_access:
         windows.configure(args, env, cwd, full_host=full_host)
     try:
         proc, lifetime = await _spawn(args, cwd, env)

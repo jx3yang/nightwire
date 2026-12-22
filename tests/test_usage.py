@@ -23,12 +23,13 @@ from nightwire.manager import Manager, UserError
 
 class UsageTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.state_folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
         self.enterContext(patch.dict(os.environ, HOME=str(self.home)))
         self.sid = str(uuid4())
-        self.cfg = Config(1, 2, 3, {"demo": self.home}, codex_hourly=True)
+        self.cfg = Config(1, 2, 3, codex_hourly=True, codex_steering=False)
         self.channel = Mock(spec=discord.TextChannel, id=2)
         self.channel.guild = Mock(id=1)
         self.channel.permissions_for.return_value.view_channel = False
@@ -42,7 +43,7 @@ class UsageTests(unittest.IsolatedAsyncioTestCase):
             edit_original_response=AsyncMock(),
         )
         self.open()
-        self.manager.bind(4, "codex", "demo", session=self.sid)
+        self.manager.bind(4, "codex", self.home, session=self.sid, mode="read")
         self.path = self.home / ".codex/sessions/2026/01/01" / f"rollout-test-{self.sid}.jsonl"
         self.path.parent.mkdir(parents=True)
         self.append("session_meta", id=self.sid, cwd=str(self.home))
@@ -58,7 +59,7 @@ class UsageTests(unittest.IsolatedAsyncioTestCase):
         )
 
     def open(self):
-        self.manager = Manager(self.cfg, self.home / "db")
+        self.manager = Manager(self.cfg, self.state_folder / "db")
         self.client = create_client(self.cfg, self.manager)
         self.client.get_channel = {2: self.channel, 4: self.thread}.get
         self.addAsyncCleanup(self.client.close)

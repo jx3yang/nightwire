@@ -1,7 +1,6 @@
 """Owner-only, ephemeral navigation for saved CLI conversations."""
 
 from dataclasses import dataclass
-from pathlib import Path
 
 import discord
 
@@ -15,29 +14,20 @@ PAGE_SIZE = 5
 class Entry:
     session: history.Session
     title: str
-    project: str | None
 
     @property
     def label(self):
-        return self.project or self.session.cwd.name or "Outside projects"
+        return self.session.cwd.name or "/"
 
 
-async def entries(manager, agent, project, query):
-    projects = manager.config.projects.copy()
-    if project is not None and project not in projects:
-        raise UserError("Choose a known project or leave project blank.")
-    aliases: dict[Path, list[str]] = {}
-    for name, path in projects.items():
-        aliases.setdefault(path, []).append(name)
+async def entries(manager, agent, query):
     result = []
     needle = query.strip().casefold()
-    for session, title in await history.browse(agent, projects.get(project)):
-        names = aliases.get(session.cwd, [])
-        if not names and not manager.safe_directory(session.cwd):
+    for session, title in await history.browse(agent, None):
+        if not manager.safe_directory(session.cwd):
             continue
-        alias = project or (names[0] if len(names) == 1 else None)
-        entry = Entry(session, title, alias)
-        if any(needle in value.casefold() for value in [entry.label, title, session.id, *names]):
+        entry = Entry(session, title)
+        if any(needle in value.casefold() for value in (entry.label, title, session.id)):
             result.append(entry)
     return result
 
@@ -89,7 +79,6 @@ class SessionBrowser(discord.ui.View):
                     await self.launch(
                         interaction,
                         self.agent,
-                        selection.project,
                         "",
                         "Resumed · " + selection.session.id[-8:],
                         session=selection.session.id,

@@ -1,11 +1,11 @@
 ---
 name: nightwire-setup
-description: Install Nightwire, connect Discord to a local Codex or Claude Code login, configure discovery and authorized edits, and verify a first conversation. Use for onboarding or intentional setup changes.
+description: Install Nightwire, connect Discord to a local Codex or Claude Code login, configure agent permissions, and verify a first conversation. Use for onboarding or intentional setup changes.
 ---
 
 # Set up Nightwire
 
-Work at the checkout root. Use [README](../../../README.md) for the installation checklist and Linux service unit. Preserve an existing installation, especially thread mappings and alias assignments.
+Work at the checkout root. Use [README](../../../README.md) for the installation checklist and Linux service unit. Preserve an existing installation, especially thread mappings and explicit access choices.
 
 ## Establish what is already present
 
@@ -21,12 +21,8 @@ Work at the checkout root. Use [README](../../../README.md) for the installation
 
 ## Match scope to intent
 
-Discovery finds immediate Git checkouts under `~/Projects`. No manual alias list is needed. Put top-level TOML settings above `[projects]`. Merge existing lists. Avoid creating duplicate keys.
-
-- For ordinary chat, `/ask prompt:Reply with OK` uses Codex in an existing `~/Projects` directory, read-only by default.
-- For one editable project, use its alias in `writable` and include it in `interactive` for approvals. See [interactive permissions](../../../docs/interactive.md).
-- For general writes, first confirm authorization for **all repositories under ~/Projects**, including individually read-only ones. Only then enable `general_writable = true`. Use `/ask write:True` with a prompt or `/permissions mode:write` in an existing eligible thread. A host grant alone does not promote that thread.
+New chats start in `~/Projects`. Resumes retain the saved folder. Ignore legacy project lists. New installations default to automatic writes and full user access, including Windows on WSL. Keep credentials private. Use `/ask write:False prompt:Reply with OK` for a read-only check. Use `/permissions` in a thread or `/permissions scope:codex-default` for the shared defaults. See [interactive permissions](../../../docs/interactive.md).
 
 ## Verify
 
-Run `.venv/bin/nightwire doctor` for local checks. It can refresh the alias registry and print local paths. Summarize results privately. It cannot prove Discord connectivity or CLI authentication. For config-only changes on a supervised bot use `/restart` when authorized. Verify `/health`, a read-only `/ask` in the parent, then a normal reply in the resulting thread. Report which checks were actually performed and any remaining owner-only steps.
+Run `.venv/bin/nightwire doctor` for local checks. It can print local paths. Summarize results privately. It cannot prove Discord connectivity or CLI authentication. For config-only changes on a supervised bot use `/restart` when authorized. Verify `/health`, a read-only `/ask` in the parent, then a normal reply in the resulting thread. Report which checks were actually performed and any remaining owner-only steps.

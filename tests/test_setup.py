@@ -35,8 +35,6 @@ class TestSetup(unittest.TestCase):
                 "guild_id": int(self.ids[0]),
                 "channel_id": int(self.ids[1]),
                 "owner_id": int(self.ids[2]),
-                "discover": True,
-                "projects": {},
             },
         )
         self.assertEqual(self.token.read_text().strip(), "secret-token")

@@ -182,7 +182,7 @@ class Backlog(State):
                 str(tid),
                 str(self.config.guild_id),
                 str(self.config.channel_id),
-                row["project"] in self.config.interactive,
+                self.permission_mode(row) == "ask",
                 prompt,
                 data,
                 extension,
@@ -193,15 +193,14 @@ class Backlog(State):
         row = self._thread(tid)
         cwd = Path(row["cwd"])
         if not cwd.is_dir() or cwd.resolve() != cwd:
-            raise UserError("Queue held because the project directory is unavailable.")
+            raise UserError("Queue held because the working directory is unavailable.")
         stale = self.db.execute(
             """SELECT 1 FROM backlog WHERE tid=? AND
-            (guild<>? OR channel<>? OR interactive<>?)""",
+            (guild<>? OR channel<>?)""",
             (
                 str(tid),
                 str(self.config.guild_id),
                 str(self.config.channel_id),
-                row["project"] in self.config.interactive,
             ),
         ).fetchone()
         if stale:

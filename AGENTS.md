@@ -8,7 +8,7 @@ Prefer the simplest solution that preserves the user's normal workflow and exist
 
 ## Start here
 
-- For a new installation, CLI choice, Discord setup or project grants, follow [nightwire-setup](.agents/skills/nightwire-setup/SKILL.md).
+- For a new installation, CLI choice, Discord setup or agent permissions, follow [nightwire-setup](.agents/skills/nightwire-setup/SKILL.md).
 - For an existing installation with missing commands, failed turns, handoff issues or update failures, follow [nightwire-debug](.agents/skills/nightwire-debug/SKILL.md).
 - When a request concerns another project, check the working directory and intended scope before changing Nightwire itself.
 
@@ -16,7 +16,7 @@ Prefer the simplest solution that preserves the user's normal workflow and exist
 
 | Concern | Implementation | Focused tests under `tests/` |
 | --- | --- | --- |
-| Setup, permissions and project discovery | `nightwire/setup.py`, `config.py`, `projects.py` | `test_setup`, `test_projects` |
+| Setup, permissions and working folders | `nightwire/setup.py`, `config.py`, `manager.py` | `test_setup`, `test_projects` |
 | Discord command checks, buttons and output | `nightwire/discord_bot.py`, `controls.py`, `presentation.py` | `test_discord_bot`, `test_presentation`, `test_tables` |
 | Saved sessions and access changes | `nightwire/history.py`, `session_browser.py`, `manager.py` | `test_history`, `test_sessions`, `test_termination` |
 | Child processes and approvals | `nightwire/runners.py`, `interactive.py`, `guard.py` | `test_runners`, `test_interactive` |

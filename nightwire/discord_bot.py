@@ -14,11 +14,11 @@ from discord import app_commands
 from . import credits, gpu, history, icons, session_browser, usage
 from .changes import changes
 from .clockwork import reporting, tick
-from .config import GENERAL, GENERAL_WRITE, Config
+from .config import Config
 from .controls import Card
 from .help import GUIDES, guide, matches
 from .maintenance import Maintenance
-from .manager import SHARED_PERMISSIONS, Manager, UserError
+from .manager import Manager, UserError
 from .media import Screenshot
 from .presentation import AttachmentError, last_answer, with_attachments
 from .presentation import chunks as chunks
@@ -101,16 +101,11 @@ class NightwireClient(discord.Client):
                 log.error("Thread check failed (%s)", type(exc).__name__)
             await asyncio.sleep(300)
 
-    async def refresh_projects(self):
-        if discovery := getattr(self.config, "discovery", None):
-            await discovery.refresh(self.config.projects)
-
     async def poll(self):
         while True:
             await self.wait_until_ready()
             await self.maintenance.booted.wait()
             try:
-                await self.refresh_projects()
                 if not self.manager.draining:
                     await tick(self)
                     await self.maintenance.report()
@@ -241,7 +236,6 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
     async def launch(
         i,
         agent,
-        project,
         prompt,
         topic,
         strategy="solo",
@@ -254,22 +248,12 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             return
         if getattr(manager, "draining", False):
             raise UserError("Maintenance pending. Wait for the online notice.")
-        if session is None and write and project is not None:
-            raise UserError(
-                "The write option is for general chats only. Named projects use their configured permissions."
-            )
-        if project is not None or session is not None:
-            await client.refresh_projects()
         if session is not None:
             try:
                 saved = await history.locate(session, agent)
             except ValueError as exc:
                 raise UserError(str(exc)) from None
             agent, session = saved.agent, saved.id
-            if project is not None and config.projects.get(project) != saved.cwd:
-                raise UserError(
-                    "That project doesn't match this session. Leave project blank to auto-detect it."
-                )
             linked = manager.linked_thread(session)
             if linked:
                 message = f"Already connected. Continue in <#{linked}>."
@@ -278,11 +262,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                     if not valid_thread(channel, config) or channel.id != linked:
                         raise UserError("Cannot verify the original private thread.")
                     row = manager._owned(linked)
-                    if (
-                        row["session"] != session
-                        or row["cwd"] != str(saved.cwd)
-                        or (project is not None and row["project"] != project)
-                    ):
+                    if row["session"] != session or row["cwd"] != str(saved.cwd):
                         raise UserError(
                             f"Use /permissions inside <#{linked}> to change its access."
                         )
@@ -294,45 +274,19 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 return
             if history.codex_busy(agent, session):
                 raise UserError(f"{history.CODEX_BUSY} Then retry /resume.")
-            if project is None:
-                names = [name for name, path in config.projects.items() if path == saved.cwd]
-                if len(names) > 1:
-                    raise UserError(
-                        "Multiple aliases match. Choose a project to select its permissions."
-                    )
-                project = names[0] if names else "saved session"
-            if project == "saved session" and not manager.safe_directory(saved.cwd):
-                raise UserError("This directory contains or belongs to Nightwire's private state.")
-            if write or (
-                write is None
-                and agent in SHARED_PERMISSIONS
-                and project == "saved session"
-                and saved.cwd == Path.home().resolve() / "Projects"
-                and manager.codex_default() in ("ask", "write")
-                and GENERAL_WRITE in config.writable
-            ):
-                project = manager.write_project(project, saved.cwd)
+            cwd = saved.cwd
+            if not manager.safe_directory(cwd):
+                raise UserError("The saved working directory is unavailable or private.")
             if manager.bound(session):
                 raise UserError("Session already in use.")
-        elif project is None and strategy == "solo" and prompt.strip():
-            general_edits = (
-                write
-                if write is not None
-                else (
-                    agent in SHARED_PERMISSIONS
-                    and manager.codex_default() in ("ask", "write")
-                    and GENERAL_WRITE in config.writable
-                )
-            )
-            project = GENERAL_WRITE if general_edits else GENERAL
-            manager.general_directory(project)
-        elif project not in config.projects or not prompt.strip():
-            raise UserError("Choose a configured project and enter a message.")
-        title = f"{agent.title()} · {project}"
-        if project in (GENERAL, GENERAL_WRITE):
-            title += " · ~/Projects" + (
-                " · writes across repositories" if project == GENERAL_WRITE else " · read-only"
-            )
+        elif prompt.strip():
+            cwd = manager.default_directory()
+        else:
+            raise UserError("Enter a message.")
+        if strategy == "compare":
+            write = False
+        folder = "~/Projects" if not session else cwd.name
+        title = f"{agent.title()} · {folder}"
         if strategy != "solo":
             title = f"{strategy.title()} · {title}"
         if name is None:
@@ -350,10 +304,10 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         access = {} if write is None else {"mode": "write" if write else "read"}
         if agent == "koji":
             await send(
-                "**Koji** uses OpenAI API credits. Codex permissions apply to Koji and its workers. Delegation can incur additional charges."
+                "**Koji** uses OpenAI API credits. Thread permissions cover Koji and its workers. Delegation can incur additional charges."
             )
         if session:
-            manager.bind(thread.id, agent, project, session=session, saved=saved, **access)
+            manager.bind(thread.id, agent, cwd, session=session, saved=saved, **access)
             mode = manager.access_label(manager._thread(thread.id))
             await send(
                 f"**{title}** · Saved session connected ({mode}). Reply to continue. Change access with /permissions or release with /handback."
@@ -362,10 +316,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             await send(
                 f"**{title}** · Reply to continue. /tune for settings. /help for controls.\n\n{prompt}"
             )
-            if strategy == "solo":
-                await manager.start(thread.id, agent, project, prompt, send, **access)
-            else:
-                await manager.start(thread.id, agent, project, prompt, send, strategy=strategy)
+            await manager.start(thread.id, agent, cwd, prompt, send, strategy=strategy, **access)
         if notify is not None:
             manager.db.execute(
                 "UPDATE prefs SET notify=? WHERE tid=?", (1 if notify else None, str(thread.id))
@@ -374,9 +325,8 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
 
     @tree.command(guild=scope, description="Start a conversation in a new thread.")
     @app_commands.describe(
-        project="Leave blank for a chat in ~/Projects.",
         agent="Defaults to Codex. Koji uses paid API credits.",
-        write="True permits automatic edits across ~/Projects if granted. False forces read-only.",
+        write="True permits automatic edits with host access by default. False forces read-only.",
     )
     @app_commands.describe(name="Exact name for a new thread. Overrides the generated title.")
     @app_commands.describe(
@@ -386,15 +336,12 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         interaction: discord.Interaction,
         prompt: str,
         agent: Agent = "codex",
-        project: str | None = None,
         topic: str = "",
         notify: bool | None = None,
         write: bool | None = None,
         name: app_commands.Range[str, 1, 100] | None = None,
     ):
-        await launch(
-            interaction, agent, project, prompt, topic, notify=notify, write=write, name=name
-        )
+        await launch(interaction, agent, prompt, topic, notify=notify, write=write, name=name)
 
     @tree.command(
         guild=scope, description="Compare independent answers or have one agent review the other."
@@ -406,14 +353,13 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
     async def swarm(
         interaction: discord.Interaction,
         lead: Agent,
-        project: str,
         strategy: Literal["compare", "review"],
         prompt: str,
         topic: str = "",
         notify: bool | None = None,
         name: app_commands.Range[str, 1, 100] | None = None,
     ):
-        await launch(interaction, lead, project, prompt, topic, strategy, notify=notify, name=name)
+        await launch(interaction, lead, prompt, topic, strategy, notify=notify, name=name)
 
     @tree.command(
         guild=scope, description="Connect a saved session. Close the terminal agent first."
@@ -421,32 +367,28 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
     @app_commands.describe(
         session="Paste a local UUID or 32-character Koji ID, or choose from recent sessions",
         agent="Optional provider filter",
-        project="Optional project filter",
-        write="True permits automatic edits if granted. False forces read-only. Omit to keep defaults.",
+        write="Use True for automatic edits or False for read-only. Omit to keep the existing mode.",
     )
     @app_commands.describe(name="Exact name for a new thread. Overrides the generated title.")
     async def resume(
         interaction: discord.Interaction,
         session: str,
         agent: Agent | None = None,
-        project: str | None = None,
         write: bool | None = None,
         name: app_commands.Range[str, 1, 100] | None = None,
     ):
-        await launch(
-            interaction, agent, project, "", "Resumed", session=session, write=write, name=name
-        )
+        await launch(interaction, agent, "", "Resumed", session=session, write=write, name=name)
 
     @tree.command(
         guild=scope,
         description="Check or change edits in this thread while keeping the session and history.",
     )
     @app_commands.describe(
-        mode="Codex and Koji write automatically, ask prompts each turn, read disables edits. Omit to check.",
-        scope="Codex and Koji share defaults for new chats and idle writable threads without overrides.",
-        network="With codex-default, allow internet access for writable Codex and Koji turns.",
-        windows="Grant Windows access. With network on, writable Codex defaults to full Linux and Windows access.",
-        full_host="Codex only. Allow unrestricted Linux and Windows access when Windows and network are on.",
+        mode="Agents write automatically, ask prompts each turn, read disables edits. Omit to check.",
+        scope="Agents share defaults for new chats and idle writable threads without overrides.",
+        network="With codex-default, allow internet access for writable agent turns.",
+        windows="Grant Windows access. On WSL this also enables full host when network and writes are on.",
+        full_host="Allow unrestricted Linux and Windows access when Windows and network are on.",
     )
     async def permissions(
         interaction: discord.Interaction,
@@ -460,7 +402,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         if await begin(interaction, "either" if default else "thread"):
             if network is not None and not default:
                 raise UserError(
-                    "Use scope:codex-default to set network access for all writable Codex and Koji threads."
+                    "Use scope:codex-default to set network access for all writable agent threads."
                 )
             if full_host is not None:
                 if any(value is not None for value in (mode, windows, network)):
@@ -472,19 +414,15 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                         "Change Windows access separately so the host grant can be verified before saving."
                     )
                 await manager.set_windows(None if default else interaction.channel.id, windows)
-            if mode in ("ask", "write"):
-                await client.refresh_projects()
             if default:
                 online = manager.codex_network(network)
                 if mode is None:
-                    result = (
-                        f"Codex and Koji default · {manager.codex_default() or 'host settings'}"
-                    )
+                    result = f"Agent default · {manager.codex_default()}"
                 else:
                     result = manager.set_codex_default(mode)
-                result += f"\nNetwork for all writable Codex and Koji threads · **{'on' if online else 'off'}**. Active turns keep their current setting."
-                result += f"\nWindows PowerShell default · **{'on' if manager.codex_windows() else 'off'}** for writable Codex and Koji threads."
-                result += f"\nCodex full host default · **{'on' if manager.full_host_default() else 'off'}**. Requires write, Windows and network. Grants unrestricted Linux and Windows user access."
+                result += f"\nNetwork for all writable agent threads · **{'on' if online else 'off'}**. Active turns keep their current setting."
+                result += f"\nWindows PowerShell default · **{'on' if manager.codex_windows() else 'off'}** for writable agent threads."
+                result += f"\nFull host default · **{'on' if manager.full_host_default() else 'off'}**. Requires write, network and Windows access on WSL. Grants unrestricted Linux and Windows user access."
             else:
                 result = manager.permissions(interaction.channel.id, mode)
             if full_host is not None:
@@ -502,38 +440,31 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
     async def session_choices(i: discord.Interaction, current: str):
         if not owner(i) or not private_parent(i.channel, config):
             return []
-        await client.refresh_projects()
-        agent, project = i.namespace.agent or "codex", i.namespace.project
+        agent = i.namespace.agent or "codex"
         if agent not in icons.AGENTS:
             return []
-        aliases = {
-            path: name for name, path in config.projects.items() if not project or name == project
-        }
-        rows = await history.recent(agent, set(aliases), current)
+        rows = await history.recent(agent, None, current)
         return [
-            app_commands.Choice(name=f"{aliases[r.cwd]} · {r.label}", value=r.id)
+            app_commands.Choice(name=f"{r.cwd.name[:32]} · {r.label}", value=r.id)
             for r in rows
-            if not manager.bound(r.id)
+            if manager.safe_directory(r.cwd) and not manager.bound(r.id)
         ]
 
     @tree.command(guild=scope, description="Browse and resume your saved sessions privately.")
     @app_commands.describe(
         agent="Defaults to Codex",
-        project="Limit to one project",
-        query="Search by saved title, project or part of a session ID",
+        query="Search by saved title, folder or part of a session ID",
     )
     @app_commands.describe(name="Exact name for a new thread. Overrides the generated title.")
     async def sessions(
         interaction: discord.Interaction,
         agent: Agent = "codex",
-        project: str | None = None,
         query: str = "",
         name: app_commands.Range[str, 1, 100] | None = None,
     ):
         if not await begin(interaction, "parent"):
             return
-        await client.refresh_projects()
-        rows = await session_browser.entries(manager, agent, project, query)
+        rows = await session_browser.entries(manager, agent, query)
         if not rows:
             await interaction.edit_original_response(
                 content=f"No matching local {agent.title()} sessions. Try another filter or /resume with a full ID."
@@ -550,20 +481,6 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             content=view.content, view=view, allowed_mentions=discord.AllowedMentions.none()
         )
 
-    @sessions.autocomplete("project")
-    @ask.autocomplete("project")
-    @resume.autocomplete("project")
-    @swarm.autocomplete("project")
-    async def project_names(i: discord.Interaction, current: str):
-        if not owner(i) or not private_parent(i.channel, config):
-            return []
-        await client.refresh_projects()
-        return [
-            app_commands.Choice(name=name, value=name)
-            for name in config.projects
-            if current.casefold() in name.casefold()
-        ][:25]
-
     @tree.command(
         guild=scope, description="Release a saved session and get the local resume command."
     )
@@ -576,12 +493,8 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             if not any(session for _, session in sessions):
                 raise UserError("No completed session to release yet.")
             command = "` or `".join(history.handback(name, sid) for name, sid in sessions if sid)
-            if row["project"] == "saved session":
-                await manager.terminate(tid)
-                folder = "original"
-            else:
-                await manager.reset(tid)
-                folder = row["project"]
+            await manager.reset(tid)
+            folder = Path(row["cwd"]).name
             await interaction.edit_original_response(
                 content=(
                     f"Released. From the **{folder}** folder run `{command}`. Schedule cleared."
@@ -593,8 +506,6 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         if await begin(interaction):
             tid = interaction.channel.id
             row = manager.idle(tid)
-            if row["project"] == "saved session":
-                raise UserError("Use /ask in a registered project to switch agents.")
             if agent == row["agent"] or not brief.strip():
                 raise UserError("Choose a different lead and provide a handoff brief.")
             await manager.reset(tid)
@@ -972,15 +883,20 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         tid = interaction.channel.id
         row = manager.idle(tid)
         prefs = manager.prefs(tid)
+        source = Path(admin.source).resolve() if admin.source else None
+        cwd = Path(row["cwd"])
         if (
-            not admin.source
-            or Path(row["cwd"]) != Path(admin.source).resolve()
+            not source
+            or (
+                cwd != source
+                and not (cwd == Path.home().resolve() / "Projects" and source.is_relative_to(cwd))
+            )
             or not row["writable"]
             or prefs["strategy"] == "compare"
             or prefs["persona"] in ("architect", "reviewer")
         ):
             raise UserError(
-                "Use /ship in a writable Nightwire checkout thread with an editing persona."
+                "Use /ship from a writable chat containing the Nightwire checkout with an editing persona."
             )
         if not prompt.strip():
             raise UserError("Include the change you want.")
@@ -994,6 +910,8 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                     await self(f"Deployment skipped. {exc}")
 
         card = ShipCard(interaction.channel, config, manager, notify=notify_setting(prefs))
+        if cwd != source:
+            prompt = f"Work in the Nightwire checkout at {source}.\n\n{prompt}"
         await manager.reply(tid, prompt, card)
         await interaction.edit_original_response(
             content=(

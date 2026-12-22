@@ -33,15 +33,13 @@ def setup(path: Path) -> None:
     guild = _discord_id("Server")
     channel = _discord_id("Channel")
     owner = _discord_id("Your user")
-    print("Nightwire will automatically discover Git projects under ~/Projects.")
+    print("New chats start in ~/Projects. Mention the folder to work on in your prompt.")
+    print("New chats default to full user access. Use write:False for read-only turns.")
     lines = [
         f"guild_id = {guild}",
         f"channel_id = {channel}",
         f"owner_id = {owner}",
         "",
-        "discover = true",
-        "",
-        "[projects]",
     ]
     token_path = path.with_name("token")
     token = ""

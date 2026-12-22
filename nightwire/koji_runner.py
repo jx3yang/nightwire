@@ -37,21 +37,26 @@ async def run(
     confirm_writes=True,
     network=False,
     windows_access=False,
+    full_host=False,
     model=None,
     effort=None,
     image_path=None,
 ):
     if session and not re.fullmatch("[a-f0-9]{32}", session):
         raise runners.RunnerError("Invalid Koji session ID.")
+    if full_host and not (writable and network and (windows_access or not windows.is_wsl())):
+        raise runners.RunnerError("Full host requires writes and network.")
     network = bool(writable and network)
     windows_access = bool(writable and windows_access)
     if writable and confirm_writes:
         question = (
             "Allow Koji and its workers to run commands and edit this workspace for this turn?"
         )
-        if network:
+        if full_host:
+            question = "Allow Koji and workers unrestricted user access outside this folder, including internet access, for this turn?"
+        elif network:
             question += " This includes internet access."
-        if windows_access:
+        if windows_access and not full_host:
             question += " Includes Windows PowerShell as your Windows user outside the sandbox."
         if await ask(question, ["Deny", "Allow once"]) != "Allow once":
             raise runners.RunnerError("Writable turn declined.")
@@ -64,6 +69,8 @@ async def run(
     ]
     env = runners.environment()
     gpu.configure(env)
+    if full_host and windows_access:
+        windows.configure(args, env, cwd, full_host=True)
     if os.environ.get("XDG_STATE_HOME"):
         env["XDG_STATE_HOME"] = os.environ["XDG_STATE_HOME"]
     try:
@@ -78,6 +85,7 @@ async def run(
             writable=writable,
             network=network,
             windows_access=windows_access,
+            full_host=full_host,
             model=model,
             effort=effort,
             images=[str(path) for path in image_paths(image_path)],
@@ -96,7 +104,7 @@ async def run(
                 await emit("Koji · Thinking…")
             elif kind == "commentary":
                 await emit(runners.Commentary(event["text"]))
-            elif kind == "powershell" and windows_access and current:
+            elif kind == "powershell" and windows_access and not full_host and current:
                 script = event["script"]
                 if not script.strip() or len(script) > windows.MAX_SCRIPT or "\x00" in script:
                     raise runners.RunnerError("Invalid PowerShell script.")

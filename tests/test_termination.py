@@ -16,11 +16,12 @@ from nightwire.manager import Manager, UserError
 
 class TerminationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.state_folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.config = Config(1, 2, 3, {"app": self.root})
-        self.m = Manager(self.config, self.root / "sessions.sqlite")
+        self.config = Config(1, 2, 3, codex_steering=False)
+        self.m = Manager(self.config, self.state_folder / "sessions.sqlite")
         self.client = create_client(self.config, self.m)
         self.addAsyncCleanup(self.client.close)
         self.parent = Mock(spec=discord.TextChannel, id=2)
@@ -28,7 +29,9 @@ class TerminationTests(unittest.IsolatedAsyncioTestCase):
         self.parent.permissions_for.return_value.view_channel = False
         self.thread = Mock(spec=discord.Thread, id=4)
         self.thread.parent = self.parent
-        self.m.bind(4, "codex", "app", session="0199a213-81c0-7800-8aa1-bbab2a035a53")
+        self.m.bind(
+            4, "codex", self.root, session="0199a213-81c0-7800-8aa1-bbab2a035a53", mode="read"
+        )
         self.m.schedule(4, "check", 10, 0, 1)
         self.event = SimpleNamespace(guild_id=1, parent_id=2, thread_id=4)
 
@@ -53,7 +56,7 @@ time.sleep(60)
             await asyncio.wait_for(ready.wait(), 3)
             pid = int((self.root / "pid").read_text())
             await self.m.reply(4, "queued", send)
-            self.config.projects.clear()
+            self.m.db.execute("UPDATE threads SET cwd='missing'")
             await asyncio.wait_for(self.client.on_raw_thread_delete(self.event), 3)
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)

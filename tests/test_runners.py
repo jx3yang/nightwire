@@ -144,6 +144,20 @@ print({stream!r}, flush=True)
         self.assertIn("Read,Glob,Grep", self.args())
         await run("claude", self.cwd, PROMPT, None, self.emit, writable=True)
         self.assertIn("Read,Glob,Grep,Edit,Write", self.args())
+        await run(
+            "claude",
+            self.cwd,
+            PROMPT,
+            SID,
+            self.emit,
+            writable=True,
+            network=True,
+            windows_access=True,
+            full_host=True,
+        )
+        self.assertNotIn("--restricted", self.args())
+        self.assertNotIn("--tools", self.args())
+        self.assertIn("bypassPermissions", self.args())
 
     async def test_safe_failure(self):
         self.fake(

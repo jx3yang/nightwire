@@ -14,12 +14,13 @@ from nightwire.runners import RunnerError
 
 class QueueTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.state_folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.config = Config(1, 2, 3, {"app": self.root})
+        self.config = Config(1, 2, 3, codex_steering=False)
         self.open()
-        self.m.bind(4, "codex", "app")
+        self.m.bind(4, "codex", self.root, mode="read")
         self.send = AsyncMock()
         self.thread = Mock(spec=discord.Thread, id=4, locked=False)
         self.thread.parent = Mock(spec=discord.TextChannel, id=2)
@@ -35,7 +36,7 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.finish = asyncio.Event()
 
     def open(self):
-        self.m = Manager(self.config, self.root / "sessions.sqlite")
+        self.m = Manager(self.config, self.state_folder / "sessions.sqlite")
         self.addAsyncCleanup(self.m.close)
 
     async def restart(self):
@@ -72,7 +73,7 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
             [("side effect", None), ("next", "saved"), ("final", "saved")],
         )
         self.assertEqual(self.m.pending_count(), 0)
-        self.assertNotIn(b"side effect", (self.root / "sessions.sqlite").read_bytes())
+        self.assertNotIn(b"side effect", (self.state_folder / "sessions.sqlite").read_bytes())
 
     async def test_force_escalation_holds_followups(self):
         await self.active()
@@ -97,16 +98,12 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
     async def test_scope_change_held(self):
         await self.m.quiesce()
         await self.m.reply(4, "pending", self.send)
-        for config in (
-            Config(1, 2, 3, {"app": self.root}, frozenset(["app"])),
-            Config(1, 2, 3, {"app": self.root}, interactive=frozenset(["app"])),
-            Config(1, 9, 3, {"app": self.root}),
-        ):
+        for config in (Config(1, 9, 3), Config(9, 2, 3)):
             self.config = config
             await self.restart()
             self.assertIn(4, await self.m.recover(self.client))
             self.assertFalse(self.m.tasks)
-        self.config = Config(1, 2, 99, {"app": self.root})
+        self.config = Config(1, 2, 99, codex_steering=False)
         await self.restart()
         self.assertFalse(await self.m.recover(self.client))
         self.assertEqual(self.m.pending_count(), 0)
@@ -134,7 +131,7 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         await self.m.recover(self.client)
         await self.m.tasks[4]
         self.assertFalse(self.run.await_args.kwargs["image_path"].exists())
-        self.assertNotIn(b"test image", (self.root / "sessions.sqlite").read_bytes())
+        self.assertNotIn(b"test image", (self.state_folder / "sessions.sqlite").read_bytes())
 
     async def test_drop_stop_terminate_and_schedule(self):
         self.m.schedule(4, "scheduled", 0, 0, 1)

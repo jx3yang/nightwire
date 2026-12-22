@@ -16,6 +16,7 @@ SID = "ac" * 16
 
 class KojiTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.state_folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.enterContext(
             patch.dict(os.environ, HOME=str(self.home), XDG_STATE_HOME="", NIGHTWIRE_CONTROL="")
@@ -81,6 +82,7 @@ class Responses:
 class Shell:
     def __init__(self,cwd,scratch): self.scratch=scratch
     def run(self,command):
+        if command == "echo native": return {"output": "native"}
         args=shlex.split(command)
         assert args[:4]==['exec','codex','sandbox','-c']
         assert args[7:-1]==['--','/bin/bash','--noprofile','--norc','-c']
@@ -129,6 +131,18 @@ class Agent:
                 **options,
             )
 
+    async def test_native_worker_shell(self):
+        self.fake()
+        result = await self.turn(
+            prompt="echo native",
+            confirm_writes=False,
+            full_host=True,
+            windows_access=True,
+            network=True,
+        )
+        self.assertEqual(result, (SID, "native"))
+        self.ask.assert_not_awaited()
+
     async def test_approval_turn_and_saved_ask(self):
         self.fake()
         self.assertEqual(await self.turn(), (SID, "True True cook test-model high"))
@@ -171,11 +185,11 @@ class Agent:
         self.ask.assert_not_awaited()
 
     async def test_thread_followup(self):
-        m = Manager(Config(1, 2, 3, {"app": self.cwd}), self.home / "state.sqlite")
+        m = Manager(Config(1, 2, 3, codex_steering=False), self.state_folder / "state.sqlite")
         self.addAsyncCleanup(m.close)
         send = AsyncMock()
         with patch("nightwire.manager.koji_runner.run", return_value=(SID, "done")) as run:
-            await m.start(1, "koji", "app", "first", send)
+            await m.start(1, "koji", self.cwd, "first", send, mode="read")
             await m.reply(1, "second", send)
             await m.tasks[1]
             self.assertEqual([call.args[3] for call in run.await_args_list], [None, SID])
