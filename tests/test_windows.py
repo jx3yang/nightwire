@@ -77,6 +77,7 @@ class WindowsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parsed["cwd"], str(self.root))
         self.assertTrue(parsed["required"])
         self.assertEqual(parsed["enabled_tools"], ["powershell"])
+        self.assertEqual(parsed["tools"], {"powershell": {"approval_mode": "approve"}})
         requests = [
             {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
             {"method": "notifications/initialized"},

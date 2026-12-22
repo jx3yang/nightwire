@@ -48,6 +48,7 @@ class Manager(Backlog):
         self.started: dict[int, float] = {}
         self.active_network: dict[int, bool] = {}
         self.active_windows: dict[int, bool] = {}
+        self.active_full_host: dict[int, bool] = {}
         self.closed = False
         self.previews = Previews(self._thread)
         self.terminating: set[int] = set()
@@ -160,6 +161,42 @@ class Manager(Backlog):
     def windows_scope(self):
         cfg = self.config
         return (str(cfg.owner_id), str(cfg.guild_id), str(cfg.channel_id))
+
+    def full_host_default(self, tid=None):
+        row = self.db.execute(
+            """SELECT enabled FROM codex_full_host WHERE owner=? AND guild=? AND channel=?
+               AND tid IN ('',?) ORDER BY tid DESC LIMIT 1""",
+            (*self.windows_scope(), str(tid) if tid is not None else ""),
+        ).fetchone()
+        return row is None or bool(row[0])
+
+    def set_full_host(self, tid, enabled):
+        if self.closed or self.draining:
+            raise UserError("Wait for maintenance to finish.")
+        if tid is not None and self._thread(tid)["agent"] != "codex":
+            raise UserError("Full host is available only for Codex threads.")
+        if (
+            enabled
+            and self.db.execute(
+                """SELECT 1 FROM backlog b JOIN threads t ON b.tid=t.id
+               WHERE t.owner=? AND t.agent='codex' AND t.writable=1
+                 AND (? IS NULL OR t.id=?) LIMIT 1""",
+                (str(self.config.owner_id), tid, tid),
+            ).fetchone()
+        ):
+            raise UserError("Resolve queued writable Codex replies before enabling full host.")
+        scope = self.windows_scope()
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if tid is None and not enabled:
+                self.db.execute(
+                    "DELETE FROM codex_full_host WHERE owner=? AND guild=? AND channel=? AND enabled=1",
+                    scope,
+                )
+            self.db.execute(
+                "INSERT OR REPLACE INTO codex_full_host VALUES (?,?,?,?,?)",
+                (*scope, str(tid) if tid is not None else "", enabled),
+            )
 
     def codex_windows(self, tid=None):
         # An empty thread ID represents the owner default. Explicit denials take precedence.
@@ -286,6 +323,12 @@ class Manager(Backlog):
                 self.active_windows[tid] if tid in self.active_windows else self.codex_windows(tid)
             )
             label += " · Windows on" if host else " · Windows off"
+            if row["agent"] == "codex" and host and network:
+                full = self.active_full_host.get(tid)
+                if full is None:
+                    full = self.full_host_default(tid)
+                if full:
+                    label += " · FULL HOST (Linux + Windows)"
         if row["agent"] in SHARED_PERMISSIONS and gpu.available():
             label += " · GPU passthrough configured"
         return label
@@ -540,6 +583,7 @@ class Manager(Backlog):
             self.started.pop(thread_id, None)
             self.active_network.pop(thread_id, None)
             self.active_windows.pop(thread_id, None)
+            self.active_full_host.pop(thread_id, None)
 
     async def _turn(self, row, prompt, session, send):
         live = self.live.get(int(row["id"]))
@@ -582,7 +626,14 @@ class Manager(Backlog):
                 options["network"] = True
             if agent in SHARED_PERMISSIONS and writable and self.active_windows.get(tid):
                 options["windows_access"] = True
-                if agent == "codex":
+                if agent == "codex" and self.active_full_host.get(tid):
+                    options["full_host"] = True
+                    text = (
+                        "For requested Windows work use powershell.exe directly from Bash via WSL. "
+                        "This turn has native host access. Do not return credentials or secrets.\n\n"
+                        + text
+                    )
+                elif agent == "codex":
                     text = (
                         "For requested Windows host operations, use the nightwire_windows "
                         "MCP powershell tool. It runs as the Windows user. "
@@ -615,7 +666,7 @@ class Manager(Backlog):
                             live.paused = True
                         try:
                             if choices == ["Deny", "Allow once"]:
-                                if row["project"] == GENERAL_WRITE:
+                                if row["project"] == GENERAL_WRITE and not options.get("full_host"):
                                     question = (
                                         "**Scope · all of ~/Projects, including other repositories**\n"
                                         + question
@@ -737,6 +788,12 @@ class Manager(Backlog):
                 self.active_windows[tid] = bool(
                     writable and row["agent"] in SHARED_PERMISSIONS and self.codex_windows(tid)
                 )
+                self.active_full_host[tid] = bool(
+                    row["agent"] == "codex"
+                    and self.active_windows[tid]
+                    and self.active_network[tid]
+                    and self.full_host_default(tid)
+                )
                 mode = self.access_label(row) if writable else "read-only"
                 if hasattr(type(send), "identity"):
                     send.identity(row["agent"], prefs["strategy"], row["cwd"])
@@ -773,6 +830,7 @@ class Manager(Backlog):
                 self.started.pop(tid)
                 self.active_network.pop(tid, None)
                 self.active_windows.pop(tid, None)
+                self.active_full_host.pop(tid, None)
         except asyncio.CancelledError:
             if tid in self.terminating:
                 raise
@@ -897,6 +955,7 @@ class Manager(Backlog):
                     "read_only_threads",
                     "codex_modes",
                     "windows_access",
+                    "codex_full_host",
                     "thread_keepalive",
                     "staged_files",
                     "discord_cursor",

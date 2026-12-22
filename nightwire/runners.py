@@ -187,13 +187,20 @@ async def run(
     writable: bool = False,
     network: bool = False,
     windows_access: bool = False,
+    full_host: bool = False,
     model: str | None = None,
     effort: str | None = None,
     image_path: ImagePaths = None,
 ) -> tuple[str, str]:
     """Use local CLI logins. Never pass service credentials or prompt text in argv."""
+    if full_host and not (agent == "codex" and writable and network and windows_access):
+        raise RunnerError(
+            "Full host requires a writable Codex turn with Windows and network access."
+        )
     args = _command(agent, session, writable, model=model, effort=effort)
-    if agent == "codex" and writable:
+    if full_host:
+        args[args.index("--sandbox") + 1] = "danger-full-access"
+    elif agent == "codex" and writable:
         args[2:2] = ["-c", f"sandbox_workspace_write.network_access={str(network).lower()}"]
     if (
         agent == "codex"
@@ -220,7 +227,7 @@ async def run(
     if agent == "codex":
         gpu.configure(env)
     if agent == "codex" and writable and windows_access:
-        windows.configure(args, env, cwd)
+        windows.configure(args, env, cwd, full_host=full_host)
     try:
         proc, lifetime = await _spawn(args, cwd, env)
     except OSError as exc:

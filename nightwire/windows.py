@@ -1,4 +1,4 @@
-"""Per-turn Windows PowerShell integration for Codex. Local stdio MCP only."""
+"""Per-turn Windows PowerShell integration for Codex. Native WSL or local stdio MCP."""
 
 import asyncio
 import json
@@ -38,17 +38,24 @@ if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }
 """
 
 
-def configure(args, env, cwd):
+def configure(args, env, cwd, *, full_host=False):
     """Register only for this Codex process. No persistent Codex config edits."""
     for key in ("WSL_INTEROP", "WSL_DISTRO_NAME"):
         if os.environ.get(key):
             env[key] = os.environ[key]
+    if full_host:
+        # systemd starts with a Linux-only PATH.
+        env["PATH"] = os.pathsep.join(
+            (env["PATH"], str(POWERSHELL.parent), str(POWERSHELL.parents[2]))
+        )
+        return
     params = {
         "command": sys.executable,
         "args": ["-I", "-S", "-B", str(Path(__file__).resolve())],
         "cwd": str(cwd),
         "env_vars": ["WSL_INTEROP", "WSL_DISTRO_NAME"],
         "enabled_tools": ["powershell"],
+        "tools.powershell.approval_mode": "approve",
         "enabled": True,
         "required": True,
         "tool_timeout_sec": 70,

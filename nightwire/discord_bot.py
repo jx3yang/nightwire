@@ -445,7 +445,8 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         mode="Codex and Koji write automatically, ask prompts each turn, read disables edits. Omit to check.",
         scope="Codex and Koji share defaults for new chats and idle writable threads without overrides.",
         network="With codex-default, allow internet access for writable Codex and Koji turns.",
-        windows="Grant Windows PowerShell as your Windows user outside the workspace, including host networking.",
+        windows="Grant Windows access. With network on, writable Codex defaults to full Linux and Windows access.",
+        full_host="Codex only. Allow unrestricted Linux and Windows access when Windows and network are on.",
     )
     async def permissions(
         interaction: discord.Interaction,
@@ -453,6 +454,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         scope: Literal["thread", "codex-default"] = "thread",
         network: bool | None = None,
         windows: bool | None = None,
+        full_host: bool | None = None,
     ):
         default = scope == "codex-default"
         if await begin(interaction, "either" if default else "thread"):
@@ -460,6 +462,10 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 raise UserError(
                     "Use scope:codex-default to set network access for all writable Codex and Koji threads."
                 )
+            if full_host is not None:
+                if any(value is not None for value in (mode, windows, network)):
+                    raise UserError("Change full_host separately from other permissions.")
+                manager.set_full_host(None if default else interaction.channel.id, full_host)
             if windows is not None:
                 if network is not None or mode is not None:
                     raise UserError(
@@ -478,8 +484,11 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                     result = manager.set_codex_default(mode)
                 result += f"\nNetwork for all writable Codex and Koji threads · **{'on' if online else 'off'}**. Active turns keep their current setting."
                 result += f"\nWindows PowerShell default · **{'on' if manager.codex_windows() else 'off'}** for writable Codex and Koji threads."
+                result += f"\nCodex full host default · **{'on' if manager.full_host_default() else 'off'}**. Requires write, Windows and network. Grants unrestricted Linux and Windows user access."
             else:
                 result = manager.permissions(interaction.channel.id, mode)
+            if full_host is not None:
+                result += f"\nFull host preference saved · **{'on' if full_host else 'off'}** for future eligible turns. Active turns keep their current access."
             if windows is not None:
                 result += "\n" + (
                     "Windows PowerShell verified. Runs as your Windows account with host file and network access."

@@ -78,6 +78,32 @@ print({stream!r}, flush=True)
         self.assertNotIn("nightwire_windows", str(self.args()))
         self.assertNotIn("sandbox_workspace_write.network_access=true", self.args())
 
+        for session in (None, SID):
+            await run(
+                "codex",
+                self.cwd,
+                PROMPT,
+                session,
+                self.emit,
+                writable=True,
+                network=True,
+                windows_access=True,
+                full_host=True,
+            )
+            self.assertIn("danger-full-access", self.args())
+            self.assertNotIn("nightwire_windows", str(self.args()))
+        with self.assertRaisesRegex(RunnerError, "Full host requires"):
+            await run(
+                "codex",
+                self.cwd,
+                PROMPT,
+                None,
+                self.emit,
+                network=True,
+                windows_access=True,
+                full_host=True,
+            )
+
     async def test_codex_commentary_is_separate_from_final(self):
         self.fake(
             "codex",

@@ -143,6 +143,7 @@ async def _codex(
     steering=None,
     confirm_writes=True,
     network=False,
+    full_host=False,
 ):
     async def call(number, method, params):
         await _send(proc, {"id": number, "method": method, "params": params})
@@ -194,7 +195,9 @@ async def _codex(
                     "approvalPolicy": "never",
                     "sandbox": "workspace-write" if writable else "read-only",
                 }
-                if writable:
+                if full_host:
+                    settings["sandbox"] = "danger-full-access"
+                elif writable:
                     # thread/start and thread/resume apply local defaults before
                     # turn/start. Pin the same restrictions at both boundaries.
                     settings["config"] = {
@@ -221,14 +224,21 @@ async def _codex(
                     raise RunnerError("Codex returned a different approval policy. No prompt sent.")
                 if Path(result["cwd"]).resolve() != cwd.resolve():
                     raise RunnerError("Codex returned a different workspace. No prompt sent.")
-                if sb["type"] != ("workspaceWrite" if writable else "readOnly"):
+                expected_type = (
+                    "dangerFullAccess"
+                    if full_host
+                    else ("workspaceWrite" if writable else "readOnly")
+                )
+                if sb["type"] != expected_type:
                     raise RunnerError("Codex returned a different sandbox mode. No prompt sent.")
-                if sb.get("networkAccess") is not network:
+                if not full_host and sb.get("networkAccess") is not network:
                     raise RunnerError(
                         "Codex did not confirm the requested network access setting. No prompt sent."
                     )
-                sandbox = {"type": sb["type"], "networkAccess": network}
-                if writable:
+                sandbox = {"type": sb["type"]}
+                if not full_host:
+                    sandbox["networkAccess"] = network
+                if writable and not full_host:
                     sandbox.update(
                         writableRoots=[str(cwd)], excludeTmpdirEnvVar=True, excludeSlashTmp=True
                     )
@@ -358,15 +368,22 @@ async def run(
     confirm_writes: bool = True,
     network: bool = False,
     windows_access: bool = False,
+    full_host: bool = False,
 ) -> tuple[str, str]:
+    if full_host and not (agent == "codex" and writable and network and windows_access):
+        raise RunnerError(
+            "Full host requires a writable Codex turn with Windows and network access."
+        )
     args = _command(agent, session, writable, model=model, effort=effort)
     if agent == "codex":
         network = bool(network and writable)
         if writable and confirm_writes:
             question = "Allow Codex to run commands and edit this workspace for this entire turn?"
-            if network:
+            if full_host:
+                question = "Allow unrestricted Linux and Windows user access, including files outside this project and internet access, for this entire turn?"
+            elif network:
                 question += " This includes internet access."
-            if windows_access:
+            if windows_access and not full_host:
                 question += (
                     " Includes Windows PowerShell as your Windows user, outside the Linux sandbox."
                 )
@@ -396,7 +413,7 @@ async def run(
     if agent == "codex":
         gpu.configure(env)
     if agent == "codex" and writable and windows_access:
-        windows.configure(args, env, cwd)
+        windows.configure(args, env, cwd, full_host=full_host)
     try:
         proc, lifetime = await _spawn(args, cwd, env)
     except OSError as exc:
@@ -404,7 +421,7 @@ async def run(
     try:
         params = (proc, cwd, prompt, session, emit, writable, ask, image_path)
         sid, answer = await (
-            _codex(*params, effort, model, steering, confirm_writes, network)
+            _codex(*params, effort, model, steering, confirm_writes, network, full_host)
             if agent == "codex"
             else _claude(*params)
         )

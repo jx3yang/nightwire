@@ -44,6 +44,7 @@ For API credits, check [Credit grants](https://platform.openai.com/settings/orga
         "write read network windows cuda access approve",
         """In a **task thread**, check `/permissions` before changing access. For Codex and Koji, `/permissions mode:read` disables edits, `mode:ask` asks before each writable turn and `mode:write` permits automatic edits within host grants. General edits can cover **all of ~/Projects**.
 `/permissions scope:codex-default` checks defaults from either location. Adding `network:True` enables internet access for writable Codex and Koji turns. Windows access is a separate grant outside the Linux sandbox and includes host networking.
+With both Windows and network granted, writable Codex defaults to **FULL HOST** with unrestricted Linux and Windows user access via Bash. Use `/permissions full_host:False` here or add `scope:codex-default` globally to keep Linux workspace limits. Use `windows:False` to remove Windows access.
 `/gpu` tests CUDA in a disposable Codex shell. If it fails, compare with `nvidia-smi` in WSL.""",
     ),
     "handoff": (

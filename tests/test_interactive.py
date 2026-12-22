@@ -207,6 +207,58 @@ send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="t",status="c
             self.assertEqual(result, (SID, "OK"))
         self.ask.assert_not_awaited()
 
+    @patch.dict(os.environ, WSL_INTEROP="/test/socket")
+    async def test_native_host_start_and_resume(self):
+        self.executable(
+            "codex",
+            """
+assert "nightwire_windows" not in str(sys.argv)
+assert os.environ["WSL_INTEROP"] == "/test/socket"
+assert "/mnt/c/Windows/System32/WindowsPowerShell/v1.0" in os.environ["PATH"].split(":")
+read()
+send(id=1,result={})
+read()
+req=read()
+assert req["params"]["sandbox"] == "danger-full-access"
+assert "config" not in req["params"]
+send(id=2,result=dict(thread=dict(id=sid),approvalPolicy="never",cwd=os.getcwd(),
+                      sandbox=dict(type="dangerFullAccess")))
+assert read()["params"]["sandboxPolicy"] == dict(type="dangerFullAccess")
+send(id=3,result=dict(turn=dict(id="t")))
+send(method="item/completed",params=dict(threadId=sid,turnId="t",item=dict(type="agentMessage",text="OK")))
+send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="t",status="completed")))
+""",
+        )
+        self.ask.return_value = "Allow once"
+        for sid in (None, SID):
+            result = await api.run(
+                "codex",
+                self.cwd,
+                "hello",
+                sid,
+                self.emit,
+                ask=self.ask,
+                writable=True,
+                network=True,
+                windows_access=True,
+                full_host=True,
+            )
+            self.assertEqual(result, (SID, "OK"))
+            self.assertIn("unrestricted Linux and Windows", self.ask.await_args.args[0])
+        with self.assertRaisesRegex(api.RunnerError, "Full host requires"):
+            await api.run(
+                "codex",
+                self.cwd,
+                "hello",
+                SID,
+                self.emit,
+                ask=self.ask,
+                writable=True,
+                network=False,
+                windows_access=True,
+                full_host=True,
+            )
+
     async def test_network_mismatch_never_sends_prompt(self):
         self.ask.return_value = "Allow once"
         self.executable(

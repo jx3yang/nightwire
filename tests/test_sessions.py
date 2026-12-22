@@ -289,6 +289,39 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.manager.codex_windows(4))
             self.assertTrue(self.manager.codex_windows())
 
+    @patch("nightwire.windows.probe", return_value=True)
+    async def test_native_codex_host_default_and_opt_out(self, probe):
+        from nightwire.config import GENERAL_WRITE
+
+        self.enable_general()
+        m = self.manager
+        m.bind(4, "codex", GENERAL_WRITE)
+        m.codex_network(True)
+        await m.set_windows(None, True)
+        self.i.channel = self.thread
+        self.assertIn("FULL HOST", m.status(4))
+        with patch("nightwire.interactive.run", return_value=(str(uuid4()), "ok")) as run:
+            await m.reply(4, "work", AsyncMock())
+            await m.tasks[4]
+            self.assertTrue(run.await_args.kwargs["full_host"])
+            self.assertNotIn("nightwire_windows", run.await_args.args[2])
+            await self.permissions(self.i, full_host=False)
+            self.assertNotIn("FULL HOST", m.status(4))
+            await m.reply(4, "work", AsyncMock())
+            await m.tasks[4]
+            self.assertFalse(run.await_args.kwargs.get("full_host"))
+            self.assertTrue(run.await_args.kwargs["windows_access"])
+            await self.permissions(self.i, full_host=True)
+            await self.permissions(self.i, scope="codex-default", full_host=False)
+            self.assertFalse(m.full_host_default(4))
+            await self.permissions(self.i, scope="codex-default", full_host=True)
+            await m.set_windows(4, False)
+            self.assertNotIn("FULL HOST", m.status(4))
+            await m.reply(4, "work", AsyncMock())
+            await m.tasks[4]
+            self.assertFalse(run.await_args.kwargs.get("full_host"))
+            self.assertFalse(run.await_args.kwargs.get("windows_access"))
+
     async def test_owner_can_enable_network_on_existing_writable_threads(self):
         from nightwire.config import GENERAL_WRITE
 
