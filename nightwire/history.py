@@ -217,7 +217,7 @@ async def discover(agent: str, cwd: Path, limit: int = 25) -> list[Session]:
     return await asyncio.to_thread(_scan, agent, {cwd}, limit)
 
 
-async def recent(agent: str, directories: set[Path] | None, query: str) -> list[Session]:
+async def recent(agent: str, directories: set[Path], query: str) -> list[Session]:
     return await asyncio.to_thread(_scan, agent, directories, 25, query.strip().lower())
 
 

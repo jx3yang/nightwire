@@ -1,7 +1,10 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
+
+import discord
 
 from nightwire.config import load
 from nightwire.discord_bot import create_client
@@ -65,12 +68,18 @@ class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
         self.path.write_text(self.ids + "discover=false\n" + manual)
         self.assertEqual(load(self.path).projects, {"custom": app})
 
-    async def test_refresh_preserves_legacy_mappings_without_a_picker(self):
+    async def test_autocomplete_includes_new_projects(self):
         config = load(self.path)
         self.assertEqual(config.projects, {})
         client = create_client(config, Mock(spec=Manager))
         command = client.tree.get_command("ask", guild=client.guild_scope)
-        self.assertNotIn("project", command._params)
-        folder = self.repo("Demo App")
-        await client.refresh_projects()
-        self.assertEqual(config.projects["demo-app"], folder)
+        channel = Mock(spec=discord.TextChannel, id=config.channel_id)
+        channel.guild = Mock(id=config.guild_id)
+        channel.permissions_for.return_value.view_channel = False
+        user = SimpleNamespace(id=config.owner_id, bot=False)
+        interaction = SimpleNamespace(channel=channel, guild_id=config.guild_id, user=user)
+        self.repo("Demo App")
+        complete = command._params["project"].autocomplete
+        self.assertEqual([r.value for r in await complete(interaction, "demo")], ["demo-app"])
+        user.id = 1
+        self.assertFalse(await complete(interaction, ""))

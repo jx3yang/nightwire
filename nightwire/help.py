@@ -23,10 +23,10 @@ For API credits, check [Credit grants](https://platform.openai.com/settings/orga
         "ask sessions resume swarm",
         "project new chat name compare review history",
         """Start in the **private parent channel**.
-`/ask prompt:Explain the Nightwire repo name:Walkthrough` creates a named Codex thread in `~/Projects`. Reply in the thread to continue.
-`/sessions query:training` searches titles, folders and session IDs. Select a result to resume.
+`/ask prompt:Explain this repo project:nightwire name:Walkthrough` creates a named thread. Omit project for a Codex chat in `~/Projects`. Reply in the thread to continue.
+`/sessions query:training` searches titles, projects and session IDs. Select a result to resume.
 `/resume session:<UUID>` uses a full local session ID. Finish any active terminal turn and exit that client first. Existing links can take you back to the same thread.
-`/swarm lead:codex strategy:review prompt:Check Nightwire tests` asks a second agent to review the lead. Use `compare` for two independent read-only answers.""",
+`/swarm lead:codex project:nightwire strategy:review prompt:Check the tests` asks a second agent to review the lead. Use `compare` for two independent read-only answers.""",
     ),
     "queue": (
         "Steer, queue or stop",
@@ -81,7 +81,7 @@ In an idle **read-only thread**, `/schedule minutes:60 repeat:daily runs:7 promp
         "Koji API sessions",
         "",
         "koji-code cook agent swarm bash",
-        """Use `/ask agent:koji prompt:Check my tests`. Koji and its workers share Codex write and network defaults. Check `/permissions scope:codex-default` or use `write:False` for read-only inspection. Koji and delegation use **paid OpenAI API credits**.
+        """Use `/ask agent:koji prompt:Check my tests`. Koji and its workers share Codex defaults and project grants. Check `/permissions scope:codex-default` or use `write:False` for read-only inspection. Koji and delegation use **paid OpenAI API credits**.
 
 Bash uses the local `codex sandbox` command. Ask mode prompts once per writable turn. Saved Koji sessions with `--ask` still require individual approvals. Try `!agent Find the bug`, `!swarm Review the repo` or `!cook Optimize the parser` as plain messages. Follow-ups queue.
 

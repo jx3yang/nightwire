@@ -45,11 +45,9 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         return self.client.tree.get_command(name, guild=discord.Object(id=1)).callback
 
     async def test_ask_then_reply(self):
-        await self.command("ask")(self.interaction, "first", "codex")
+        await self.command("ask")(self.interaction, "first", "codex", "demo")
         self.thread.add_user.assert_awaited_once_with(self.owner)
-        self.assertEqual(
-            self.manager.start.await_args.args[:4], (4, "codex", "general chat", "first")
-        )
+        self.assertEqual(self.manager.start.await_args.args[:4], (4, "codex", "demo", "first"))
         await self.client.on_message(self.message)
         args = self.manager.reply.await_args.args
         self.assertEqual(args[:2], (4, "next"))
@@ -61,12 +59,11 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
     async def test_custom_name_overrides_topic_and_default_still_works(self):
         await self.command("ask")(self.interaction, "hi", topic="ignored", name="Roblox 🏝️")
         self.assertEqual(self.channel.create_thread.await_args.kwargs["name"], "Roblox 🏝️")
-        await self.command("swarm")(self.interaction, "codex", "review", "test", name="QA")
+        await self.command("swarm")(self.interaction, "codex", "demo", "review", "test", name="QA")
         self.assertEqual(self.channel.create_thread.await_args.kwargs["name"], "QA")
-        await self.command("ask")(self.interaction, "hi", topic="Login")
+        await self.command("ask")(self.interaction, "hi", project="demo", topic="Login")
         self.assertEqual(
-            self.channel.create_thread.await_args.kwargs["name"],
-            "Codex · general chat · ~/Projects · read-only · Login",
+            self.channel.create_thread.await_args.kwargs["name"], "Codex · demo · Login"
         )
 
     async def test_invalid_name_before_creation(self):
@@ -85,7 +82,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         ]:
             original = getattr(obj, key)
             setattr(obj, key, bad)
-            await self.command("ask")(self.interaction, "hi", "claude")
+            await self.command("ask")(self.interaction, "hi", "claude", "demo")
             await self.client.on_message(self.message)
             setattr(obj, key, original)
         self.message.webhook_id = 10
