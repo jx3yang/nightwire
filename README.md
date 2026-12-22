@@ -2,6 +2,8 @@
 
 Talk to local Codex, Claude Code and Koji sessions from a private Discord channel. Start one thread per task. You can have several going at once, including multiple conversations with the same agent.
 
+Nightwire should be at least as easy to use as starting the same agent in your terminal. Discord should save steps and preserve the agent’s capabilities.
+
 **Full host access is the default for new installations.** A Discord message can run commands and change files anywhere your OS account can, including other repositories and personal files. On WSL this includes Windows. Only connect a trusted account and channel. Use `/ask write:False` for a read-only chat.
 
 ![Simulated Nightwire demo showing how to browse saved Codex sessions with /sessions, resume one in a Discord thread and ask a follow-up question.](docs/nightwire-demo.gif)

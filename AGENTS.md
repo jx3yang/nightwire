@@ -2,6 +2,12 @@
 
 Nightwire runs local coding agents for one Discord owner. Work from the Git checkout. The live worker normally runs a tested snapshot under `~/.config/nightwire/runtime/`. Changes in the checkout take effect after a local update.
 
+## Terminal parity
+
+Nightwire should be at least as easy to use as starting the same agent in your terminal. Discord should save steps and preserve the agent’s capabilities.
+
+Before adding a prompt, permission check, timeout, registration step or limit, compare the same task in the terminal. If Nightwire would add friction, identify the concrete reason and look for a simpler path. Leave optional restrictions to the owner and honor explicit choices. When Discord or the CLI imposes a limit, handle it automatically where possible and explain any remaining difference. Test the ordinary workflow as well as the restricted one.
+
 ## KISR — Keep it simple
 
 Prefer the simplest solution that preserves the user's normal workflow and existing permissions. Check the native CLI, shell and configuration first. Add an MCP server, wrapper or dependency only when a concrete requirement justifies it. Explain what the simpler approach cannot do and remove workarounds when they become unnecessary.
