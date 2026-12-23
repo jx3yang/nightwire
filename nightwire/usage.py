@@ -236,7 +236,14 @@ def _weekly_pace(used, remaining_seconds):
         status = f"🟠 {delta:.1f} points over pace"
     else:
         status = f"🟢 {-delta:.1f} points under pace"
-    line = f"**{status}** · {used:g}% used · {target:.1f}% target"
+    # Insert the target between cells so it never hides a filled segment.
+    filled = round(used / 5)
+    marker = round(target / 5)
+    bar = "█" * filled + "░" * (20 - filled)
+    line = (
+        f"**Pace** · `{bar[:marker]}│{bar[marker:]}` {used:g}% used · `│` {target:.1f}% target\n"
+        f"**{status}**"
+    )
     if days_left > 1 and used < 100:
         line += f" · {(100 - used) / days_left:.1f}% per day left"
     return line

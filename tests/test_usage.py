@@ -152,6 +152,7 @@ class UsageTests(unittest.IsolatedAsyncioTestCase):
         window = dict(usedPercent=57, windowDurationMins=10080, resetsAt=now + 325020)
         data = dict(rateLimits=dict(primary=window))
         result = usage.format_limits(data, now)
+        self.assertIn("`█████████│██░░░░░░░░░`", result)
         for part in ("10.7 points over pace", "57% used", "46.3% target", "11.4% per day left"):
             self.assertIn(part, result)
         window.update(usedPercent=10, resetsAt=now + 6 * 86400)
@@ -163,6 +164,16 @@ class UsageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("quota exhausted", result)
         self.assertNotIn("per day", result)
         self.assertIsNone(usage.format_limits(data, now + 1))
+
+    def test_pace_marker_preserves_the_whole_bar(self):
+        for used, seconds, bar in (
+            (0, 7 * 86400, "│" + "░" * 20),
+            (25, 84 * 3600, "█" * 5 + "░" * 5 + "│" + "░" * 10),
+            (50, 84 * 3600, "█" * 10 + "│" + "░" * 10),
+            (100, 1, "█" * 20 + "│"),
+        ):
+            with self.subTest(used=used):
+                self.assertIn(f"`{bar}`", usage._weekly_pace(used, seconds))
 
     def test_pace_requires_a_valid_weekly_reset(self):
         for mins, reset in (
