@@ -224,6 +224,24 @@ async def _read_limits():
                 os.close(lifetime)
 
 
+def _weekly_pace(used, remaining_seconds):
+    days_left = remaining_seconds / 86400
+    target = 100 * (7 - days_left) / 7
+    delta = used - target
+    if used == 100:
+        status = "🔴 Weekly quota exhausted"
+    elif abs(delta) <= 1:
+        status = "🟢 On pace"
+    elif delta > 0:
+        status = f"🟠 {delta:.1f} points over pace"
+    else:
+        status = f"🟢 {-delta:.1f} points under pace"
+    line = f"**{status}** · {used:g}% used · {target:.1f}% target"
+    if days_left > 1 and used < 100:
+        line += f" · {(100 - used) / days_left:.1f}% per day left"
+    return line
+
+
 def format_limits(result, now):
     if not isinstance(result, dict):
         return None
@@ -252,6 +270,8 @@ def format_limits(result, now):
             continue
         when = f" · resets <t:{reset}:R> (<t:{reset}:f>)" if _count(reset) else ""
         lines.append(f"**{label}** · {_bar(100 - used)} **{100 - used:g}% left**{when}")
+        if label == "Weekly" and _count(reset) and 0 < reset - now <= 7 * 86400:
+            lines.append(_weekly_pace(used, reset - now))
     if lines:
         if result.get("ordinaryUsageAllowed") is False:
             lines.append("Codex reports ordinary usage is currently unavailable.")

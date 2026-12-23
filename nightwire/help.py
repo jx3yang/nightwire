@@ -5,7 +5,7 @@ GUIDES = {
     "status": (
         "Session status and context",
         "status context usage tune",
-        "notify pings statusline model effort tokens window limits quota hourly billing api credits renewal",
+        "notify pings statusline model effort tokens window limits quota pace weekly hourly billing api credits renewal",
         """In a **task thread**, use `/status` for the closest thing to a terminal status line. It shows the agent, workspace, permissions, activity, queue, configured model and effort, plus a compact context meter.
 
 `/context` shows the last recorded model when available, token counts, context used and free, and session totals. A session total includes repeated context and can exceed the window. Estimates can lag during a turn or after compaction. In the **private parent**, use `/context page:2` to browse five linked threads per page.
@@ -14,7 +14,7 @@ Final answers mention you once by default. Use `/tune notify:False` to mute this
 
 `/tune effort:xhigh` changes effort for an idle Codex thread if the model supports it. Use `/tune effort:default` to clear the override. “Default” means the CLI chooses. The exact effort may be unavailable. Use `/tune model:default` to clear a model override.
 
-`/usage` shows account-wide Codex limits and reset times. `/usage hourly:True` posts updates in the private parent. Use `hourly:False` to turn them off.
+`/usage` shows Codex limits, reset times and weekly pace against a 14.3% daily target. `/usage hourly:True` posts updates in the private parent. Use `hourly:False` to turn them off.
 
 For API credits, check [Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants) and enter the **remaining** USD amount and renewal date with `/usage api_balance:42.50 renews:2027-01-15` (example). The hourly report shows the timestamped snapshot or an estimate if a local Costs credential is configured. Refresh after renewal. `/usage clear_api:True` removes it. Never paste keys here.""",
     ),

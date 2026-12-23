@@ -147,6 +147,36 @@ class UsageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(usage.format_limits(data, 10000))
         self.assertIsNone(usage.format_limits(dict(rateLimits=dict(limitId="other", **windows)), 1))
 
+    def test_weekly_pace_uses_exact_time_until_reset(self):
+        now = 1000000
+        window = dict(usedPercent=57, windowDurationMins=10080, resetsAt=now + 325020)
+        data = dict(rateLimits=dict(primary=window))
+        result = usage.format_limits(data, now)
+        for part in ("10.7 points over pace", "57% used", "46.3% target", "11.4% per day left"):
+            self.assertIn(part, result)
+        window.update(usedPercent=10, resetsAt=now + 6 * 86400)
+        self.assertIn("4.3 points under pace", usage.format_limits(data, now))
+        window.update(usedPercent=15)
+        self.assertIn("On pace", usage.format_limits(data, now))
+        window.update(usedPercent=100, resetsAt=now + 1)
+        result = usage.format_limits(data, now)
+        self.assertIn("quota exhausted", result)
+        self.assertNotIn("per day", result)
+        self.assertIsNone(usage.format_limits(data, now + 1))
+
+    def test_pace_requires_a_valid_weekly_reset(self):
+        for mins, reset in (
+            (10080, None),
+            (10080, True),
+            (10080, 604802),
+            (300, 1000),
+            (1440, 4000),
+        ):
+            window = dict(usedPercent=50, windowDurationMins=mins, resetsAt=reset)
+            result = usage.format_limits(dict(rateLimits=dict(secondary=window)), 1)
+            self.assertIn("50% left", result)
+            self.assertNotIn("target", result)
+
     async def test_account_protocol_no_turn(self):
         exe = self.home / "codex"
         exe.write_text(f"""#!{sys.executable}
