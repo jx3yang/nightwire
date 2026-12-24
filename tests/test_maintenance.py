@@ -22,6 +22,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name).resolve()
+        self.enterContext(patch("nightwire.paths.projects", return_value=self.home / "Projects"))
         self.projects = self.home / "Projects"
         self.source = self.projects / "nightwire"
         self.source.mkdir(parents=True)

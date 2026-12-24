@@ -11,6 +11,7 @@ from typing import Literal
 import discord
 from discord import app_commands
 
+from . import paths
 from . import credits, gpu, history, icons, session_browser, usage
 from .changes import changes
 from .windows import NATIVE
@@ -286,7 +287,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             raise UserError("Enter a message.")
         if strategy == "compare":
             write = False
-        folder = "~/Projects" if not session else cwd.name
+        folder = paths.PROJECTS if not session else cwd.name
         title = f"{agent.title()} · {folder}"
         if strategy != "solo":
             title = f"{strategy.title()} · {title}"
@@ -914,7 +915,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             not source
             or (
                 cwd != source
-                and not (cwd == Path.home().resolve() / "Projects" and source.is_relative_to(cwd))
+                and not (cwd == paths.projects() and source.is_relative_to(cwd))
             )
             or not row["writable"]
             or prefs["strategy"] == "compare"

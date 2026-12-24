@@ -8,11 +8,22 @@ from nightwire.config import load
 from nightwire.manager import Manager, UserError
 
 
+class DefaultProjectsTests(unittest.TestCase):
+    def test_platform_default(self):
+        from nightwire import paths
+        from nightwire.help import guide
+
+        expected = Path(r"C:\Projects") if os.name == "nt" else Path.home().resolve() / "Projects"
+        self.assertEqual(paths.projects(), expected)
+        self.assertIn(str(expected) if os.name == "nt" else "~/Projects", guide("ask"))
+
+
 class DirectoryTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         home = Path(tmp.name).resolve()
+        self.enterContext(patch("nightwire.paths.projects", return_value=home / "Projects"))
         mock = patch.object(Path, "home", return_value=home)
         mock.start()
         self.addCleanup(mock.stop)

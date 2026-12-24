@@ -80,7 +80,7 @@ Use a trusted [koji-code](https://github.com/jx3yang/koji-code) checkout at `~/P
 
 ## Working folders
 
-New chats and swarms start in `~/Projects`. Nightwire creates the folder if needed. Mention the repository in your prompt or work across folders. The starting folder determines what commands like `git status` see. For a Git summary of a particular repository, ask the agent to run `git -C folder status`.
+New chats and swarms start in `C:\Projects` on Windows and `~/Projects` on Linux and macOS. Nightwire creates the folder if needed. Mention the repository in your prompt or work across folders. The starting folder determines what commands like `git status` see. For a Git summary of a particular repository, ask the agent to run `git -C folder status`.
 
 Existing threads keep their folders and access choices. Saved sessions reopen in their recorded directories. Use `/sessions query:login` to search folder names, titles and session IDs. The old TOML project lists, discovery and per-folder settings are ignored. There is no alias registry to maintain.
 
@@ -199,7 +199,7 @@ Account limits come from the signed-in [Codex app server](https://developers.ope
 | Set a check-in | /schedule in a read-only thread starts after a delay in minutes. Choose once, daily or weekly. Set a positive total run count for repeats. /unschedule cancels future runs. |
 | Keep a thread visible | `/keepalive` shows the setting. Use `/keepalive enabled:False` in a thread to opt out or `enabled:True` to restore. |
 | Get a daily summary | /digest privately shows 24-hour counts and up to ten recent threads. /digest hour:13 posts daily at 13:00 UTC in the parent channel. Use hour:-1 to turn it off. |
-| Receive [files on your phone](docs/presentation.md#receiving-files-on-your-phone) | Ask for a Markdown link to a workspace file. Nightwire groups linked media and fresh documents into attachments. Tap **Attach file** for older documents and other file types anywhere under `~/Projects`. |
+| Receive [files on your phone](docs/presentation.md#receiving-files-on-your-phone) | Ask for a Markdown link to a workspace file. Nightwire groups linked media and fresh documents into attachments. Tap **Attach file** for older documents and other file types anywhere under the default projects folder. |
 | Open an HTML report | Click **Open original** to open a trusted report directly on the desktop running Nightwire. **Quick preview** offers a [sandboxed view](docs/presentation.md#opening-html-on-your-computer). |
 | Replay the last answer | `/resend` retries unconfirmed delivery first, then uses Discord history on later requests. No model call. It can recover generated Codex images if the latest saved turn matches the Discord answer and the files still exist. |
 | Find a command | `/help` opens a private guide in the parent or a task thread. Search by command or keyword, such as `/help topic:status`, `/help topic:effort` or `/help topic:audio`. |

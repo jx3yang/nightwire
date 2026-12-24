@@ -14,6 +14,7 @@ from nightwire.exports import linked_files, snapshot
 class Exports(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch("nightwire.paths.projects", return_value=self.root / "Projects"))
         self.enterContext(patch.object(Path, "home", return_value=self.root))
         self.enterContext(patch("nightwire.discord_bot.valid_thread", return_value=True))
         self.thread = Mock(spec=discord.Thread, id=42)

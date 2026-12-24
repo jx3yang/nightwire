@@ -1,5 +1,7 @@
 """Private Discord help. Each section fits in one ephemeral reply."""
 
+from .paths import PROJECTS
+
 # Each command name also opens its section. Keywords support discovery in autocomplete.
 GUIDES = {
     "status": (
@@ -22,8 +24,8 @@ For API credits, check [Credit grants](https://platform.openai.com/settings/orga
         "Start or resume",
         "ask sessions resume swarm",
         "folder new chat name compare review history",
-        """Start in the **private parent channel**.
-`/ask prompt:Explain the Nightwire repo name:Walkthrough` creates a named Codex thread in `~/Projects`. Reply in the thread to continue.
+        f"""Start in the **private parent channel**.
+`/ask prompt:Explain the Nightwire repo name:Walkthrough` creates a named Codex thread in `{PROJECTS}`. Reply in the thread to continue.
 `/sessions query:training` searches titles, folders and session IDs. Select a result to resume.
 `/resume session:<UUID>` uses a full local session ID. Finish any active terminal turn and exit that client first. Existing links can take you back to the same thread.
 `/swarm lead:codex strategy:review prompt:Check Nightwire tests` asks a second agent to review the lead. Use `compare` for two independent read-only answers.""",
@@ -42,7 +44,7 @@ For API credits, check [Credit grants](https://platform.openai.com/settings/orga
         "Permissions and GPU",
         "permissions gpu",
         "write read network windows cuda access approve",
-        """Use `/permissions` in a thread or `/permissions scope:codex-default` for the shared defaults. New chats and resumed sessions use automatic writes and full user access unless you chose a restriction. This can include files outside ~/Projects, networking and native Windows commands on WSL.
+        f"""Use `/permissions` in a thread or `/permissions scope:codex-default` for the shared defaults. New chats and resumed sessions use automatic writes and full user access unless you chose a restriction. This can include files outside {PROJECTS}, networking and native Windows commands on WSL.
 `/permissions mode:read` disables edits. `mode:ask` requests approval. `mode:write` enables automatic writes. Use `full_host:False` for sandboxed access. On WSL, Windows PowerShell is a separate grant for Codex and Koji. Use `windows:False` to disable it too.
 `/gpu` checks the native Windows CUDA driver or a disposable Codex shell on WSL. If it fails, compare with `nvidia-smi`.""",
     ),
@@ -91,10 +93,10 @@ Use `/sessions agent:koji`, `/resume session:<32-character ID>`, `/context` and 
         "Audio and attachments",
         "resend",
         "mermaid diagram chart latex math table formatting voice wav ffmpeg files image screenshot html browser preview uploads batch !add !send !clearfiles",
-        """Use `/resend` in a task thread to replay the last answer with current formatting and linked files. This costs no model tokens. If Discord delivery failed, Nightwire retries the saved answer first. Check `/queue` for held work.
+        f"""Use `/resend` in a task thread to replay the last answer with current formatting and linked files. This costs no model tokens. If Discord delivery failed, Nightwire retries the saved answer first. Check `/queue` for held work.
 Fenced Mermaid diagrams and display math become images. Tables adapt to fit Discord. If an upload fails, Nightwire tries text instead.
 Click **Open original** for trusted HTML on the desktop running Nightwire, including ratings and exports. **Quick preview** is sandboxed. Use `/resend` to refresh the controls.
-To receive a file on your phone, ask the agent to save it in this workspace and include a Markdown link like `[Listen](out/demo.mp3)`. Linked media and new documents arrive together as attachments. Tap **Attach file** for older documents and other file types anywhere under `~/Projects`. The bot needs **Attach Files**.
+To receive a file on your phone, ask the agent to save it in this workspace and include a Markdown link like `[Listen](out/demo.mp3)`. Linked media and new documents arrive together as attachments. Tap **Attach file** for older documents and other file types anywhere under `{PROJECTS}`. The bot needs **Attach Files**.
 In a **task thread**, send up to 10 files at once. For more, caption each group `!add`, then send `!send Review all files` without attachments. Up to 100 files or 40 MiB total, 4 MiB per PNG/JPEG. `!clearfiles` discards staged files. Larger text and binary files get temporary paths.
 Ordinary Ogg and Opus uploads arrive as files. Discord voice notes require a configured local Whisper model. Nightwire transcribes OGG or Opus notes up to 2 MiB and two minutes, then sends text to the agent.
 If a Codex tool reports `[omitted 1 audio items ...]` for a short WAV, try writing FFmpeg output to a temporary WAV file first. Wait for FFmpeg to finish before reading it. Streaming WAV headers may lack final lengths.""",

@@ -16,6 +16,7 @@ from urllib.parse import unquote
 import aiohttp
 import discord
 
+from . import paths
 from .state import UserError
 
 if os.name == "nt":
@@ -40,9 +41,9 @@ def permitted(path, root):
         return False
     if os.name == "nt" and not winfiles.supported_path(path):
         return False
-    if path.is_relative_to(Path.home() / "Projects"):
+    if path.is_relative_to(paths.projects()):
         return True
-    # Keep the original export policy for workspaces outside ~/Projects.
+    # Keep the original export policy for workspaces outside the projects folder.
     return (
         path.is_relative_to(root)
         and path.suffix[1:].lower() in _EXTENSIONS

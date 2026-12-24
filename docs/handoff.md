@@ -2,7 +2,7 @@
 
 ## Browse saved conversations
 
-Run `/sessions` in the private parent channel. Codex is the default. The list shows the five most recently updated matches per page, including sessions outside ~/Projects. Select **Next** or **Previous** to navigate. Run the command again to refresh or after five minutes of inactivity.
+Run `/sessions` in the private parent channel. Codex is the default. The list shows the five most recently updated matches per page, including sessions outside the default projects folder. Select **Next** or **Previous** to navigate. Run the command again to refresh or after five minutes of inactivity.
 
 - `/sessions query:login` searches folder names, saved titles and session IDs.
 - `/sessions agent:claude` browses Claude Code history.

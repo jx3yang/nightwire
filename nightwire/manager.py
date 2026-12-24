@@ -5,12 +5,12 @@ from contextlib import ExitStack
 from pathlib import Path
 from time import monotonic
 
+from . import paths
 from . import gpu, history, icons, koji_runner, private, runners, windows
 from .backlog import Backlog, Send
 from .config import Config
 from .history import SavedSession
 from .media import Screenshot
-from .paths import workspace
 from .power import Power
 from .previews import Previews
 from .state import PERSONAS, UNDELIVERED, UserError
@@ -90,15 +90,15 @@ class Manager(Backlog):
         return row
 
     def default_directory(self):
-        cwd = Path.home().resolve() / "Projects"
+        cwd = paths.projects()
         try:
             cwd.mkdir(exist_ok=True)
         except OSError:
             raise UserError(
-                "Could not open ~/Projects. Check the folder and permissions."
+                f"Could not open {paths.PROJECTS}. Check the folder and permissions."
             ) from None
         if not self.safe_directory(cwd):
-            raise UserError("Use a real ~/Projects folder outside Nightwire’s private state.")
+            raise UserError(f"Use a real {paths.PROJECTS} folder outside Nightwire’s private state.")
         return cwd
 
     def codex_network(self, enabled=None):
@@ -327,7 +327,7 @@ class Manager(Backlog):
                 )
 
         row = self._thread(tid)
-        scope = "~/Projects" if cwd == Path.home().resolve() / "Projects" else cwd.name
+        scope = paths.PROJECTS if cwd == paths.projects() else cwd.name
         if not row["writable"]:
             return f"**Read-only** · {scope}. Use /permissions mode:write to enable edits here."
         approval = self.access_label(row)
@@ -338,7 +338,7 @@ class Manager(Backlog):
 
     def safe_directory(self, cwd):
         return (
-            workspace(cwd)
+            paths.workspace(cwd)
             and cwd.is_dir()
             and cwd.resolve() == cwd
             and not self.state_dir.is_relative_to(cwd)
@@ -680,7 +680,7 @@ class Manager(Backlog):
             and prefs["persona"] not in ("reviewer", "architect")
         )
         # Each thread already has a single drain task. Independent sessions can
-        # share a working directory, including the general ~/Projects workspace.
+        # share a working directory, including the general projects workspace.
         try:
             while self.pending_count(tid) and not self.draining:
                 self.record(tid, "Queued")

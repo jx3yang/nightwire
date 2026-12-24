@@ -301,6 +301,7 @@ class Workflows(unittest.IsolatedAsyncioTestCase):
                 self.assertLessEqual(len(option["description"]), 100)
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
+        self.enterContext(patch("nightwire.paths.projects", return_value=Path(folder.name).resolve() / "Projects"))
         (Path(folder.name) / "Projects").mkdir()
         home = patch.object(Path, "home", return_value=Path(folder.name))
         home.start()

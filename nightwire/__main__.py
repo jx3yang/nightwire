@@ -13,7 +13,7 @@ from . import config, diagnostics, gpu, koji_runner
 from .discord_bot import create_client
 from .manager import Manager
 from .setup import setup
-from .paths import home
+from .paths import PROJECTS, home
 from .runners import executable
 from .maintenance import watch_stop
 
@@ -28,7 +28,7 @@ def doctor(path):
         agents.append("koji")
         print("koji — checkout present")
     settings = config.load(path)
-    print("New chats start in ~/Projects. Check /permissions for the saved access mode.")
+    print(f"New chats start in {PROJECTS}. Check /permissions for the saved access mode.")
     if settings.voice_model:
         from importlib.util import find_spec
 

@@ -7,7 +7,7 @@ import warnings
 from pathlib import Path
 
 from . import private
-from .paths import home
+from .paths import PROJECTS, home
 
 
 def _discord_id(label: str) -> int:
@@ -34,7 +34,7 @@ def setup(path: Path) -> None:
     guild = _discord_id("Server")
     channel = _discord_id("Channel")
     owner = _discord_id("Your user")
-    print("New chats start in ~/Projects. Mention the folder to work on in your prompt.")
+    print(f"New chats start in {PROJECTS}. Mention the folder to work on in your prompt.")
     print("New chats default to full user access. Use write:False for read-only turns.")
     lines = [
         f"guild_id = {guild}",

@@ -10,6 +10,7 @@ import discord
 
 from nightwire.discord_bot import chunks, create_client
 from nightwire.manager import Manager, UserError
+from nightwire.paths import PROJECTS
 
 
 class DiscordTests(unittest.IsolatedAsyncioTestCase):
@@ -69,7 +70,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         await self.command("ask")(self.interaction, "hi", topic="Login")
         self.assertEqual(
             self.channel.create_thread.await_args.kwargs["name"],
-            "Codex · ~/Projects · Login",
+            f"Codex · {PROJECTS} · Login",
         )
 
     async def test_invalid_name_before_creation(self):
@@ -240,6 +241,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
     async def test_resend_media_in_work_directory(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.enterContext(patch.object(Path, "home", return_value=root))
+        self.enterContext(patch("nightwire.paths.projects", return_value=root / "Projects"))
         root = root / "Projects"
         clip = root / "project/.work/design-check.wav"
         clip.parent.mkdir(parents=True)

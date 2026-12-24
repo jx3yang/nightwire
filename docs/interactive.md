@@ -1,6 +1,6 @@
 # Answer questions and approve work from Discord
 
-New conversations start in `~/Projects` with automatic edits and full host access by default. For a read-only conversation, use `/ask write:False`. Check `/permissions` before sending instructions.
+New conversations start in `C:\Projects` on Windows and `~/Projects` on Linux and macOS with automatic edits and full host access by default. For a read-only conversation, use `/ask write:False`. Check `/permissions` before sending instructions.
 
 When the agent sends a structured question, pick one of the displayed choices. Each question can have up to 25 choices. When labels are long, Nightwire shows the full text with numbered buttons. Nightwire waits until you answer or the turn ends. Use `/board inbox:True` to find pending questions. Plain text cannot grant approval. In a live solo Codex thread it waits until all questions are answered and any required edits approved. Nightwire then sends eligible replies in order to the active turn or its continuation. Use `/queue prompt:…` for an independent turn. The interactive clients decline unsupported requests, including multi-select, free text and Codex questions marked secret. Never put credentials in Discord.
 

@@ -26,7 +26,7 @@ Only the configured owner can issue these commands in the private channel or its
 
 ## Let Nightwire edit itself
 
-If Nightwire is under `~/Projects`, open a writable chat with `/ask prompt:Explain how Nightwire handles /help`. Use `/ship` in that thread. Review the approval request. A completed turn triggers deployment even if the answer says no files changed. An agent error, cancellation, failed answer delivery or another active turn failing during the drain cancels the update. Stop the edit with `/stop` before completion to cancel.
+If Nightwire is under the default projects folder, open a writable chat with `/ask prompt:Explain how Nightwire handles /help`. Use `/ship` in that thread. Review the approval request. A completed turn triggers deployment even if the answer says no files changed. An agent error, cancellation, failed answer delivery or another active turn failing during the drain cancels the update. Stop the edit with `/stop` before completion to cancel.
 
 **Only deploy trusted code.** The launcher uses a private copy of supervisor.py and releases.py. It builds a separate environment and runs tests with a temporary home and filtered environment. Code and tests still run as your OS user and can access that user’s files. A release includes Python application and test modules, the two launcher modules and pyproject.toml. Updating the running launcher itself requires a local stop and `./start --refresh-launcher --refresh` from a trusted checkout.
 

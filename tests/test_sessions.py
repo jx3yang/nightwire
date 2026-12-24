@@ -10,6 +10,7 @@ from uuid import uuid4
 import discord
 
 from nightwire.config import Config
+from nightwire.paths import PROJECTS
 from nightwire.discord_bot import create_client
 from nightwire.manager import Manager, UserError
 
@@ -22,6 +23,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         env = patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
         env.start()
         self.addCleanup(env.stop)
+        self.enterContext(patch("nightwire.paths.projects", return_value=self.home / "Projects"))
         self.app = self.home / "app"
         self.app.mkdir()
         self.other = self.home / "other"
@@ -459,7 +461,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Read-only", self.i.edit_original_response.await_args.kwargs["content"])
         self.manager.tune(4, model="demo", notify=True)
         await self.permissions(self.i, "write")
-        self.assertIn("~/Projects", self.i.edit_original_response.await_args.kwargs["content"])
+        self.assertIn(PROJECTS, self.i.edit_original_response.await_args.kwargs["content"])
         cfg = self.manager.config
         await self.manager.close()
         self.manager = Manager(cfg, self.storage / "db")

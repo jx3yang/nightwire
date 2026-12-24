@@ -42,7 +42,7 @@ Older documents and all other file types get an owner-only **Attach file** butto
 
 On Windows, use a relative link like `[Report](out/my%20report.pdf)` or an absolute path with a drive letter. UNC links must stay in the authorized workspace. Nightwire excludes junctions, alternate data streams, device names and WSL shares.
 
-Enable **Attach Files** for the bot. If a file exceeds the server limit, ask for a compressed version. Any file type under `~/Projects` can be linked, including hidden files, extensionless files and files in sibling projects. Relative links start at the thread’s working directory. Absolute paths and `~/Projects/…` links also work. Outside that tree, only the original workspace’s visible media, supported documents, text, Markdown and ZIP files are eligible. Symlinks, hard links, empty files, external URLs and code samples are excluded. Progress updates and prompts never trigger uploads.
+Enable **Attach Files** for the bot. If a file exceeds the server limit, ask for a compressed version. Any file type under the default projects folder can be linked, including hidden files, extensionless files and files in sibling projects. Relative links start at the thread’s working directory. Absolute paths and `~/Projects/…` links also work. Outside that tree, only the original workspace’s visible media, supported documents, text, Markdown and ZIP files are eligible. Symlinks, hard links, empty files, external URLs and code samples are excluded. Progress updates and prompts never trigger uploads.
 
 ## Sending files
 
