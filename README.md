@@ -23,7 +23,7 @@ For a local diagnostic summary without connecting to Discord, run this from the 
 python3 -I -B .agents/skills/nightwire-debug/scripts/check.py
 ```
 
-See the [native Windows migration plan](docs/windows-migration.md) for host preparation, compatibility checks and rollback. The current controller still requires Linux or macOS.
+Windows is the primary host. See the [Windows migration guide](docs/windows-migration.md) for prerequisites and cutover. **If another installation serves this token, keep it running during preparation. Wait until cutover to install the logon task or start the Windows worker.**
 
 ## Connect Discord once
 
@@ -31,7 +31,33 @@ See the [native Windows migration plan](docs/windows-migration.md) for host prep
 2. In **Installation**, use **Guild Install** with the `bot` and `applications.commands` scopes. Install it in a server you control using the install link. [Discord setup guide](https://docs.discord.com/developers/quick-start/getting-started)
 3. Make a private **text channel**. Deny **View Channel** to `@everyone`. Give only yourself and the bot access. Allow **View Channel**, **Send Messages**, **Read Message History**, **Create Public Threads**, and **Send Messages in Threads**. Optionally allow **Attach Files** for long Markdown answers. No administrator permission is needed. Nightwire checks the default role's visibility. **Anyone who can view this channel, including server admins, can read its threads.**
 4. Enable Discord **User Settings → Advanced → Developer Mode**. Right-click the server, channel, and your own account to copy their respective IDs.
-5. On the machine with your signed-in CLIs, run the following once.
+5. Sign in to the native CLI under the Windows account that will run Nightwire. From the checkout, use PowerShell with Python 3.11+ and Git for Windows.
+
+```powershell
+.\windows.ps1 setup
+.\windows.ps1 doctor
+```
+
+Setup creates a virtual environment and prompts for three IDs and the token. It stores private configuration, credentials, SQLite state, logs and releases under `%LOCALAPPDATA%\Nightwire`. Doctor checks local configuration. Neither connects Discord. If PowerShell blocks local scripts, use `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\windows.ps1 doctor` with the desired action.
+
+### Start on Windows
+
+For a new installation or after the old worker has stopped, run the following from the same checkout.
+
+```powershell
+.\windows.ps1 install
+.\windows.ps1 start
+.\windows.ps1 status
+.\windows.ps1 logs
+```
+
+Installation registers a per-user logon task. Start runs it now. Keep the checkout and its virtual environment in place. The task runs while signed in, including when the desktop is locked. Use `stop`, `restart` or `uninstall` with the same script. Uninstall removes the task and retains your data. For an interactive console use `foreground` with the task stopped.
+
+The supervisor builds a tested snapshot on first launch. Discord's owner controls stage updates and roll back to the previous healthy release. To replace the frozen launcher after an upgrade, stop the task, run `.\windows.ps1 refresh-launcher`, then start the task. The launcher and the worker release are separate.
+
+Native Codex and Claude use Windows executables on PATH. Restricted Codex turns use the Windows sandbox backend selected in your Codex config, defaulting to the unelevated backend when unset. This does not change your CLI config. The WSL PowerShell bridge is inactive. Use `full_host:False` to restrict a writable thread, or `mode:read` to disable edits. The `windows` switch applies only to WSL. On Windows, `/gpu` checks CUDA on the host. Koji requires a POSIX host. Nightwire leaves those sessions in place and never starts WSL to run them.
+
+### Start on Linux or macOS
 
 ```sh
 cd ~/Projects/nightwire
@@ -71,12 +97,12 @@ Check `/permissions` inside a thread or `/permissions scope:codex-default` for s
 | `/permissions mode:write` | Automatic edits. Full host is the default. |
 | `/permissions mode:ask` | Approve each writable turn, including live follow-ups. Restricted Claude asks about individual file edits. |
 | `/permissions mode:read` | Keep the thread read-only. |
-| `/permissions full_host:False` | Restrict the agent. Windows PowerShell remains a separate grant for Codex and Koji. |
+| `/permissions full_host:False` | Restrict the agent. On WSL, Windows PowerShell remains a separate grant for Codex and Koji. |
 | `/permissions windows:False` | Disable Windows access and native full host on WSL. |
 
 Use `/permissions scope:codex-default mode:read` to change the default. It also updates idle writable threads without an individual override. Existing read-only threads remain read-only. Busy threads may be skipped. Use `write:False` for an individual new chat or resume. Compare mode, reviewers and architects remain read-only.
 
-New installations enable network access for writable turns. Existing network preferences survive updates, including offline settings. Change this with `/permissions scope:codex-default network:True` or `network:False`. Disabling network access restricts the Linux shell. Windows PowerShell can still access the network if separately enabled. Active turns keep their original settings.
+New installations enable network access for writable turns. Existing network preferences survive updates, including offline settings. Change this with `/permissions scope:codex-default network:True` or `network:False`. Disabling network access restricts the agent shell. On WSL, Windows PowerShell can still access the network if separately enabled. Active turns keep their original settings.
 
 Nightwire mentions you at the start of each final answer by default. Use `/tune notify:False` to mute a thread or `/tune notify:True` to include failures and decisions.
 
@@ -196,7 +222,7 @@ Nightwire automatically requests that the host stay awake while agents are worki
 | `/health` | Shows the power request, last history scan, number of recovered messages and threads needing a retry. |
 | `/recover` | Checks linked threads for missed owner replies immediately. |
 
-Windows under WSL uses [SetThreadExecutionState](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate) through Windows PowerShell. Native Linux uses systemd-inhibit and macOS uses caffeinate. Leave the lid open. Closing it, selecting sleep or a low battery can still suspend the computer. A sleeping machine cannot wake itself in response to Discord. Pending decisions remain open while the turn is active. See [timeouts and limits](docs/limits.md) for individual operation deadlines.
+Native Windows calls SetThreadExecutionState directly on the worker event loop. Windows under WSL uses [SetThreadExecutionState](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate) through Windows PowerShell. Native Linux uses systemd-inhibit and macOS uses caffeinate. Leave the lid open. Closing it, selecting sleep or a low battery can still suspend the computer. A sleeping machine cannot wake itself in response to Discord. Pending decisions remain open while the turn is active. See [timeouts and limits](docs/limits.md) for individual operation deadlines.
 
 Nightwire checks private thread history on startup, after reconnects, on detecting a sleep gap and about once a minute. It can recover normal owner messages and supported attachments that Discord still retains. It cannot reconstruct offline slash commands or button clicks. On first installation of this feature, tracking starts at startup so old messages cannot unexpectedly execute. See [recovery behavior](docs/maintenance.md#recovering-missed-replies).
 
@@ -235,4 +261,4 @@ In full-host mode Codex uses `danger-full-access` and loads normal CLI configura
 
 ## Checks
 
-Run `.venv/bin/python -m unittest discover -v` for offline tests. If no slash commands appear, check the server ID and guild installation. If ordinary replies fail, check [Message Content Intent](https://docs.discord.com/developers/events/gateway#message-content-intent). If an agent fails, verify the CLI version and local login under the service account, check the repo path and use /reset if the session history was removed.
+Run `.venv\Scripts\python.exe -X utf8 -m unittest discover -v` on Windows or `.venv/bin/python -m unittest discover -v` on POSIX for offline tests. If no slash commands appear, check the server ID and guild installation. If ordinary replies fail, check [Message Content Intent](https://docs.discord.com/developers/events/gateway#message-content-intent). If an agent fails, verify the CLI version and local login under the service account, check the repo path and use /reset if the session history was removed.

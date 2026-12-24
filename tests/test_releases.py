@@ -70,7 +70,7 @@ class TestEnv(unittest.TestCase):
         (self.source / "nightwire/fresh.py").write_text("version=3")
         self.assertEqual((release / "nightwire/fresh.py").read_text(), "version=2")
         subprocess.run(
-            [release / ".venv/bin/python", "-m", "nightwire", "--help"], cwd=release, check=True
+            [releases.interpreter(release), "-m", "nightwire", "--help"], cwd=release, check=True
         )
 
     @unittest.skipIf(os.getenv("NIGHTWIRE_BUILD_TEST"), "A release must not build a nested release")
@@ -102,7 +102,14 @@ class TestEnv(unittest.TestCase):
 
     def test_symlink_rejected(self):
         self.output.mkdir()
-        (self.source / "nightwire/link.py").symlink_to(self.source / "supervisor.py")
+        if os.name == "nt":
+            # A junction needs no elevated symlink privilege.
+            (self.source / "package").mkdir()
+            (self.source / "package/link.py").touch()
+            subprocess.run(["cmd", "/c", "mklink", "/J", self.source / "nightwire/link",
+                            self.source / "package"], check=True, stdout=subprocess.DEVNULL)
+        else:
+            (self.source / "nightwire/link.py").symlink_to(self.source / "supervisor.py")
         with self.assertRaisesRegex(releases.BuildError, "Symlinks"):
             releases._snapshot(self.source, self.output, "local")
 

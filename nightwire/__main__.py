@@ -2,7 +2,6 @@ import argparse
 import asyncio
 import logging
 import os
-import shutil
 import signal
 import sys
 from pathlib import Path
@@ -14,14 +13,17 @@ from . import config, diagnostics, gpu, koji_runner
 from .discord_bot import create_client
 from .manager import Manager
 from .setup import setup
+from .paths import home
+from .runners import executable
+from .maintenance import watch_stop
 
-DEFAULT = Path.home() / ".config/nightwire/config.toml"
+DEFAULT = home() / "config.toml"
 
 
 def doctor(path):
-    agents = [name for name in ("codex", "claude") if shutil.which(name)]
+    agents = [name for name in ("codex", "claude") if executable(name)]
     for name in ("codex", "claude"):
-        print(f"{name} — {shutil.which(name) or 'missing'}")
+        print(f"{name} — {executable(name) or 'missing'}")
     if koji_runner.installed():
         agents.append("koji")
         print("koji — checkout present")
@@ -62,7 +64,10 @@ async def serve(path):
     settings = config.load(path)
     token = config.token(path)
     loop = asyncio.get_running_loop()
-    loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
+    if os.name == "nt":
+        watch_stop(asyncio.current_task())
+    else:
+        loop.add_signal_handler(signal.SIGTERM, asyncio.current_task().cancel)
     started = loop.time()
     for attempt in range(3):
         manager = Manager(settings, path.with_name("sessions.sqlite"))

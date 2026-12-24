@@ -12,10 +12,12 @@ from .runners import (
     Commentary,
     RunnerError,
     _command,
+    _finish,
     _progress,
     _session_id,
     _spawn,
-    _stop,
+    environment,
+    windows_sandbox,
 )
 
 Ask = Callable[[str, list[str]], Awaitable[str | None]]
@@ -411,10 +413,14 @@ async def run(
         if writable and confirm_writes:
             question = "Allow Codex to run commands and edit this workspace for this entire turn?"
             if full_host:
-                question = "Allow unrestricted Linux and Windows user access, including files outside this project and internet access, for this entire turn?"
+                host = "Windows" if os.name == "nt" else "Linux and Windows"
+                question = (
+                    f"Allow unrestricted {host} user access, including files outside this project "
+                    "and internet access, for this entire turn?"
+                )
             elif network:
                 question += " This includes internet access."
-            if windows_access and not full_host:
+            if os.name != "nt" and windows_access and not full_host:
                 question += (
                     " Includes Windows PowerShell as your Windows user, outside the Linux sandbox."
                 )
@@ -424,6 +430,7 @@ async def run(
                 raise RunnerError("Writable turn declined.")
         args = [
             "codex",
+            *(windows_sandbox() if os.name == "nt" and not full_host else []),
             *(
                 []
                 if full_host
@@ -438,11 +445,10 @@ async def run(
         args[args.index("--tools") + 1] += ",AskUserQuestion"
         args[args.index("--permission-mode") + 1] = "default"
         args.extend(["--input-format", "stream-json", "--permission-prompt-tool", "stdio"])
-    env = {key: os.environ[key] for key in ("HOME", "LANG", "LC_ALL") if key in os.environ}
-    env["PATH"] = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p)) or os.defpath
+    env = environment()
     if agent == "codex":
         gpu.configure(env)
-    if agent == "codex" and writable and windows_access:
+    if os.name != "nt" and agent == "codex" and writable and windows_access:
         windows.configure(args, env, cwd, full_host=full_host)
     try:
         proc, lifetime = await _spawn(args, cwd, env)
@@ -465,9 +471,4 @@ async def run(
             ) from exc
         raise RunnerError(f"Unexpected {agent} interactive protocol response.") from exc
     finally:
-        try:
-            if proc.returncode is None or not proc.stdout.at_eof():
-                await _stop(proc)
-        finally:
-            if lifetime is not None:
-                os.close(lifetime)
+        await _finish(proc, lifetime)

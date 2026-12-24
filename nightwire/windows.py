@@ -38,12 +38,19 @@ if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }
 """
 
 
+NATIVE = os.name == "nt"
+
+
 def is_wsl():
+    if NATIVE:
+        return False
     return "microsoft" in platform.release().lower() or bool(os.environ.get("WSL_DISTRO_NAME"))
 
 
 def configure(args, env, cwd, *, full_host=False):
     """Register only for this Codex process. No persistent Codex config edits."""
+    if NATIVE:
+        return
     for key in ("WSL_INTEROP", "WSL_DISTRO_NAME"):
         if os.environ.get(key):
             env[key] = os.environ[key]

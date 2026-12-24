@@ -4,13 +4,12 @@ import asyncio
 import json
 import logging
 import os
-import shutil
 import time
 from pathlib import Path
 
 import discord
 
-from . import koji_runner
+from . import koji_runner, runners
 from .state import UserError
 
 log = logging.getLogger(__name__)
@@ -22,6 +21,23 @@ ACTIONS = {
     "rollback": "Rollback",
     "recovery": "Crash recovery",
 }
+
+
+def watch_stop(task):
+    """Windows TerminateProcess cannot deliver an asyncio cancellation."""
+    if control := os.getenv("NIGHTWIRE_CONTROL"):
+        marker = Path(control) / "stop"
+        loop = task.get_loop()
+
+        def check():
+            if task.done():
+                return
+            if marker.exists():
+                task.cancel()
+            else:
+                loop.call_later(0.25, check)
+
+        check()
 
 
 class Maintenance:
@@ -72,7 +88,7 @@ class Maintenance:
         seconds = int(time.monotonic() - self.started)
         live = "supervised" if self.control else "standalone"
         db = "OK" if manager.db.execute("SELECT 1").fetchone()[0] == 1 else "error"
-        available = [a for a in ("codex", "claude") if shutil.which(a)]
+        available = [a for a in ("codex", "claude") if runners.executable(a)]
         if koji_runner.installed():
             available.append("koji")
         agents = ", ".join(available) or "none found"

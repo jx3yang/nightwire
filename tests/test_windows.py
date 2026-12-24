@@ -22,6 +22,7 @@ class WindowsTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.m.close)
         self.m.bind(4, "codex", self.root)
         self.enterContext(patch("nightwire.windows.is_wsl", return_value=False))
+        self.enterContext(patch.object(windows, "NATIVE", False))
         self.host = self.enterContext(patch("nightwire.windows.probe", return_value=True))
 
     async def test_failed_probe_and_queue_never_enable(self):
@@ -103,6 +104,20 @@ class WindowsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results[1]["tools"], [windows.TOOL])
         self.assertTrue(results[2]["isError"])
 
+    @patch.object(windows, "NATIVE", True)
+    async def test_native_permissions_do_not_enable_a_bridge(self):
+        with self.assertRaisesRegex(UserError, "full_host"):
+            await self.m.set_windows(None, True)
+        self.host.assert_not_called()
+        self.m.set_full_host(4, False)
+        with patch("nightwire.runners.run", return_value=("existing", "ok")) as run:
+            await self.m.reply(4, "work", AsyncMock())
+            await self.m.tasks[4]
+            self.assertFalse(run.await_args.kwargs.get("windows_access"))
+            self.assertFalse(run.await_args.kwargs.get("full_host"))
+            self.assertNotIn("nightwire_windows", run.await_args.args[2])
+
+    @unittest.skipIf(os.name == "nt", "WSL executable fixture")
     async def test_process_isolation_and_output_bound(self):
         fake = self.root / "powershell.exe"
         fake.write_text(f"""#!{sys.executable}

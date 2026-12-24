@@ -5,11 +5,12 @@ from contextlib import ExitStack
 from pathlib import Path
 from time import monotonic
 
-from . import gpu, history, icons, koji_runner, runners, windows
+from . import gpu, history, icons, koji_runner, private, runners, windows
 from .backlog import Backlog, Send
 from .config import Config
 from .history import SavedSession
 from .media import Screenshot
+from .paths import workspace
 from .power import Power
 from .previews import Previews
 from .state import PERSONAS, UNDELIVERED, UserError
@@ -30,6 +31,8 @@ class Manager(Backlog):
     def __init__(self, config: Config, database: Path):
         self.config = config
         self.state_dir = database.resolve().parent
+        if windows.NATIVE and database.exists() and not private.is_private(database):
+            raise ValueError("Unsafe session database or file permissions.")
         database.touch(mode=0o600, exist_ok=True)
         self.db = sqlite3.connect(database, isolation_level=None)
         self.db.row_factory = sqlite3.Row
@@ -163,6 +166,8 @@ class Manager(Backlog):
             )
 
     def codex_windows(self, tid=None):
+        if windows.NATIVE:
+            return False
         # An empty thread ID represents the owner default. Explicit denials take precedence.
         row = self.db.execute(
             """SELECT enabled FROM windows_access WHERE owner=? AND guild=? AND channel=?
@@ -172,7 +177,11 @@ class Manager(Backlog):
         return bool(row[0]) if row else windows.is_wsl()
 
     async def set_windows(self, tid, enabled):
-
+        if windows.NATIVE:
+            raise UserError(
+                "Windows is the native host. Use full_host:False for sandboxed access "
+                "or mode:read to disable edits."
+            )
         if enabled and not await windows.probe():
             raise UserError(
                 "Windows PowerShell did not respond. Check WSL interop in the terminal that launches Nightwire. Settings unchanged."
@@ -279,7 +288,8 @@ class Manager(Backlog):
             host = (
                 self.active_windows[tid] if tid in self.active_windows else self.codex_windows(tid)
             )
-            label += " · Windows on" if host else " · Windows off"
+            if not windows.NATIVE:
+                label += " · Windows on" if host else " · Windows off"
             full = self.active_full_host.get(tid)
             if full is None:
                 full = self.native_host(tid, network, host)
@@ -328,7 +338,7 @@ class Manager(Backlog):
 
     def safe_directory(self, cwd):
         return (
-            cwd.is_absolute()
+            workspace(cwd)
             and cwd.is_dir()
             and cwd.resolve() == cwd
             and not self.state_dir.is_relative_to(cwd)

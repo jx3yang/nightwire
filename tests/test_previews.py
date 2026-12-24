@@ -1,4 +1,5 @@
 import asyncio
+import os
 import re
 import unittest
 from pathlib import Path
@@ -74,6 +75,14 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
 
     def test_windows_desktop_receives_literal_path(self):
         path = self.root / "report $test [1] 'demo'.html"
+        if os.name == "nt":
+            path.write_text("report")
+            with patch("os.startfile") as launch:
+                open_original(path)
+                launch.assert_called_once_with(path)
+                with self.assertRaises(OSError):
+                    open_original(self.root / "test.exe")
+            return
         target = b"\\\\wsl.localhost\\Ubuntu\\report $test [1] 'demo'.html"
         with (
             patch("platform.release", return_value="microsoft-WSL2"),
@@ -110,16 +119,26 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
         (self.root / "assets/style.css").write_text("body {}")
         (self.root / "other.html").write_text("private")
         (self.root / ".secret.js").write_text("private")
-        (self.root / "swap.js").symlink_to("other.html")
+        if os.name == "nt":
+            (self.root / "swap.js").hardlink_to(self.root / "other.html")
+        else:
+            (self.root / "swap.js").symlink_to("other.html")
         async with self.client.get(url + "assets/style.css") as response:
             self.assertEqual(await response.text(), "body {}")
         for suffix in ["other.html", ".secret.js", "swap.js", "assets/", "../", "/etc/file.js"]:
             async with self.client.get(url + suffix) as response:
                 self.assertEqual(response.status, 404, suffix)
+        if os.name == "nt":
+            for asset in ["%5Cother.js", "C:out.js", "out:stream.js", "%5C%5Cwsl$%5Cexample%5Cout.js"]:
+                async with self.client.get(url + asset) as response:
+                    self.assertEqual(response.status, 404, asset)
         async with self.client.get(url, headers={"Host": "attacker.invalid"}) as response:
             self.assertEqual(response.status, 404)
         self.path.unlink()
-        self.path.symlink_to("other.html")
+        if os.name == "nt":
+            self.path.hardlink_to(self.root / "other.html")
+        else:
+            self.path.symlink_to("other.html")
         async with self.client.get(url) as response:
             self.assertEqual(response.status, 404)
 

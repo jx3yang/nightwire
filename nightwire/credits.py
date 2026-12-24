@@ -3,12 +3,12 @@
 import asyncio
 import json
 import os
-import stat
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 import aiohttp
 
+from .private import open_read
 from .state import UserError
 
 GRANTS = "[Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants)"
@@ -63,14 +63,8 @@ def grant(manager):
 
 
 def _credential(path):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
-        info = os.fstat(f.fileno())
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.getuid()
-            or info.st_mode & 0o077
-            or info.st_size > 4096
-        ):
+    with open_read(path) as f:
+        if os.fstat(f.fileno()).st_size > 4096:
             raise ValueError
         key = f.read(4097).decode("ascii").strip()
         if not key or not key.isprintable() or " " in key:

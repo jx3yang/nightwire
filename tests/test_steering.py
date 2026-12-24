@@ -17,6 +17,7 @@ from nightwire.controls import Card
 from nightwire.discord_bot import create_client
 from nightwire.manager import Manager
 from nightwire.media import Screenshot
+from tests.cli import fake_cli
 
 SID = "0199a213-81c0-7800-8aa1-bbab2a035a53"
 
@@ -65,11 +66,14 @@ if text!='initial':
 
 class SteeringTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        fake_cli(self)
         self.state_folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
-        self.enterContext(patch.dict(os.environ, HOME=str(self.root), PATH=str(self.root)))
+        self.enterContext(
+            patch.dict(os.environ, HOME=str(self.root), USERPROFILE=str(self.root), PATH=str(self.root))
+        )
         self.config = Config(1, 2, 3, codex_steering=True)
         self.m = Manager(self.config, self.state_folder / "db")
         self.m.bind(4, "codex", self.root, session=SID, mode="read")
@@ -567,7 +571,8 @@ out(method='turn/completed',params=dict(threadId=sid,turn=dict(id='continuation'
     async def write_decision(self, choice):
         await self.m.terminate(4)
         self.m.codex_network(False)
-        await self.m.set_windows(None, False)
+        if os.name != "nt":
+            await self.m.set_windows(None, False)
         self.m.bind(4, "codex", self.root, session=SID, mode="ask")
 
         async def decide(*args):

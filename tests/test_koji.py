@@ -14,6 +14,19 @@ from nightwire.runners import RunnerError
 SID = "ac" * 16
 
 
+@unittest.skipUnless(os.name == "nt", "Native Windows only")
+class NativeKojiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_no_implicit_bridge_or_replacement_session(self):
+        self.assertFalse(koji_runner.installed())
+        with patch("nightwire.runners._spawn") as spawn:
+            with self.assertRaisesRegex(RunnerError, "POSIX"):
+                await koji_runner.run(
+                    "koji", Path.cwd(), "hi", SID, AsyncMock(), writable=False, ask=AsyncMock()
+                )
+            spawn.assert_not_awaited()
+
+
+@unittest.skipIf(os.name == "nt", "Koji requires a POSIX host")
 class KojiTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.state_folder = Path(self.enterContext(TemporaryDirectory())).resolve()

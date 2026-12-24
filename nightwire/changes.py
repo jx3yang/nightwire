@@ -3,13 +3,14 @@
 import asyncio
 import os
 
+from .runners import _finish, _spawn, environment
 from .state import UserError
 
 
 async def changes(cwd):
     proc = None
     try:
-        proc = await asyncio.create_subprocess_exec(
+        args = [
             "git",
             "--no-optional-locks",
             "-c",
@@ -21,16 +22,11 @@ async def changes(cwd):
             "--ignore-submodules=all",
             "--",
             ".",
-            cwd=cwd,
-            env={
-                "PATH": os.defpath,
-                "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_CONFIG_GLOBAL": os.devnull,
-                "GIT_TERMINAL_PROMPT": "0",
-            },
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
+        ]
+        env = environment() if os.name == "nt" else {"PATH": os.defpath}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
+        proc, lifetime = await _spawn(args, cwd, env)
+        proc.stdin.close()
         async with asyncio.timeout(8):
             data = bytearray()
             while len(data) < 1700:
@@ -43,12 +39,8 @@ async def changes(cwd):
     except (OSError, TimeoutError):
         raise UserError("Couldn't read Git status. Check Git and the project directory.") from None
     finally:
-        if proc and proc.returncode is None:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-            await proc.communicate()
+        if proc:
+            await _finish(proc, lifetime)
     text = data.decode("utf-8", "replace").replace("`", "ˋ")
     suffix = "\n… truncated" if len(data) == 1700 else ""
     return f"**Working tree** · includes pre-existing changes\n```\n{text.rstrip()}{suffix}\n```"

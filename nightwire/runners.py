@@ -4,8 +4,11 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import signal
+import subprocess
 import sys
+import tomllib
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from pathlib import Path
@@ -13,6 +16,7 @@ from uuid import UUID
 
 from . import gpu, history, windows
 from .media import ImagePaths, claude_content, image_paths
+from .paths import workspace
 
 
 class Commentary(str):
@@ -142,24 +146,91 @@ def _progress(event: dict) -> str | None:
 def environment():
     # A relative PATH entry could run an executable supplied by the project.
     paths = os.environ.get("PATH", os.defpath).split(os.pathsep)
-    env = {k: os.environ[k] for k in ("HOME", "LANG", "LC_ALL") if k in os.environ}
-    env["PATH"] = os.pathsep.join(p for p in paths if os.path.isabs(p)) or os.defpath
+    keys = ["HOME", "LANG", "LC_ALL"]
+    if os.name == "nt":
+        keys.extend(
+            "SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC PATHEXT USERPROFILE HOMEDRIVE HOMEPATH "
+            "USERNAME USERDOMAIN APPDATA LOCALAPPDATA PROGRAMDATA PROGRAMFILES PROGRAMFILES(X86) "
+            "PROGRAMW6432 TEMP TMP PROCESSOR_ARCHITECTURE NUMBER_OF_PROCESSORS PSMODULEPATH".split()
+        )
+    env = {k: os.environ[k] for k in keys if k in os.environ}
+    env["PATH"] = os.pathsep.join(p for p in paths if workspace(Path(p)))
+    if os.name != "nt":
+        env["PATH"] = env["PATH"] or os.defpath
     return env
+
+
+def executable(name):
+    """Resolve native binaries without searching the current directory or invoking cmd."""
+    paths = environment()["PATH"]
+    if os.name != "nt":
+        return shutil.which(name, path=paths)
+    for directory in paths.split(os.pathsep):
+        if not directory:
+            continue
+        binary = Path(directory) / (name + ".exe")
+        if name == "codex":
+            # WinGet may expose a .cmd alias. The packaged binary requires its original name.
+            manifest = binary.with_name("codex-package.json")
+            if manifest.is_file():
+                try:
+                    entry = json.loads(manifest.read_text(encoding="utf-8-sig"))["entrypoint"]
+                    if Path(entry).name != entry or not entry.lower().endswith(".exe"):
+                        return None
+                    binary = binary.with_name(entry)
+                except (ValueError, OSError, KeyError, TypeError):
+                    return None
+        if binary.is_file():
+            return str(binary)
+    return None
+
+
+def windows_sandbox():
+    # Without a Windows backend, even workspace-write can negotiate read-only.
+    # Restricted exec ignores user config, so carry over only the backend name.
+    try:
+        with (Path.home() / ".codex/config.toml").open("rb") as stream:
+            settings = tomllib.load(stream).get("windows", {})
+    except FileNotFoundError:
+        settings = {}
+    except (ValueError, OSError):
+        raise RunnerError("Check the Windows sandbox in your Codex config.") from None
+    backend = settings.get("sandbox", "unelevated") if isinstance(settings, dict) else None
+    if backend not in ("unelevated", "elevated"):
+        raise RunnerError("Check the Windows sandbox in your Codex config.")
+    return ["-c", f'windows.sandbox="{backend}"']
+
+
+def _native_args(args):
+    if Path(args[0]).is_absolute():
+        return args
+    binary = executable(args[0])
+    if not binary:
+        raise FileNotFoundError(args[0])
+    return [binary, *args[1:]]
 
 
 async def _spawn(args, cwd, env):
     reader = writer = None
+    options = {}
     try:
-        if os.getenv("NIGHTWIRE_CONTROL"):
+        if os.name == "nt":
+            from .winjob import Job
+
+            writer = Job()
+            args = writer.command(_native_args(args))
+            options["creationflags"] = subprocess.CREATE_NO_WINDOW
+        elif os.getenv("NIGHTWIRE_CONTROL"):
             reader, writer = os.pipe()
             guard = Path(__file__).with_name("guard.py").resolve()
             args = [sys.executable, "-I", "-S", str(guard), str(reader), *args]
+            options["pass_fds"] = (reader,)
         proc = await asyncio.create_subprocess_exec(
             *args,
             cwd=cwd,
             env=env,
-            start_new_session=True,
-            pass_fds=(reader,) if reader is not None else (),
+            start_new_session=os.name != "nt",
+            **options,
             limit=8 * 1024 * 1024,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -167,19 +238,36 @@ async def _spawn(args, cwd, env):
         )
         return proc, writer
     except BaseException:
-        if writer is not None:
-            os.close(writer)
+        _close(writer)
         raise
     finally:
         if reader is not None:
             os.close(reader)
 
 
-async def _stop(proc: asyncio.subprocess.Process) -> None:
+def _close(lifetime):
+    if os.name == "nt" and lifetime is not None:
+        lifetime.close()
+    elif lifetime is not None:
+        os.close(lifetime)
+
+
+async def _stop(proc: asyncio.subprocess.Process, lifetime) -> None:
     # Kill descendants too, including children that inherited the stdout pipe.
-    with suppress(ProcessLookupError):
-        os.killpg(proc.pid, signal.SIGKILL)
+    if os.name == "nt":
+        await lifetime.stop()
+    else:
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
     await proc.communicate()
+
+
+async def _finish(proc, lifetime):
+    try:
+        if proc.returncode is None or not proc.stdout.at_eof():
+            await _stop(proc, lifetime)
+    finally:
+        _close(lifetime)
 
 
 async def run(
@@ -201,6 +289,8 @@ async def run(
     if full_host and not (writable and network and (windows_access or not windows.is_wsl())):
         raise RunnerError("Full host requires writes, network, and Windows access on WSL.")
     args = _command(agent, session, writable, model=model, effort=effort, full_host=full_host)
+    if os.name == "nt" and agent == "codex" and not full_host:
+        args[2:2] = windows_sandbox()
     if agent == "codex" and writable and not full_host:
         args[2:2] = ["-c", f"sandbox_workspace_write.network_access={str(network).lower()}"]
     if image_path:
@@ -220,7 +310,7 @@ async def run(
     env = environment()
     if agent == "codex":
         gpu.configure(env)
-    if (agent == "codex" or full_host) and writable and windows_access:
+    if os.name != "nt" and (agent == "codex" or full_host) and writable and windows_access:
         windows.configure(args, env, cwd, full_host=full_host)
     try:
         proc, lifetime = await _spawn(args, cwd, env)
@@ -275,12 +365,7 @@ async def run(
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise RunnerError(f"Unexpected {agent} CLI output. Check the installed version.") from exc
     finally:
-        try:
-            if proc.returncode is None or not proc.stdout.at_eof():
-                await _stop(proc)
-        finally:
-            if lifetime is not None:
-                os.close(lifetime)
+        await _finish(proc, lifetime)
 
     if code or not complete or not isinstance(answer, str) or not answer.strip():
         raise failure

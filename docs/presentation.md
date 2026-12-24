@@ -24,7 +24,7 @@ Replay uses the text Discord retained, so earlier formatting changes may remain.
 
 ## Opening HTML on your computer
 
-For a trusted report such as `[Report](out/report.html)`, click **Open original**. This owner-only button opens the actual file on the desktop running Nightwire, even if you click from another device. On WSL, Nightwire asks Windows to open the file with its default HTML application. Windows interop must be available. Nightwire adds no browser restrictions to the original, so local media, ratings and exports behave as they do when opening that file manually. Normal browser rules for local files still apply.
+For a trusted report such as `[Report](out/report.html)`, click **Open original**. This owner-only button opens the actual file on the desktop running Nightwire, even if you click from another device. On native Windows, Nightwire opens the file with the default HTML application. On WSL, Nightwire asks Windows to open the file with its default HTML application. Windows interop must be available. Nightwire adds no browser restrictions to the original, so local media, ratings and exports behave as they do when opening that file manually. Normal browser rules for local files still apply.
 
 Use **Quick preview** for a sandboxed view in your browser on the same computer. Use `/resend` to refresh both controls if the file changed, the button expired after an hour, or Nightwire restarted.
 
@@ -39,6 +39,8 @@ For **Quick preview**, self-contained HTML works best. The browser sandbox allow
 Ask the agent to save its output in the thread’s working directory and include a Markdown link such as `[Listen](out/demo.mp3)` or `[View](out/plot.png)`. Nightwire posts linked audio, videos and images automatically, regardless of age. It groups attachments in link order, splitting them across messages as needed. PDFs, Office documents and CSVs are included automatically when modified since the turn started. It uses file timestamps, so edits by other processes in the same workspace count too. Playback depends on your Discord client and file format.
 
 Older documents and all other file types get an owner-only **Attach file** button. Check the displayed path before tapping. The button lasts one hour or until Nightwire restarts. If a file changes, ask for a fresh link. Uploads go to the thread and Discord stores a copy.
+
+On Windows, use a relative link like `[Report](out/my%20report.pdf)` or an absolute path with a drive letter. UNC links must stay in the authorized workspace. Nightwire excludes junctions, alternate data streams, device names and WSL shares.
 
 Enable **Attach Files** for the bot. If a file exceeds the server limit, ask for a compressed version. Any file type under `~/Projects` can be linked, including hidden files, extensionless files and files in sibling projects. Relative links start at the thread’s working directory. Absolute paths and `~/Projects/…` links also work. Outside that tree, only the original workspace’s visible media, supported documents, text, Markdown and ZIP files are eligible. Symlinks, hard links, empty files, external URLs and code samples are excluded. Progress updates and prompts never trigger uploads.
 

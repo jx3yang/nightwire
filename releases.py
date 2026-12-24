@@ -14,6 +14,7 @@ import sys
 import tempfile
 import tomllib
 import venv
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT_FILES = ("pyproject.toml", "supervisor.py", "releases.py")
@@ -28,6 +29,30 @@ class BuildError(RuntimeError):
     """User-safe build failure. Test output and Git remote URLs are never relayed."""
 
 
+def interpreter(directory):
+    return directory / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+@contextmanager
+def child(args, *, lock=None, **kwargs):
+    if os.name == "nt":
+        from nightwire.winjob import Job
+
+        with Job() as job:
+            command = job.command(args)
+            command[0] = str(Path(sys.executable).with_name("python.exe"))
+            yield subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW, **kwargs)
+    else:
+        descriptors = (lock.fileno(),) if lock else ()
+        yield subprocess.Popen(args, pass_fds=descriptors, start_new_session=True, **kwargs)
+
+
+def windows_env():
+    keys = ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "PATH",
+            "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "SYSTEMDRIVE")
+    return {key: os.environ[key] for key in keys if key in os.environ}
+
+
 def _run(cwd, args, reason, *, timeout=30, env=None):
     if env is None:
         env = {k: os.environ[k] for k in ("HOME", "SSH_AUTH_SOCK") if k in os.environ}
@@ -36,26 +61,45 @@ def _run(cwd, args, reason, *, timeout=30, env=None):
             GIT_TERMINAL_PROMPT="0",
             GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes",
         )
-    proc = subprocess.Popen(
+        if os.name == "nt":
+            env.update(windows_env(), GCM_INTERACTIVE="never")
+            for key in ("USERPROFILE", "APPDATA", "LOCALAPPDATA"):
+                if key in os.environ:
+                    env[key] = os.environ[key]
+    capture = args[0] == "git"
+    if capture and os.name == "nt":
+        # Windows searches the child's working directory before PATH.
+        # Never execute a git.exe left in a source tree.
+        for entry in env["PATH"].split(os.pathsep):
+            folder = Path(entry.strip('"'))
+            binary = folder / "git.exe"
+            if folder.is_absolute() and folder.resolve() != cwd and binary.is_file():
+                args = [str(binary), *args[1:]]
+                break
+        else:
+            raise BuildError("Git for Windows was not found on PATH.")
+    with child(
         args,
         cwd=cwd,
         env=env,
-        start_new_session=True,
         stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE if args[0] == "git" else subprocess.DEVNULL,
+        stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-    )
-    try:
-        output, _ = proc.communicate(timeout=timeout)
-    except BaseException as exc:
+    ) as proc:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.wait()
-        if isinstance(exc, subprocess.TimeoutExpired):
-            raise BuildError(f"{reason} Timed out.") from None
-        raise
+            output, _ = proc.communicate(timeout=timeout)
+        except BaseException as exc:
+            try:
+                if os.name == "nt":
+                    proc.kill()
+                else:
+                    os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise BuildError(f"{reason} Timed out.") from None
+            raise
     if proc.returncode:
         raise BuildError(reason)
     return output
@@ -191,7 +235,7 @@ def _seal(stage, metadata):
     for package in ("nightwire", "tests"):
         for path in (stage / package).rglob("*"):
             if path.is_symlink() or (
-                path.is_file() and str(path.relative_to(stage)) not in metadata["files"]
+                path.is_file() and path.relative_to(stage).as_posix() not in metadata["files"]
             ):
                 raise BuildError("Unexpected file in validated release.")
     record = stage / "release.json"
@@ -202,7 +246,7 @@ def _seal(stage, metadata):
 
 def _installed(requirements):
     # Reuse installed wheels offline only when their complete dependency closure
-    # matches. No checkout .pth files, editable installs or scripts are copied.
+    # matches. Only the pywin32 loader may supply a .pth file.
     try:
         from packaging.requirements import Requirement
     except ImportError:
@@ -228,23 +272,25 @@ def _installed(requirements):
 
 
 def _dependencies(stage, env):
-    project = tomllib.loads((stage / "pyproject.toml").read_text())["project"]
+    project = tomllib.loads((stage / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     requirements = list(project["dependencies"])
     if importlib.util.find_spec("faster_whisper"):
         requirements.append("faster-whisper")
     if project.get("name") != "nightwire" or not all(
-        isinstance(r, str) and re.fullmatch(r"[a-zA-Z0-9][\w.\[\], <>!=~+*-]*", r)
+        isinstance(r, str) and re.fullmatch(
+            r"""[a-zA-Z0-9][\w.\[\], <>!=~+*-]*(?:;\s*sys_platform\s*==\s*['"]win32['"])?""", r
+        )
         for r in requirements
     ):
         raise BuildError("Expected package names and version constraints in pyproject.toml.")
-    venv.EnvBuilder(with_pip=False, symlinks=True).create(stage / ".venv")
-    python = stage / ".venv/bin/python"
+    venv.EnvBuilder(with_pip=False, symlinks=os.name != "nt").create(stage / ".venv")
+    python = interpreter(stage)
     installed = _installed(requirements)
     if installed is None:
         _run(
             stage,
             [
-                sys.executable,
+                str(Path(sys.executable).with_name("python.exe")) if os.name == "nt" else sys.executable,
                 "-I",
                 "-m",
                 "pip",
@@ -261,11 +307,16 @@ def _dependencies(stage, env):
             env=env,
         )
     else:
-        site = next((stage / ".venv/lib").glob("python*/site-packages"))
+        site = (stage / ".venv/Lib/site-packages" if os.name == "nt"
+                else next((stage / ".venv/lib").glob("python*/site-packages")))
         for dist in installed:
             root = Path(dist.locate_file("")).resolve()
             for name in dist.files:
-                if name.is_absolute() or ".." in name.parts or name.suffix in {".pyc", ".pth"}:
+                if name.is_absolute() or ".." in name.parts or name.suffix == ".pyc":
+                    continue
+                if name.suffix == ".pth" and not (
+                    dist.name.lower() == "pywin32" and str(name) == "pywin32.pth"
+                ):
                     continue
                 path = root / name
                 if not path.is_file() or path.resolve() != path:
@@ -300,6 +351,9 @@ def build(source: Path, releases_dir: Path, mode: str = "local") -> Path:
                 "NIGHTWIRE_BUILD_TEST": "1",
                 "LANG": "C.UTF-8",
             }
+            if os.name == "nt":
+                env.update(windows_env(), USERPROFILE=str(home), PYTHONUTF8="1",
+                           APPDATA=str(home / "Roaming"), LOCALAPPDATA=str(home / "Local"))
             python = _dependencies(stage, env)
             _run(
                 stage,

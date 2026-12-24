@@ -22,7 +22,7 @@ FAILURE = "Koji failed. Check the local checkout, session and API configuration.
 
 
 def installed():
-    return (Path.home() / "Projects/koji-code/koji/agent.py").is_file()
+    return os.name != "nt" and (Path.home() / "Projects/koji-code/koji/agent.py").is_file()
 
 
 async def run(
@@ -42,6 +42,8 @@ async def run(
     effort=None,
     image_path=None,
 ):
+    if os.name == "nt":
+        raise runners.RunnerError("Koji requires a POSIX host. This thread remains linked.")
     if session and not re.fullmatch("[a-f0-9]{32}", session):
         raise runners.RunnerError("Invalid Koji session ID.")
     if full_host and not (writable and network and (windows_access or not windows.is_wsl())):
@@ -148,7 +150,7 @@ async def run(
                     os.killpg(proc.pid, signal.SIGINT)
                     await asyncio.wait_for(proc.wait(), 2)
                 if proc.returncode is None:
-                    await runners._stop(proc)
+                    await runners._stop(proc, lifetime)
         finally:
             if lifetime is not None:
                 os.close(lifetime)

@@ -12,6 +12,7 @@ class GpuTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
 
+    @unittest.skipIf(os.name == "nt", "WSL launcher modes")
     def test_private_worker_launch_path(self):
         env = {"PATH": "/usr/bin"}
         with patch.object(gpu, "supported", return_value=False), gpu.activate(self.root):
@@ -52,6 +53,13 @@ class GpuTests(unittest.IsolatedAsyncioTestCase):
                 expected[7:7] = ["--dev-bind-try", "/dev/dxg", "/dev/dxg"]
             run.assert_called_once_with("/usr/bin/bwrap", ["bwrap", *expected])
 
+    @unittest.skipUnless(os.name == "nt", "Windows driver")
+    async def test_native_probe(self):
+        with patch.object(gpu, "windows_devices", return_value=2), gpu.activate(self.root):
+            self.assertFalse(gpu.available())
+            self.assertIn("2 GPU", await gpu.probe())
+
+    @unittest.skipIf(os.name == "nt", "WSL sandbox")
     async def test_probe_uses_codex_shell_and_filters_output(self):
         proc = AsyncMock(returncode=0)
         proc.communicate.return_value = (b"2\n", None)

@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from nightwire.setup import setup
+from nightwire import config, private
 
 
 class TestSetup(unittest.TestCase):
@@ -39,7 +40,9 @@ class TestSetup(unittest.TestCase):
         )
         self.assertEqual(self.token.read_text().strip(), "secret-token")
         for path in [self.token, self.config]:
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertTrue(private.is_private(path))
+        with patch.dict("os.environ", DISCORD_TOKEN=""):
+            self.assertEqual(config.token(self.config), "secret-token")
 
     @patch("builtins.print")
     def test_existing_files(self, _):

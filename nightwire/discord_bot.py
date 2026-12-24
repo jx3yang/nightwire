@@ -13,6 +13,7 @@ from discord import app_commands
 
 from . import credits, gpu, history, icons, session_browser, usage
 from .changes import changes
+from .windows import NATIVE
 from .clockwork import reporting, tick
 from .config import Config
 from .controls import Card
@@ -262,7 +263,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                     if not valid_thread(channel, config) or channel.id != linked:
                         raise UserError("Cannot verify the original private thread.")
                     row = manager._owned(linked)
-                    if row["session"] != session or row["cwd"] != str(saved.cwd):
+                    if row["session"] != session or Path(row["cwd"]) != saved.cwd:
                         raise UserError(
                             f"Use /permissions inside <#{linked}> to change its access."
                         )
@@ -387,8 +388,8 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         mode="Agents write automatically, ask prompts each turn, read disables edits. Omit to check.",
         scope="Agents share defaults for new chats and idle writable threads without overrides.",
         network="With codex-default, allow internet access for writable agent turns.",
-        windows="Grant Windows access. On WSL this also enables full host when network and writes are on.",
-        full_host="Allow unrestricted Linux and Windows access when Windows and network are on.",
+        windows="WSL only. Enable the Windows PowerShell bridge.",
+        full_host="Allow unrestricted user access on writable turns with network access.",
     )
     async def permissions(
         interaction: discord.Interaction,
@@ -421,8 +422,9 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 else:
                     result = manager.set_codex_default(mode)
                 result += f"\nNetwork for all writable agent threads · **{'on' if online else 'off'}**. Active turns keep their current setting."
-                result += f"\nWindows PowerShell default · **{'on' if manager.codex_windows() else 'off'}** for writable agent threads."
-                result += f"\nFull host default · **{'on' if manager.full_host_default() else 'off'}**. Requires write, network and Windows access on WSL. Grants unrestricted Linux and Windows user access."
+                if not NATIVE:
+                    result += f"\nWindows PowerShell default · **{'on' if manager.codex_windows() else 'off'}** for writable agent threads."
+                result += f"\nFull host default · **{'on' if manager.full_host_default() else 'off'}**. Requires writes and network access, plus Windows access on WSL. Grants unrestricted user access."
             else:
                 result = manager.permissions(interaction.channel.id, mode)
             if full_host is not None:

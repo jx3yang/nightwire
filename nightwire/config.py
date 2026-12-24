@@ -3,6 +3,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import private
+
 
 @dataclass(frozen=True)
 class Config:
@@ -15,7 +17,9 @@ class Config:
 
 
 def load(path: Path) -> Config:
-    with path.open("rb") as f:
+    if os.name == "nt" and not private.is_private(path.parent):
+        raise ValueError("Nightwire requires a private configuration directory.")
+    with private.open_read(path, private=os.name == "nt") as f:
         data = tomllib.load(f)
     ids = []
     for key in ("guild_id", "channel_id", "owner_id"):
@@ -44,9 +48,10 @@ def token(path: Path) -> str:
         file = path.with_name("token")
         if not file.exists():
             raise ValueError("Set DISCORD_TOKEN or run setup to save a bot token.")
-        if file.stat().st_mode & 0o077:
+        if os.name != "nt" and file.stat().st_mode & 0o077:
             raise ValueError(f"Restrict the token file with chmod 600 {file}")
-        value = file.read_text()
+        with private.open_read(file) as stream:
+            value = stream.read().decode("utf-8")
     if not value.strip():
         raise ValueError("Missing Discord bot token.")
     return value.strip()

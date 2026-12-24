@@ -8,6 +8,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from urllib.parse import unquote
@@ -16,6 +17,9 @@ import aiohttp
 import discord
 
 from .state import UserError
+
+if os.name == "nt":
+    from . import winfiles
 
 _MEDIA = set("mp3 wav ogg opus m4a aac flac mp4 mov webm mkv png jpg jpeg gif webp avif".split())
 _DOCUMENTS = set("pdf docx xlsx pptx csv".split())
@@ -33,6 +37,8 @@ _LINK = re.compile(
 
 def permitted(path, root):
     if not path.name or ".." in path.parts:
+        return False
+    if os.name == "nt" and not winfiles.supported_path(path):
         return False
     if path.is_relative_to(Path.home() / "Projects"):
         return True
@@ -73,10 +79,21 @@ def linked_files(answer, root):
             target = match[1].removeprefix("<").removesuffix(">")
             if target.startswith("file:///"):
                 target = target[7:]
-            elif target.startswith("sandbox:/"):
+            elif os.name == "nt" and target.startswith("file://"):
+                target = target[5:]
+            elif target.startswith("sandbox:/") or (
+                os.name == "nt" and re.match(r"sandbox:[a-zA-Z]:[/\\]", target)
+            ):
                 target = target[8:]
             target = unquote(target.split("#")[0])
-            if ":" in target or target.startswith("//") or not target.isprintable():
+            if os.name == "nt":
+                target = re.sub(r"^/(?=[a-zA-Z]:[/\\])", "", target)
+                drive, rest = os.path.splitdrive(target)
+                if ":" in rest or (drive and not Path(target).is_absolute()):
+                    continue
+            elif ":" in target or target.startswith("//"):
+                continue
+            if not target.isprintable():
                 continue
             if target.startswith("~/"):
                 target = str(Path.home() / target[2:])
@@ -93,6 +110,12 @@ def linked_files(answer, root):
 def regular_file(path):
     if not path.is_absolute() or ".." in path.parts:
         raise OSError
+    if os.name == "nt":
+        from .private import open_read
+
+        with open_read(path, private=False) as stream:
+            yield stream, os.fstat(stream.fileno())
+        return
     # Pin each directory so a concurrent symlink swap cannot redirect the read.
     flags = os.O_RDONLY | os.O_NOFOLLOW
     directory = os.open("/", flags | os.O_DIRECTORY)
@@ -111,6 +134,12 @@ def regular_file(path):
         yield stream, info
 
 
+def _version(stream, info):
+    # Windows st_ctime is the creation time, unchanged by edits.
+    change = winfiles.changed(stream) if os.name == "nt" else info.st_ctime_ns
+    return info.st_dev, info.st_ino, change, info.st_mtime_ns, info.st_size
+
+
 def snapshot(root, path, limit, *, since=None, expected=None):
     path = root / path
     if not root.is_absolute() or not permitted(path, root):
@@ -120,20 +149,21 @@ def snapshot(root, path, limit, *, since=None, expected=None):
             raise OverflowError
         if not info.st_size:
             raise OSError
-        version = (info.st_dev, info.st_ino, info.st_ctime_ns)
+        version = _version(stream, info)
+        latest = time.time_ns() if os.name == "nt" else info.st_ctime_ns
         if expected is not None and version != expected:
             raise OSError
         if limit is None or (
             since is not None
             and path.suffix[1:].lower() not in _MEDIA
             and (
-                not since <= info.st_mtime_ns <= info.st_ctime_ns
+                not since <= info.st_mtime_ns <= latest
                 or path.suffix[1:].lower() not in _DOCUMENTS
             )
         ):
             return version, None
         data = stream.read(info.st_size)
-        if len(data) != info.st_size or os.fstat(stream.fileno()).st_ctime_ns != info.st_ctime_ns:
+        if len(data) != info.st_size or _version(stream, os.fstat(stream.fileno())) != version:
             raise OSError
         return version, data
 
@@ -142,6 +172,10 @@ def open_original(path):
     """Pass a local HTML file to the desktop, never interpolate it into a command."""
     if path.suffix[1:].lower() not in _HTML or not path.is_absolute():
         raise OSError
+    if os.name == "nt":
+        with regular_file(path):
+            os.startfile(path)
+        return
     options = dict(check=True, timeout=15, stderr=subprocess.DEVNULL)
     if "microsoft" in platform.release().lower():
         from .windows import POWERSHELL
@@ -203,7 +237,7 @@ class Attach(discord.ui.View):
         from .discord_bot import valid_thread
 
         if not valid_thread(thread, self.manager.config) or (
-            self.manager._thread(self.tid)["cwd"] != str(self.root)
+            Path(self.manager._thread(self.tid)["cwd"]) != self.root
         ):
             raise UserError("Thread changed.")
 
@@ -261,7 +295,7 @@ async def deliver_files(card, answer):
         if not batch:
             return
         card._guard()
-        if card.manager._thread(thread.id)["cwd"] != str(card.root):
+        if Path(card.manager._thread(thread.id)["cwd"]) != card.root:
             raise UserError("Thread changed.")
         try:
             await upload(thread, batch)
@@ -297,7 +331,7 @@ async def deliver_files(card, answer):
                 since=card.started_ns,
             )
             card._guard()
-            if card.manager._thread(thread.id)["cwd"] != str(card.root):
+            if Path(card.manager._thread(thread.id)["cwd"]) != card.root:
                 return
             if data is None:
                 label = discord.utils.escape_markdown(

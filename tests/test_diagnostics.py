@@ -1,4 +1,5 @@
 import logging
+import os
 import stat
 import subprocess
 import sys
@@ -6,7 +7,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from nightwire import diagnostics
+from nightwire import diagnostics, private
 
 
 class DiagnosticTests(unittest.TestCase):
@@ -28,11 +29,15 @@ class DiagnosticTests(unittest.TestCase):
         for i in range(25):
             logging.getLogger("nightwire.recovery").warning("History check deferred (%d)", i)
         self.assertIn("deferred (24)", self.path.read_text())
-        self.assertEqual(stat.S_IMODE(self.path.parent.stat().st_mode), 0o700)
+        self.assertTrue(private.is_private(self.path.parent))
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(self.path.parent.stat().st_mode), 0o700)
         logs = list(self.path.parent.glob("worker.log*"))
         self.assertEqual(len(logs), 5)
         for path in logs:
-            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertTrue(private.is_private(path))
+            if os.name != "nt":
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
 
     def test_no_payloads_or_session_ids(self):
         handler = self.install()
@@ -64,8 +69,11 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_symlink_refused(self):
         self.path.parent.mkdir()
-        self.path.symlink_to(self.config)
         self.config.write_text("unchanged")
+        if os.name == "nt":
+            self.path.hardlink_to(self.config)
+        else:
+            self.path.symlink_to(self.config)
         self.assertIsNone(diagnostics.install(self.config, "worker"))
         self.assertEqual(self.config.read_text(), "unchanged")
 

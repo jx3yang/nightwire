@@ -12,6 +12,7 @@ import discord
 from nightwire.config import Config
 from nightwire.discord_bot import create_client
 from nightwire.manager import Manager, UserError
+from tests.cli import fake_cli
 
 
 class TerminationTests(unittest.IsolatedAsyncioTestCase):
@@ -36,6 +37,7 @@ class TerminationTests(unittest.IsolatedAsyncioTestCase):
         self.event = SimpleNamespace(guild_id=1, parent_id=2, thread_id=4)
 
     async def test_deletion_stops_running_cli_and_discards_queue(self):
+        fake_cli(self)
         cli = self.root / "codex"
         cli.write_text(f"""#!{sys.executable}
 import os, time
@@ -58,8 +60,13 @@ time.sleep(60)
             await self.m.reply(4, "queued", send)
             self.m.db.execute("UPDATE threads SET cwd='missing'")
             await asyncio.wait_for(self.client.on_raw_thread_delete(self.event), 3)
-        with self.assertRaises(ProcessLookupError):
-            os.kill(pid, 0)
+        if os.name == "nt":
+            import win32process
+
+            self.assertNotIn(pid, win32process.EnumProcesses())
+        else:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
         self.assertFalse(self.m.tasks)
         self.assertFalse(self.m.queues)
         self.assertFalse(self.m.thread_ids())

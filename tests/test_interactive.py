@@ -7,16 +7,18 @@ from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
 from nightwire import interactive as api
+from tests.cli import fake_cli
 
 SID = "0199a213-81c0-7800-8aa1-bbab2a035a53"
 
 
 class InteractiveTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        fake_cli(self)
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.cwd = Path(tmp.name)
-        env = patch.dict(os.environ, PATH=str(self.cwd), DISCORD_TOKEN="private")
+        env = patch.dict(os.environ, PATH=str(self.cwd), USERPROFILE=str(self.cwd), DISCORD_TOKEN="private")
         env.start()
         self.addCleanup(env.stop)
         self.ask = AsyncMock(return_value="Blue")
@@ -137,6 +139,7 @@ req = read()
 assert req["method"] == "thread/resume" and req["params"]["threadId"] == sid
 assert req["params"]["sandbox"] == "workspace-write"
 assert req["params"]["excludeTurns"] is True
+if os.name == "nt": assert 'windows.sandbox="unelevated"' in sys.argv
 assert req["params"]["config"]["sandbox_workspace_write"]["network_access"] is False
 send(id=2,result=dict(thread=dict(id=sid),approvalPolicy="never",cwd=os.getcwd(),
                       sandbox=dict(type="workspaceWrite",networkAccess=False)))
@@ -196,9 +199,9 @@ send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="t",status="c
         self.executable(
             "codex",
             """
-assert any(arg.startswith("mcp_servers.nightwire_windows = ") for arg in sys.argv)
+assert any(arg.startswith("mcp_servers.nightwire_windows = ") for arg in sys.argv) == (os.name != 'nt')
 assert not any("nightwire_gpu" in arg for arg in sys.argv)
-assert os.environ["PATH"].startswith("/test/nightwire-gpu:")
+if os.name != "nt": assert os.environ["PATH"].startswith("/test/nightwire-gpu:")
 read()
 send(id=1,result={})
 read()
@@ -237,8 +240,11 @@ send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="t",status="c
             "codex",
             """
 assert "nightwire_windows" not in str(sys.argv)
-assert os.environ["WSL_INTEROP"] == "/test/socket"
-assert "/mnt/c/Windows/System32/WindowsPowerShell/v1.0" in os.environ["PATH"].split(":")
+if os.name == "nt":
+    assert "WSL_INTEROP" not in os.environ
+else:
+    assert os.environ["WSL_INTEROP"] == "/test/socket"
+    assert "/mnt/c/Windows/System32/WindowsPowerShell/v1.0" in os.environ["PATH"].split(":")
 read()
 send(id=1,result={})
 read()
@@ -268,7 +274,8 @@ send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="t",status="c
                 full_host=True,
             )
             self.assertEqual(result, (SID, "OK"))
-            self.assertIn("unrestricted Linux and Windows", self.ask.await_args.args[0])
+            host = "Windows" if os.name == "nt" else "Linux and Windows"
+            self.assertIn(f"unrestricted {host}", self.ask.await_args.args[0])
         with self.assertRaisesRegex(api.RunnerError, "Full host requires"):
             await api.run(
                 "codex",

@@ -14,7 +14,8 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.state_folder = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.power = Power()
-        self.power.args = [sys.executable, "-I", "-B", "-c", LEASE]
+        if sys.platform != "win32":
+            self.power.args = [sys.executable, "-I", "-B", "-c", LEASE]
 
     async def wait(self, holding):
         async with asyncio.timeout(3):
@@ -49,10 +50,14 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
     async def test_probe_releases_and_reports_failure(self):
         self.assertIn("accepted", await self.power.probe())
         self.assertFalse(self.power.holding)
-        self.power.args = [sys.executable, "-c", "raise SystemExit(1)"]
+        if sys.platform == "win32":
+            self.enterContext(patch("nightwire.power.execution_state", side_effect=OSError))
+        else:
+            self.power.args = [sys.executable, "-c", "raise SystemExit(1)"]
         self.assertIn("rejected", await self.power.probe())
         self.assertIn("unavailable", self.power.status())
 
+    @patch("sys.platform", "linux")
     def test_wsl_uses_windows_not_linux_guest(self):
         with patch("platform.release", return_value="microsoft-standard-WSL2"):
             p = Power()
@@ -96,6 +101,7 @@ class PowerTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(other.close)
         self.assertFalse(other.power.enabled)
 
+    @unittest.skipIf(sys.platform == "win32", "POSIX helper")
     async def test_helper_output_is_filtered_and_diagnostics_are_fixed(self):
         p = self.power
         p.args[-1] = "print('private warning'); print(chr(0xfeff)+'ready')"

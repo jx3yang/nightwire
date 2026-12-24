@@ -1,7 +1,6 @@
 """Independent launcher. Only the child imports the bot or Discord."""
 
 import argparse
-import fcntl
 import hashlib
 import json
 import logging
@@ -12,15 +11,28 @@ import signal
 import subprocess
 import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 from nightwire import diagnostics
-from releases import BuildError, build
+from releases import BuildError, build, child, interpreter
 
 LOG = logging.getLogger("nightwire.supervisor")
 MAINTENANCE = 75
 OFFLINE = 76
 ACTIONS = ("restart", "local", "update", "rollback")
+
+
+def lock_file(file):
+    if os.name == "nt":
+        import msvcrt
+
+        file.seek(0)
+        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def request_from(control):
@@ -35,6 +47,17 @@ def request_from(control):
         return {key: raw[key] for key in ("action", *keys)}
     except (OSError, ValueError):
         return None
+
+
+def remove_readonly(function, path, error):
+    # Windows chmod(0400) sets FILE_ATTRIBUTE_READONLY on sealed source files.
+    item = Path(path)
+    if (os.name != "nt" or not isinstance(error[1], PermissionError)
+            or function not in (os.unlink, os.remove)
+            or item.resolve() != item or not item.is_file() or item.stat().st_nlink != 1):
+        raise error[1]
+    item.chmod(0o600)
+    function(path)
 
 
 def stop_child(proc, timeout=15):
@@ -64,6 +87,7 @@ class Supervisor:
         self.config = config.absolute()
         self.runtime = self.config.parent.resolve() / "runtime"
         self.releases = self.runtime / "releases"
+        self.stop = self.runtime / "stop"
         self.state = self.runtime / "state.json"
         self.builder = builder
         self.startup = startup
@@ -82,9 +106,9 @@ class Supervisor:
             raise ValueError("Invalid release identifier")
         directory = self.releases / name
         if (
-            directory.is_symlink()
+            directory.resolve() != directory
             or not (directory / "nightwire" / "__main__.py").is_file()
-            or not os.access(directory / ".venv/bin/python", os.X_OK)
+            or not os.access(interpreter(directory), os.X_OK)
         ):
             raise ValueError("Release files missing or invalid")
         return name
@@ -183,10 +207,10 @@ class Supervisor:
             if (
                 identity
                 and identity == self.fingerprint(name)
-                and shutil.rmtree.avoids_symlink_attacks
+                and (os.name == "nt" or shutil.rmtree.avoids_symlink_attacks)
             ):
                 try:
-                    shutil.rmtree(self.releases / name)
+                    shutil.rmtree(self.releases / name, onerror=remove_readonly)
                 except OSError:
                     LOG.warning("Could not prune stale release %s", name)
 
@@ -199,7 +223,7 @@ class Supervisor:
         LOG.info("Release %s ready", target)
 
     def boot(self, target, notice):
-        with tempfile.TemporaryDirectory(prefix="boot-", dir=self.runtime) as tmp:
+        with tempfile.TemporaryDirectory(prefix="boot-", dir=self.runtime) as tmp, ExitStack() as stack:
             control = Path(tmp)
             if notice:
                 (control / "notice.json").write_text(json.dumps(notice))
@@ -215,6 +239,7 @@ class Supervisor:
                 NIGHTWIRE_RELEASE=target,
                 PYTHONDONTWRITEBYTECODE="1",
                 PYTHONNOUSERSITE="1",
+                PYTHONUTF8="1",
             )
             if prior:
                 env["NIGHTWIRE_PREVIOUS"] = prior
@@ -222,7 +247,7 @@ class Supervisor:
                 env["NIGHTWIRE_TRIAL"] = "1"
             directory = self.releases / target
             args = [
-                str(directory / ".venv/bin/python"),
+                str(interpreter(directory)),
                 "-m",
                 "nightwire",
                 "run",
@@ -231,12 +256,8 @@ class Supervisor:
             ]
             LOG.info("Starting release %s", target)
             try:
-                proc = subprocess.Popen(
-                    args,
-                    cwd=directory,
-                    env=env,
-                    start_new_session=True,
-                    pass_fds=(self.lock.fileno(),),
+                proc = stack.enter_context(
+                    child(args, cwd=directory, env=env, lock=self.lock)
                 )
             except OSError:
                 LOG.error("Could not launch release %s", target)
@@ -246,6 +267,8 @@ class Supervisor:
             healthy = False
             try:
                 while True:
+                    if self.stop.exists():
+                        return healthy, 0, None, 0
                     now = time.monotonic()
                     if ready is None:
                         if (control / "ready").is_file():
@@ -275,16 +298,32 @@ class Supervisor:
                         healthy = True
                     time.sleep(min(1.0, self.interval * 5) if healthy else self.interval)
             finally:
+                if os.name == "nt" and proc.poll() is None:
+                    (control / "stop").touch()
+                    try:
+                        proc.wait(timeout=15 if healthy else 1)
+                    except subprocess.TimeoutExpired:
+                        pass
                 stop_child(proc)
 
+    def pause(self, delay):
+        end = time.monotonic() + delay
+        while not self.stop.exists() and (remaining := end - time.monotonic()) > 0:
+            time.sleep(min(1, remaining))
+
     def run(self, refresh=False):
+        if os.name == "nt":
+            from nightwire.private import private_dir
+
+            private_dir(self.runtime)
         self.releases.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (self.runtime / "supervisor.lock").open("a") as self.lock:
             try:
-                fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+                lock_file(self.lock)
+            except (BlockingIOError, PermissionError):
                 LOG.error("Another Nightwire supervisor or worker holds this configuration.")
                 return 1
+            self.stop.unlink(missing_ok=True)
             self.load()
             if refresh or not self.current:
                 target, notice = self.prepare({"action": "local"})
@@ -295,14 +334,18 @@ class Supervisor:
             trial_retries = 0
             fallback_attempted = False
             while True:
+                if self.stop.exists():
+                    return 0
                 healthy, code, request, uptime = self.boot(target, notice)
+                if self.stop.exists():
+                    return 0
                 if code == OFFLINE and not healthy and self.current and target != self.current:
                     if trial_retries < 1:
                         trial_retries += 1
                         LOG.warning(
                             "Discord offline during trial. Retrying the same tested release."
                         )
-                        time.sleep(min(10, self.backoff * 3))
+                        self.pause(min(10, self.backoff * 3))
                         continue
                 elif code == OFFLINE:
                     # Outages are not evidence of a broken build. Keep the known-good
@@ -312,7 +355,7 @@ class Supervisor:
                     LOG.warning("Discord offline. Retrying in %s seconds.", delay)
                     if healthy:
                         notice = self.pending
-                    time.sleep(delay)
+                    self.pause(delay)
                     continue
                 offline_attempts = 0
                 trial_retries = 0
@@ -385,14 +428,20 @@ class Supervisor:
                 if not notice:
                     notice = {"action": "recovery", "outcome": "success"}
                 LOG.warning("Worker exited (%d). Retrying after failure %d", code, failures)
-                time.sleep(min(30, self.backoff * 2 ** (failures - 1)))
+                self.pause(min(30, self.backoff * 2 ** (failures - 1)))
 
 
 def main():
     os.umask(0o077)
+    if os.name == "nt":
+        from nightwire.paths import home
+
+        default = home() / "config.toml"
+    else:
+        default = Path.home() / ".config/nightwire/config.toml"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--config", type=Path, default=Path.home() / ".config/nightwire/config.toml"
+        "--config", type=Path, default=default
     )
     parser.add_argument(
         "--source", type=Path, default=Path(__file__).parent, help="Development checkout"

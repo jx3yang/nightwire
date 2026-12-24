@@ -126,13 +126,43 @@ Multiline ``answer with `ticks`
 
     def test_unsafe(self):
         (self.root / "file.wav").write_bytes(b"sound")
-        (self.root / "link.wav").symlink_to("file.wav")
-        (self.root / "dir").symlink_to(self.root)
+        names = ["copy.wav", "missing.wav"]
+        if os.name == "nt":
+            names += ["file.wav:stream.wav", "CON.wav"]
+        else:
+            (self.root / "link.wav").symlink_to("file.wav")
+            (self.root / "dir").symlink_to(self.root)
+            os.mkfifo(self.root / "fifo.wav")
+            names += ["link.wav", "dir/file.wav", "fifo.wav"]
         (self.root / "copy.wav").hardlink_to(self.root / "file.wav")
-        os.mkfifo(self.root / "fifo.wav")
-        for name in ["link.wav", "copy.wav", "dir/file.wav", "fifo.wav", "missing.wav"]:
+        for name in names:
             with self.subTest(name=name), self.assertRaises(OSError):
                 snapshot(self.root, Path(name), 100)
+
+    @unittest.skipUnless(os.name == "nt", "native Windows filesystem")
+    def test_windows_paths_and_junction_swap(self):
+        import _winapi
+
+        folder = self.root / "exports"
+        folder.mkdir()
+        path = folder / "\u00e9 clip.wav"
+        path.write_bytes(b"media")
+        answer = f"[file]({path.as_uri()}) [duplicate]({str(path).upper()})"
+        self.assertEqual(list(linked_files(answer, self.root)), [path])
+        self.assertEqual(snapshot(self.root, path, 10)[1], b"media")
+        unc = Path(r"\\host\share\project")
+        self.assertEqual(
+            list(linked_files("[ok](file://host/share/project/x.wav) [no](//other/share/x.wav)", unc)),
+            [unc / "x.wav"],
+        )
+        for host in ("wsl$", "WSL.localhost"):
+            linux = Path(rf"\\{host}\example\project")
+            self.assertEqual(list(linked_files("[audio](x.wav)", linux)), [])
+        old = self.root / "old"
+        folder.rename(old)
+        _winapi.CreateJunction(str(old), str(folder))
+        with self.assertRaises(OSError):
+            snapshot(self.root, path, 10)
 
     async def test_existing_media_grouped_in_link_order(self):
         names = ["take.wav", "demo.MP3", "clip.mp4", "cover.jpg"] + [f"{i}.ogg" for i in range(8)]

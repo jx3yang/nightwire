@@ -31,7 +31,7 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.state.mkdir()
         self.env = patch.dict(
             os.environ,
-            HOME=str(self.home),
+            HOME=str(self.home), USERPROFILE=str(self.home),
             NIGHTWIRE_CONTROL=str(self.control),
             NIGHTWIRE_SOURCE=str(self.source),
         )
@@ -182,18 +182,33 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             await self.admin.ready()
         self.assertFalse((self.control / "ready").exists())
 
+    async def test_worker_watches_stop_marker(self):
+        from nightwire.maintenance import watch_stop
+
+        task = asyncio.create_task(asyncio.sleep(60))
+        watch_stop(task)
+        self.assertFalse(task.done())
+        (self.control / "stop").touch()
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 3)
+
     async def test_agent_lifetime_tied_to_worker(self):
         proc, writer = await runners._spawn(
             [sys.executable, "-c", "import time;print('ready',flush=True);time.sleep(60)"],
             self.home,
-            {"PATH": os.defpath},
+            {"PATH": os.defpath, **({"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {})},
         )
         try:
-            self.assertEqual(await asyncio.wait_for(proc.stdout.readline(), 5), b"ready\n")
+            self.assertEqual((await asyncio.wait_for(proc.stdout.readline(), 5)).rstrip(), b"ready")
         finally:
-            os.close(writer)
+            if os.name == "nt":
+                writer.close()
+            else:
+                os.close(writer)
         try:
-            self.assertLess(await asyncio.wait_for(proc.wait(), 5), 0)
+            code = await asyncio.wait_for(proc.wait(), 5)
+            if os.name != "nt":
+                self.assertLess(code, 0)
         finally:
             if proc.returncode is None:
-                await runners._stop(proc)
+                await runners._stop(proc, writer)

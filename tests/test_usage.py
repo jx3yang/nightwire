@@ -27,7 +27,7 @@ class UsageTests(unittest.IsolatedAsyncioTestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
-        self.enterContext(patch.dict(os.environ, HOME=str(self.home)))
+        self.enterContext(patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)))
         self.sid = str(uuid4())
         self.cfg = Config(1, 2, 3, codex_hourly=True, codex_steering=False)
         self.channel = Mock(spec=discord.TextChannel, id=2)
@@ -189,6 +189,9 @@ class UsageTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("target", result)
 
     async def test_account_protocol_no_turn(self):
+        from tests.cli import fake_cli
+
+        fake_cli(self)
         exe = self.home / "codex"
         exe.write_text(f"""#!{sys.executable}
 import sys,os,json
@@ -342,10 +345,30 @@ print(json.dumps(dict(id=2,result=dict(rateLimits=dict(primary=dict(usedPercent=
     async def test_cost_access_requires_private_file_and_no_redirects(self):
         path = self.home / "openai_costs_key"
         path.write_text("offline")
-        path.chmod(0o644)
-        with self.assertRaises(ValueError):
-            await credits.spend(path, 100, 200)
-        path.chmod(0o600)
+        if os.name == "nt":
+            import win32security as security
+
+            acl = security.GetNamedSecurityInfo(
+                str(path), security.SE_FILE_OBJECT, security.DACL_SECURITY_INFORMATION
+            ).GetSecurityDescriptorDacl()
+            acl.AddAccessAllowedAce(
+                security.ACL_REVISION, 1, security.ConvertStringSidToSid("S-1-1-0")
+            )
+            security.SetNamedSecurityInfo(
+                str(path), security.SE_FILE_OBJECT, security.DACL_SECURITY_INFORMATION,
+                None, None, acl, None
+            )
+        else:
+            path.chmod(0o644)
+        with patch("nightwire.credits.aiohttp.ClientSession") as session:
+            with self.assertRaises(ValueError):
+                await credits.spend(path, 100, 200)
+            session.assert_not_called()
+        path.unlink()
+        from nightwire.private import create
+
+        with create(path) as stream:
+            stream.write("offline")
         with patch("nightwire.credits.aiohttp.ClientSession") as client:
             get = client.return_value.__aenter__.return_value.get = Mock(return_value=AsyncMock())
             response = get.return_value.__aenter__.return_value

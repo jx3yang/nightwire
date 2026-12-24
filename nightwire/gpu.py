@@ -42,7 +42,8 @@ print(count.value)
 
 def supported():
     return (
-        DEVICE.is_char_device()
+        os.name != "nt"
+        and DEVICE.is_char_device()
         and os.access(DEVICE, os.R_OK | os.W_OK)
         and os.access(BWRAP, os.X_OK)
         and os.access("/usr/bin/python3", os.X_OK)
@@ -85,7 +86,25 @@ def configure(env):
         env["PATH"] = os.pathsep.join(paths)
 
 
+def windows_devices():
+    import ctypes
+
+    try:
+        driver = ctypes.WinDLL("nvcuda.dll", winmode=0x800)  # System32 only
+        count = ctypes.c_int()
+        if driver.cuInit(0) == 0 and driver.cuDeviceGetCount(ctypes.byref(count)) == 0:
+            return count.value
+    except (OSError, AttributeError):
+        pass
+    return 0
+
+
 async def probe():
+    if os.name == "nt":
+        count = await asyncio.to_thread(windows_devices)
+        if count:
+            return f"CUDA ready on Windows host: {count} GPU(s)."
+        return "CUDA unavailable on Windows. Check the NVIDIA driver and nvidia-smi."
     if not available():
         return "GPU unavailable. Check /dev/dxg, /usr/bin/bwrap and the worker startup log."
     env = {"PATH": os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p)) or os.defpath}

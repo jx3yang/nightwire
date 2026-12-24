@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -192,8 +191,7 @@ async def _read_limits():
         "app-server",
         "--stdio",
     ]
-    env = {k: os.environ[k] for k in ("HOME", "LANG", "LC_ALL") if k in os.environ}
-    env["PATH"] = os.pathsep.join(p for p in os.get_exec_path() if os.path.isabs(p)) or os.defpath
+    env = runners.environment()
     proc, lifetime = await runners._spawn(args, Path.home(), env)
     try:
         await _send(
@@ -216,12 +214,7 @@ async def _read_limits():
             elif msg.get("id") == 2:
                 return msg.get("result")
     finally:
-        try:
-            if proc.returncode is None or not proc.stdout.at_eof():
-                await runners._stop(proc)
-        finally:
-            if lifetime is not None:
-                os.close(lifetime)
+        await runners._finish(proc, lifetime)
 
 
 def _weekly_pace(used, remaining_seconds):

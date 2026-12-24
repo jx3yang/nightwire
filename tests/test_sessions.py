@@ -1,4 +1,3 @@
-import fcntl
 import json
 import os
 import tempfile
@@ -20,7 +19,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
-        env = patch.dict(os.environ, HOME=str(self.home))
+        env = patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
         env.start()
         self.addCleanup(env.stop)
         self.app = self.home / "app"
@@ -181,7 +180,12 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         folder = self.home / ".codex/thread-writer-locks"
         folder.mkdir(exist_ok=True)
         lock = (folder / f"{sid}.lock").open("a")
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return lock
 
     async def test_live_writer_prevents_resume_but_stale_file_does_not(self):
@@ -290,6 +294,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Updated 1", m.set_codex_default("write"))
         self.assertEqual(m.permission_mode(m._thread(4)), "write")
 
+    @patch("nightwire.windows.NATIVE", False)
     async def test_windows_access_authorized_by_owner_and_scoped_to_turn(self):
 
         self.enable_general()
@@ -312,6 +317,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
     @patch("nightwire.windows.probe", return_value=True)
     @patch("nightwire.windows.is_wsl", return_value=True)
+    @patch("nightwire.windows.NATIVE", False)
     async def test_native_codex_host_default_and_opt_out(self, wsl, probe):
 
         self.enable_general()
@@ -387,6 +393,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             await self.resume(self.i, saved.id)
             self.assertEqual(m.permission_mode(m._thread(4)), "read")
 
+    @patch("nightwire.windows.NATIVE", False)
     async def test_koji_inherits_codex_permissions(self):
         self.enable_general()
         m = self.manager

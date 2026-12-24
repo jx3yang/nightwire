@@ -1,6 +1,6 @@
 """Use real worker processes, synthetic releases and a temporary control directory."""
 
-import fcntl
+import venv
 import json
 import os
 import subprocess
@@ -10,7 +10,7 @@ import time
 import unittest
 from pathlib import Path
 
-from supervisor import Supervisor, request_from
+from supervisor import Supervisor, lock_file, request_from
 
 WORKER = """
 import json, os, time
@@ -47,6 +47,14 @@ else:
 if next_action == 'before_ack':
     raise SystemExit(1)
 notice.unlink(missing_ok=True)
+if next_action == 'stop':
+    (control.parent / 'stop').touch()
+    for _ in range(300):
+        if (control / 'stop').exists():
+            (home / 'stopped').touch()
+            raise SystemExit(0)
+        time.sleep(.01)
+    raise SystemExit(1)
 if next_action == 'exit':
     raise SystemExit(0)
 if next_action == 'die':
@@ -55,6 +63,23 @@ request = dict(action=next_action,channel_id=12,guild_id=14,owner_id=16)
 (control / 'request.json').write_text(json.dumps(request))
 raise SystemExit(75)
 """
+
+
+def assert_stopped(test, pid):
+    if os.name == "nt":
+        import win32api
+        import win32event
+
+        try:
+            handle = win32api.OpenProcess(0x100000, False, pid)
+        except win32api.error as exc:
+            test.assertEqual(exc.winerror, 87)
+        else:
+            test.assertEqual(win32event.WaitForSingleObject(handle, 3000), 0)
+            handle.Close()
+    else:
+        with test.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
 
 
 class SupervisorTests(unittest.TestCase):
@@ -85,8 +110,11 @@ class SupervisorTests(unittest.TestCase):
         if folder.exists():
             folder = releases / f"{mode}-replacement"
         self.modes.append(mode)
-        (folder / ".venv/bin").mkdir(parents=True)
-        (folder / ".venv/bin/python").symlink_to(sys.executable)
+        if os.name == "nt":
+            venv.EnvBuilder().create(folder / ".venv")
+        else:
+            (folder / ".venv/bin").mkdir(parents=True)
+            (folder / ".venv/bin/python").symlink_to(sys.executable)
         pkg = folder / "nightwire"
         pkg.mkdir()
         (pkg / "__init__.py").touch()
@@ -104,6 +132,11 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(len({row["control"] for row in rows}), len(rows))
         self.assertFalse(any(Path(row["control"]).exists() for row in rows))
         return rows
+
+    @unittest.skipUnless(os.name == "nt", "Windows shutdown")
+    def test_stop_marker_allows_graceful_exit_without_restart(self):
+        self.assertEqual(len(self.run_actions("stop")), 1)
+        self.assertTrue((self.root / "stopped").exists())
 
     def test_restart_local_remote_rollback(self):
         rows = self.run_actions("restart", "local", "update", "rollback", "exit")
@@ -140,8 +173,7 @@ class SupervisorTests(unittest.TestCase):
         self.s.startup = 0.4
         rows = self.run_actions("local", "stall", "exit")
         self.assertEqual(rows[-1]["notice"]["outcome"], "rollback")
-        with self.assertRaises(ProcessLookupError):
-            os.kill(rows[1]["pid"], 0)
+        assert_stopped(self, rows[1]["pid"])
 
     def test_early_crashes_restore_previous_once(self):
         rows = self.run_actions("update", "die", "die", "exit")
@@ -185,7 +217,7 @@ class SupervisorTests(unittest.TestCase):
 
     def test_lock_and_invalid_request(self):
         with (self.s.runtime / "supervisor.lock").open("a") as fd:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_file(fd)
             with self.assertLogs("nightwire.supervisor", level="ERROR"):
                 self.assertEqual(self.s.run(), 1)
         for invalid in [
@@ -207,6 +239,8 @@ class SupervisorTests(unittest.TestCase):
             folder = self.s.releases / f"local-0123456789-abcdef123456-{index:06x}"
             folder.mkdir()
             (folder / "release.json").write_text("{}")
+            if index == 1:
+                (folder / "release.json").chmod(0o400)
             self.s.remember(folder.name)
             folders.append(folder)
             if index == 0:
@@ -232,16 +266,51 @@ class SupervisorTests(unittest.TestCase):
                 time.sleep(0.01)
             pid = self.events()[0]["pid"]
             proc.terminate()
-            self.assertEqual(proc.wait(timeout=4), 0)
+            code = proc.wait(timeout=4)
+            if os.name == "nt":
+                self.assertNotEqual(code, 0)
+            else:
+                self.assertEqual(code, 0)
             log = (self.config.parent / "logs/supervisor.log").read_text()
             self.assertIn("Starting release", log)
-            self.assertIn("Supervisor stopped by signal", log)
-            with self.assertRaises(ProcessLookupError):
-                os.kill(pid, 0)
+            if os.name != "nt":
+                self.assertIn("Supervisor stopped by signal", log)
+            assert_stopped(self, pid)
         finally:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+
+    @unittest.skipUnless(os.name == "nt", "Windows bootstrap")
+    def test_windows_bootstrap_with_fake_worker(self):
+        # Exercise the exact frozen launcher and windowless executable used
+        # at logon. No Task Scheduler, real configuration or network access.
+        checkout = Path(__file__).resolve().parents[1]
+        launcher = checkout / "windows.ps1"
+        if not launcher.exists():
+            self.skipTest("The launcher stays outside release snapshots")
+        home = self.root / "local app data"
+        root = home / "Nightwire"
+        root.mkdir(parents=True)
+        self.config.touch()
+        self.config.rename(root / self.config.name)
+        self.s.runtime.rename(root / "runtime")
+        (root / "actions").write_text("restart\nexit")
+        env = dict(os.environ, LOCALAPPDATA=str(home))
+        subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "RemoteSigned",
+             "-File", str(launcher), "refresh-launcher"],
+            cwd=checkout, env=env, check=True, timeout=15,
+        )
+        bootstrap = root / "runtime/launcher/supervisor.py"
+        subprocess.run(
+            [Path(sys.executable).with_name("pythonw.exe"), "-E", "-s", "-X", "utf8",
+             bootstrap, "--source", checkout],
+            cwd=bootstrap.parent, env=env, check=True, timeout=25,
+        )
+        events = [json.loads(line) for line in (root / "events").read_text().splitlines()]
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[1]["notice"]["action"], "restart")
 
     def test_real_worker_restart_and_queue_delivery(self):
         """Simulate Discord login and Codex only. Use two processes and one database."""

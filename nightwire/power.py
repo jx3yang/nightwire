@@ -52,7 +52,18 @@ while select.select([sys.stdin], [], [], 90)[0] and sys.stdin.readline() == 'hol
 """
 
 
+def execution_state(active):
+    import ctypes
+
+    # ES_CONTINUOUS belongs to the calling thread. Acquire and release on
+    # the worker event loop, without keeping the display awake.
+    if not ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | int(active)):
+        raise PowerFailure("Windows rejected the sleep request")
+
+
 def command():
+    if sys.platform == "win32":
+        return "Windows", None
     if "microsoft" in platform.release().lower():
         exe = Path("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
         return "Windows via WSL", [
@@ -138,6 +149,19 @@ class Power:
         return "Host accepted the test request. Test released."
 
     async def hold(self, *, probe=False):
+        if self.backend == "Windows":
+            execution_state(True)
+            try:
+                self.failure = None
+                if not probe:
+                    self.holding = True
+                    while self.enabled and self.active:
+                        self.changed.clear()
+                        await self.changed.wait()
+            finally:
+                self.holding = False
+                execution_state(False)
+            return
         proc = await asyncio.create_subprocess_exec(
             *self.args,
             stdin=asyncio.subprocess.PIPE,

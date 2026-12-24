@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,7 +38,11 @@ class DirectoryTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(m.close)
         self.assertEqual(m.default_directory(), home / "Projects")
         (home / "Projects").rmdir()
-        (home / "Projects").symlink_to(state)
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(state), str(home / "Projects"))
+        else:
+            (home / "Projects").symlink_to(state)
         with self.assertRaises(UserError):
             m.default_directory()
 
@@ -71,7 +76,7 @@ class DirectoryTests(unittest.IsolatedAsyncioTestCase):
         for tid, agent in enumerate(("codex", "claude", "koji"), 1):
             m.bind(tid, agent, m.default_directory())
             for wsl in (True, False):
-                with patch("nightwire.windows.is_wsl", return_value=wsl):
+                with patch("nightwire.windows.NATIVE", False), patch("nightwire.windows.is_wsl", return_value=wsl):
                     self.assertEqual(m.codex_windows(tid), wsl)
                     self.assertIn("FULL HOST", m.status(tid))
                     self.assertEqual(m.permission_mode(m._thread(tid)), "write")

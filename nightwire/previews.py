@@ -67,7 +67,7 @@ class Previews:
         if asset:
             relative = Path(asset)
             if (
-                relative.is_absolute()
+                relative.anchor
                 or relative.suffix[1:].lower() not in _ASSETS
                 or any(part.startswith(".") for part in relative.parts)
             ):

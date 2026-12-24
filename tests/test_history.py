@@ -15,7 +15,7 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
-        patch_home = patch.dict(os.environ, HOME=str(self.home))
+        patch_home = patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home))
         patch_home.start()
         self.addCleanup(patch_home.stop)
         self.cwd = self.home / "private app"
@@ -49,6 +49,16 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "No matching"):
             await resolve("codex", self.cwd, latest)
 
+    @unittest.skipUnless(os.name == "nt", "Windows paths")
+    async def test_native_paths(self):
+        from nightwire.paths import workspace
+
+        self.assertTrue(workspace(Path(r"\\server\files\project")))
+        self.assertFalse(workspace(Path(r"\\wsl.localhost\Ubuntu\home")))
+        self.assertFalse(workspace(Path(r"\\wsl$\Ubuntu\home")))
+        sid, _ = self.rollout(cwd="\\\\?\\" + str(self.cwd).upper())
+        self.assertEqual(await resolve("codex", self.cwd, sid), sid)
+
     async def test_claude(self):
         sid = str(uuid4())
         path = self.claude / f"{sid}.jsonl"
@@ -64,8 +74,13 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_ignore_malformed_and_redirects(self):
         _, path = self.rollout()
-        real = path.rename(self.home / "away")
-        path.symlink_to(real)
+        if os.name == "nt":
+            import _winapi
+            target = self.codex.rename(self.home / "away")
+            _winapi.CreateJunction(str(target), str(self.codex))
+        else:
+            real = path.rename(self.home / "away")
+            path.symlink_to(real)
         _, bad = self.rollout()
         bad.write_bytes(b"[broken\n")
         self.assertFalse(await discover("codex", self.cwd))

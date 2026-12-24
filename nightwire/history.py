@@ -1,7 +1,6 @@
 """Read saved CLI session metadata locally. Never return transcript messages."""
 
 import asyncio
-import fcntl
 import hashlib
 import json
 import os
@@ -11,6 +10,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
+
+from .paths import workspace
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,18 @@ def codex_busy(agent, sid):
         return False
     path = Path.home() / ".codex" / "thread-writer-locks" / f"{sid}.lock"
     try:
+        if os.name == "nt":
+            import msvcrt
+            from .private import open_read
+
+            with open_read(path, private=False) as stream:
+                try:
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBRLCK, 1)
+                except PermissionError:
+                    return True
+            return False
+        import fcntl
+
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         try:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -53,7 +66,7 @@ def codex_busy(agent, sid):
             return True
         finally:
             os.close(fd)
-    except OSError:
+    except (OSError, ValueError):
         # Older CLI versions may have no lock directory. Codex remains authoritative.
         pass
     return False
@@ -61,6 +74,8 @@ def codex_busy(agent, sid):
 
 def _paths(agent: str, cwd: Path | None, target: str | None):
     if agent == "koji":
+        if os.name == "nt":
+            return  # Koji requires a POSIX host.
         root = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state") / "koji-code"
         folder = hashlib.sha256(os.fsencode(cwd)).hexdigest() if cwd else "*"
         pattern = f"{folder}/{target or '*'}.json"
@@ -139,8 +154,13 @@ def _directory(path: Path, agent: str, sid: str) -> Path | None:
                     return None
                 meta = event
             raw = meta.get("cwd")
-            if isinstance(raw, str) and Path(raw).is_absolute():
-                return Path(raw)
+            if isinstance(raw, str):
+                # Rust reports canonical paths using the extended Windows prefix.
+                if os.name == "nt":
+                    raw = raw.replace("\\\\?\\UNC\\", "\\\\", 1).removeprefix("\\\\?\\")
+                path = Path(raw)
+                if workspace(path):
+                    return path
             return None
     return None
 

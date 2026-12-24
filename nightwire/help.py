@@ -43,8 +43,8 @@ For API credits, check [Credit grants](https://platform.openai.com/settings/orga
         "permissions gpu",
         "write read network windows cuda access approve",
         """Use `/permissions` in a thread or `/permissions scope:codex-default` for the shared defaults. New chats and resumed sessions use automatic writes and full user access unless you chose a restriction. This can include files outside ~/Projects, networking and native Windows commands on WSL.
-`/permissions mode:read` disables edits. `mode:ask` requests approval. `mode:write` enables automatic writes. Use `full_host:False` for restricted Linux access. Windows PowerShell is a separate grant for Codex and Koji. Use `windows:False` to disable it too.
-`/gpu` tests CUDA in a disposable Codex shell. If it fails, compare with `nvidia-smi` in WSL.""",
+`/permissions mode:read` disables edits. `mode:ask` requests approval. `mode:write` enables automatic writes. Use `full_host:False` for sandboxed access. On WSL, Windows PowerShell is a separate grant for Codex and Koji. Use `windows:False` to disable it too.
+`/gpu` checks the native Windows CUDA driver or a disposable Codex shell on WSL. If it fails, compare with `nvidia-smi`.""",
     ),
     "handoff": (
         "Switch, reset or close",

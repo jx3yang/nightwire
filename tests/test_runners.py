@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from nightwire.runners import RunnerError, run
+from tests.cli import fake_cli
 
 SID = "0199a213-81c0-7800-8aa1-bbab2a035a53"
 PROMPT = "--flag\n$(ls) 🪴"
@@ -15,10 +16,11 @@ PROMPT = "--flag\n$(ls) 🪴"
 
 class RunnerTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        fake_cli(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.cwd = Path(tmp.name)
-        env = patch.dict(os.environ, PATH=str(self.cwd), DISCORD_TOKEN="private")
+        env = patch.dict(os.environ, PATH=str(self.cwd), USERPROFILE=str(self.cwd), DISCORD_TOKEN="private")
         env.start()
         self.addCleanup(env.stop)
         self.emit = AsyncMock()
@@ -63,8 +65,14 @@ print({stream!r}, flush=True)
         self.emit.assert_awaited_once_with("Running a command…")
         self.assertNotIn("nightwire_gpu", str(self.args()))
         self.assertIn("read-only", self.args())
+        if os.name == "nt":
+            self.assertIn('windows.sandbox="unelevated"', self.args())
+            (self.cwd / ".codex").mkdir()
+            (self.cwd / ".codex/config.toml").write_text('[windows]\nsandbox="elevated"')
         await run("codex", self.cwd, PROMPT, SID, self.emit, writable=True)
         self.assertIn("workspace-write", self.args())
+        if os.name == "nt":
+            self.assertIn('windows.sandbox="elevated"', self.args())
         self.assertEqual(self.args()[-3:], ["resume", SID, "-"])
         self.assertIn("sandbox_workspace_write.network_access=false", self.args())
         await run("codex", self.cwd, PROMPT, SID, self.emit, writable=True, network=True)
@@ -72,7 +80,7 @@ print({stream!r}, flush=True)
         self.assertEqual(self.args()[-3:], ["resume", SID, "-"])
         self.assertNotIn("nightwire_windows", str(self.args()))
         await run("codex", self.cwd, PROMPT, SID, self.emit, writable=True, windows_access=True)
-        self.assertIn("mcp_servers.nightwire_windows", str(self.args()))
+        self.assertEqual("mcp_servers.nightwire_windows" in str(self.args()), os.name != "nt")
         self.assertEqual(self.args()[-3:], ["resume", SID, "-"])
         await run("codex", self.cwd, PROMPT, None, self.emit, network=True, windows_access=True)
         self.assertNotIn("nightwire_windows", str(self.args()))

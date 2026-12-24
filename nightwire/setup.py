@@ -6,6 +6,9 @@ import re
 import warnings
 from pathlib import Path
 
+from . import private
+from .paths import home
+
 
 def _discord_id(label: str) -> int:
     while True:
@@ -16,9 +19,7 @@ def _discord_id(label: str) -> int:
 
 
 def _create(path: Path, data: str) -> None:
-    with os.fdopen(
-        os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8"
-    ) as file:
+    with private.create(path) as file:
         file.write(data)
 
 
@@ -52,7 +53,10 @@ def setup(path: Path) -> None:
                 token = getpass.getpass("Bot token (Enter to use DISCORD_TOKEN) > ").strip()
             except getpass.GetPassWarning:
                 print("No secure terminal available. Set DISCORD_TOKEN before starting.")
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.parent == home() or not path.parent.exists():
+        private.private_dir(path.parent)
+    elif os.name == "nt" and not private.is_private(path.parent):
+        raise ValueError("Choose a private directory for the configuration.")
     _create(path, "\n".join(lines) + "\n")
     print(f"Created {path}")
     if token:

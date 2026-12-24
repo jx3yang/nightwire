@@ -10,6 +10,8 @@ import traceback
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from .private import private_dir
+
 # Library messages can contain webhook URLs, session IDs, request bodies or
 # repr(task). Retain the event and call site without copying the payload.
 EVENTS = {
@@ -59,6 +61,10 @@ class PrivateLog(RotatingFileHandler):
 
     def _open(self):
         def opener(path, flags):
+            if os.name == "nt":
+                from .winfiles import open_fd
+
+                return open_fd(Path(path), "a")
             fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
             try:
                 info = os.fstat(fd)
@@ -90,11 +96,7 @@ class PrivateLog(RotatingFileHandler):
 def install(config, role):
     directory = config.absolute().parent / "logs"
     try:
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
-            raise OSError("Unsafe log directory")
-        directory.chmod(0o700)
+        private_dir(directory)
         handler = PrivateLog(directory / f"{role}.log", maxBytes=5 * 1024 * 1024, backupCount=4)
     except OSError:
         logging.warning("Private diagnostic log unavailable. Continuing with console logging.")
