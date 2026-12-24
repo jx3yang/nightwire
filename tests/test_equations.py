@@ -1,9 +1,12 @@
+import io
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import discord
+from PIL import Image
 
+from nightwire import diagrams
 from nightwire.equations import readable, render, sections
 from nightwire.presentation import TurnCard, last_answer
 
@@ -14,6 +17,18 @@ class Equations(unittest.TestCase):
         self.assertEqual(list(sections(text)), [("Use xᵢ² and α ≤ β. ", "a+b"), (" Then ", "x^2")])
         self.assertEqual(readable(r"\frac{1}{2}"), "(1)/(2)")
         self.assertEqual(readable(r"\sqrt{x}"), "√(x)")
+
+    def test_nightwire_theme(self):
+        source = "flowchart TD\nA{Ready?} -->|Yes| B[Run]\nA -->|No| C[Wait]\nB --> A"
+        block = f"```mermaid\n{source}\n```"
+        png = diagrams.render(diagrams.Diagram(block, source))
+        self.assertEqual(diagrams.original(png), block)
+        with Image.open(io.BytesIO(png)) as image:
+            palette = {
+                color for count, color in image.convert("RGB").getcolors(1_000_000) if count > 10
+            }
+        for color in ("0D1626", "182B42", "27304D", "61DBE7", "65E6A8", "FF8996"):
+            self.assertIn(tuple(bytes.fromhex(color)), palette, color)
 
     def test_literals(self):
         text = r"""From $5 to $10. Escaped \$5. `$x_i$` and ``\[x\]``

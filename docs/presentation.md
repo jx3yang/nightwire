@@ -6,7 +6,7 @@ Nightwire mentions the configured owner once at the start of a final answer, inc
 
 ## Mermaid diagrams
 
-Nightwire renders fenced `mermaid` blocks locally as PNGs with mmdr. Plain code fences starting with a directed `flowchart`, `graph` or `sequenceDiagram` also work. The PNG includes the diagram source for `/resend`. If the renderer cannot handle the syntax or Discord cannot accept the attachment, the code stays in the reply. The Markdown attachment threshold still applies.
+Nightwire renders fenced `mermaid` blocks locally as PNGs with mmdr. The Nightwire theme uses a navy background, cyan arrows and rounded boxes. Flowchart branches labeled Yes and No appear in green and red. Mermaid blocks with their own YAML front matter keep their supplied configuration. Plain code fences starting with a directed `flowchart`, `graph` or `sequenceDiagram` also work. The PNG includes the diagram source for `/resend`. If the renderer cannot handle the syntax or Discord cannot accept the attachment, the code stays in the reply. The Markdown attachment threshold still applies.
 
 ## Equations
 
