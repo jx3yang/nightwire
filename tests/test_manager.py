@@ -31,6 +31,28 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         await self.manager.start(1, "codex", self.folder, "first", self.send, mode="read")
         return self.manager.tasks[1]
 
+    async def test_completed_turn_survives_delivery_timeout_and_restart(self):
+        async def send(text):
+            if text == "answer":
+                raise TimeoutError
+
+        self.send.side_effect = send
+        task = await self.start()
+        await self.manager.reply(1, "pending", self.send)
+        await task
+        self.assertIn("/resend", self.manager.status(1))
+        self.assertEqual(self.manager.pending_count(1), 1)
+        await self.manager.close()
+        self.open()
+        pending = self.manager.pending_delivery(1)
+        self.assertEqual(pending["answer"], "answer")
+        self.assertEqual(self.manager._thread(1)["session"], "abc")
+        self.manager.acknowledge_delivery(1, pending["id"] + 1)
+        self.assertIsNotNone(self.manager.pending_delivery(1))
+        self.manager.acknowledge_delivery(1, pending["id"])
+        self.assertIsNone(self.manager.pending_delivery(1))
+        self.assertEqual(self.run.await_count, 1)
+
     async def test_order_restart_and_reset(self):
         task = await self.start()
         await self.manager.reply(1, "second", self.send)

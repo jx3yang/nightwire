@@ -1,4 +1,4 @@
-"""One active Codex turn. Owner replies can include a screenshot."""
+"""One active Codex turn. Owner replies can include files."""
 
 import asyncio
 import json
@@ -61,7 +61,7 @@ class Steering:
         self.pump()
 
     def offer(self, seq, mid):
-        # A forced separate turn, non-image attachment or recovered message forms a queue boundary.
+        # A forced separate turn, staged batch or recovered message forms a queue boundary.
         if self.manager.pending_count(self.tid) != len(self.eligible) + 1:
             return False
         self.eligible[seq] = mid
@@ -100,7 +100,7 @@ class Steering:
             },
         }
         try:
-            # Keep images available after acknowledgement until the turn ends.
+            # Keep files available after acknowledgement until the turn ends.
             prompt, path = prepare_input(prompt, self.images)
             request["params"]["input"] = codex_input(prompt, path)
             self.proc.stdin.write((json.dumps(request) + "\n").encode())

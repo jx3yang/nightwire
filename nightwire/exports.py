@@ -23,7 +23,12 @@ _HTML = {"html", "htm"}
 _EXTENSIONS = _MEDIA | _DOCUMENTS | _HTML | {"txt", "md", "zip"}
 # Leave room for multipart headers in Discord's 25 MiB message request.
 _BATCH_BYTES = 25 * 1024**2 - 64 * 1024
-_LINK = re.compile(r"\[[^\[\]\n]*\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)")
+_FENCE = re.compile(r"`{3,}|~{3,}")
+_INLINE_CODE = re.compile(r"(?<!`)(`++).*?(?<!`)\1(?!`)", re.S)
+_LINK = re.compile(
+    r"(?<!\\)\[[^\[\]\n]*\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+?)"
+    r"""(?:(?<![ \t])[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?\)"""
+)
 
 
 def permitted(path, root):
@@ -39,20 +44,32 @@ def permitted(path, root):
     )
 
 
-def linked_files(answer, root):
-    seen = set()
+def _prose(answer):
+    """Exclude code samples without joining pieces into a new link or path."""
     fence = None
+    paragraph = []
     for line in answer.splitlines():
-        line = line.lstrip()
-        if line.startswith(("```", "~~~")):
-            if fence is None:
-                fence = line[:3]
-            elif line.startswith(fence):
+        stripped = line.strip()
+        if fence:
+            if stripped.startswith(fence) and not stripped.strip(fence[0]):
                 fence = None
             continue
-        if fence:
+        if marker := _FENCE.match(stripped):
+            fence = marker[0]
+        elif stripped and not line.startswith(("    ", "\t")):
+            paragraph.append(line)
             continue
-        for match in _LINK.finditer(re.sub(r"`[^`]*`", "", line)):
+        if paragraph:
+            yield _INLINE_CODE.sub("\0", "\n".join(paragraph))
+            paragraph.clear()
+    if paragraph:
+        yield _INLINE_CODE.sub("\0", "\n".join(paragraph))
+
+
+def linked_files(answer, root):
+    seen = set()
+    for prose in _prose(answer):
+        for match in _LINK.finditer(prose):
             target = match[1].removeprefix("<").removesuffix(">")
             if target.startswith("file:///"):
                 target = target[7:]

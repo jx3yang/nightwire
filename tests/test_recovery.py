@@ -91,6 +91,37 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.run.assert_awaited_once()
         self.assertFalse(self.m.pending_count())
 
+    async def test_resend_after_outage_and_restart_retries_only_delivery(self):
+        del self.client.card  # Use the real Discord card with a mocked thread.
+
+        async def offline(content, **kwargs):
+            if "done" in content:
+                raise TimeoutError
+            return Mock(spec=discord.Message)
+
+        self.thread.send.side_effect = offline
+        await self.client.on_message(self.message(1))
+        await self.finish()
+        self.assertIn("/resend", self.m.status(4))
+        await self.client.close()
+        self.open()
+        self.assertIn(4, await self.m.recover(self.client))
+        self.thread.send.side_effect = None
+        interaction = SimpleNamespace(
+            channel=self.thread,
+            guild_id=1,
+            user=Mock(id=3, bot=False),
+            response=AsyncMock(),
+            edit_original_response=AsyncMock(),
+        )
+        resend = self.client.tree.get_command("resend", guild=discord.Object(id=1)).callback
+        await resend(interaction)
+        self.assertEqual(self.thread.send.await_args.args[0], "**🔷 Codex**\ndone")
+        self.assertFalse(self.thread.send.await_args.kwargs["allowed_mentions"].users)
+        self.assertIsNone(self.m.pending_delivery(4))
+        self.assertNotIn("/resend", self.m.status(4))
+        self.run.assert_awaited_once()
+
     async def test_failure_keeps_pending_replies_for_review(self):
         self.run.side_effect = OSError()
         await self.client.on_message(self.message(1))
@@ -109,6 +140,39 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         await self.client.inbox.scan()
         await self.finish()
         self.assertEqual([c.args[2] for c in self.run.await_args_list], ["prompt 1", "prompt 2"])
+
+    async def test_stop_and_redirect_preserve_unsent_batch(self):
+        upload = SimpleNamespace(filename="a.txt", size=5, read=AsyncMock(return_value=b"hello"))
+        await self.client.on_message(self.message(1, content="!add", attachments=[upload]))
+        interaction = SimpleNamespace(
+            channel=self.thread,
+            guild_id=1,
+            user=SimpleNamespace(id=3, bot=False),
+            response=AsyncMock(),
+            edit_original_response=AsyncMock(),
+        )
+        for name, args in (("stop", ()), ("redirect", ("replacement",))):
+            command = self.client.tree.get_command(name, guild=self.client.guild_scope)
+            await command.callback(interaction, *args)
+            await self.finish()
+        self.run.assert_awaited_once()
+        self.assertEqual(self.run.await_args.args[2], "replacement")
+        self.base = self.m.cursor(4)
+        await self.client.on_message(self.message(2, content="!send inspect"))
+        await self.finish()
+        self.assertEqual(self.run.await_count, 2)
+        self.assertIn("hello", self.run.await_args.args[2])
+        self.assertFalse(self.m.db.execute("SELECT 1 FROM staged_files").fetchone())
+
+    async def test_failed_add_shows_remaining_batch(self):
+        self.m.stage_files(4, self.base + 1, [("a.txt", b"ok")])
+        bad = SimpleNamespace(filename="bad.txt", size=0, read=AsyncMock(return_value=b""))
+        await self.client.on_message(self.message(2, content="!add", attachments=[bad]))
+        self.assertIn(
+            "Group skipped. Files still staged in this thread: 1", self.send.await_args.args[0]
+        )
+        self.assertEqual(self.m.staged_count(4), 1)
+        self.run.assert_not_awaited()
 
     async def test_batch_across_restart_and_replay(self):
         def upload(name, data=b"content"):

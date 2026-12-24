@@ -39,6 +39,10 @@ Prefer the simplest solution that preserves the user's normal workflow and exist
 - Claim queued turns before execution. Recheck access after restart. Never automatically replay an interrupted turn. Use additive SQLite changes that the previous release can tolerate.
 - Preserve the running installation while testing. Use temporary homes, synthetic IDs, fake CLI processes and mocked Discord. Live startup syncs commands. Publishing, changing host permissions and deploying are separate operations.
 
+## Discord UX review
+
+For user-facing changes, use the relevant scenarios in [Discord UX review](docs/discord-ux.md). Check the actual outgoing text, attachments and controls, including what happens after a failed send or replay. Prefer a regression test that follows a realistic conversation across components. Distinguish a queued message, an accepted steer, a completed turn and a delivered answer in user-facing copy.
+
 ## Verify a change
 
 Use Python 3.11+ on Linux or macOS. If needed, run `python3 -m venv .venv` and `.venv/bin/python -m pip install -e .`. Tests run from the checkout without a Discord login.

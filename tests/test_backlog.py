@@ -133,6 +133,21 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.run.await_args.kwargs["image_path"].exists())
         self.assertNotIn(b"test image", (self.state_folder / "sessions.sqlite").read_bytes())
 
+    async def test_stop_after_workspace_moves_still_cancels_and_clears_queue(self):
+        await self.active()
+        task = self.m.tasks[4]
+        await self.m.reply(4, "queued", self.send)
+        self.m.db.execute("UPDATE threads SET cwd='missing' WHERE id='4'")
+        with self.assertRaises(UserError):
+            await self.m.stop(5)
+        self.assertFalse(task.done())
+        await self.m.stop(4)
+        self.assertTrue(task.cancelled())
+        self.assertEqual(self.m.pending_count(4), 0)
+        self.assertIn(4, self.m.thread_ids())
+        with self.assertRaisesRegex(UserError, "working directory"):
+            await self.m.reply(4, "new work", self.send)
+
     async def test_drop_stop_terminate_and_schedule(self):
         self.m.schedule(4, "scheduled", 0, 0, 1)
         job = next(self.m.due(1))

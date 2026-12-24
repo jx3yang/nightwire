@@ -12,7 +12,12 @@ from nightwire.runners import RunnerError, _command, _progress
 
 
 def file(name="demo.py", data=b"print('hi')"):
-    return SimpleNamespace(filename=name, size=len(data), read=AsyncMock(return_value=data))
+    return SimpleNamespace(
+        filename=name,
+        size=len(data),
+        read=AsyncMock(return_value=data),
+        is_voice_message=lambda: name.endswith(".ogg"),
+    )
 
 
 class TestInput(unittest.IsolatedAsyncioTestCase):
@@ -75,6 +80,23 @@ class TestCard(unittest.IsolatedAsyncioTestCase):
         await self.card.stop()
         await self.card.commentary("late")
         self.assertEqual(self.thread.send.await_count, 2)
+
+    async def test_attachment_timeouts_fall_back_to_text(self):
+        delivered = []
+
+        async def send(content, **kwargs):
+            if "file" in kwargs:
+                raise TimeoutError
+            delivered.append(content)
+
+        self.thread.send.side_effect = send
+        self.thread.permissions_for.return_value.attach_files = True
+        await self.card("Intro\n$$a+b$$\nCrucial next steps")
+        self.assertIn("a+b", "".join(delivered))
+        self.assertIn("Crucial next steps", "".join(delivered))
+        delivered.clear()
+        await self.card("x" * 50001)
+        self.assertEqual("".join(delivered), "x" * 50001)
 
     async def test_single_card(self):
         await self.card.start("Codex")
@@ -215,6 +237,14 @@ class TestCard(unittest.IsolatedAsyncioTestCase):
 
 
 class TestOutput(unittest.TestCase):
+    def test_keep_link_and_words_intact_at_message_boundary(self):
+        link = "[Download report](https://example.com/report_(final).pdf)"
+        for source in ("a " * 990 + link, "word " * 490):
+            parts = list(chunks(source))
+            self.assertEqual("".join(parts), source.strip())
+            self.assertTrue(parts[0].endswith(" "))
+        self.assertEqual(list(chunks("a " * 990 + link))[-1], link)
+
     def test_fences(self):
         parts = list(chunks("```py\n" + "🎨" * 3300 + "\n```"))
         self.assertEqual(sum(part.count("🎨") for part in parts), 3300)

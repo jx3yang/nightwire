@@ -16,7 +16,9 @@ Inline expressions such as `$x_i^2$` or `\(\alpha \leq \beta\)` become copyable 
 
 ## Replaying an answer
 
-Use `/resend` in a task thread after an update to try the current formatter and file delivery without spending model tokens. Nightwire reads its latest identifiable answer from Discord history, skips upload buttons and progress cards, and posts the result in the same thread. It needs **Read Message History**. The command leaves the agent session and queue alone.
+If an agent finishes but Discord delivery raises an error, check `/status` and use `/resend` before starting new work. The latest undelivered answer in that thread survives a restart in the local sessions database. Successful resend, a newer completed turn, `/reset` or closing the thread clears it. A timeout can leave a partial or duplicate message on Discord. Review any held follow-ups with `/queue` before using `/queue resume:True`.
+
+Use `/resend` in a task thread after an update to try the current formatter and file delivery without spending model tokens. When there is no undelivered answer, Nightwire reads its latest identifiable answer from Discord history, skips upload buttons and progress cards, and posts the result in the same thread. It needs **Read Message History**. The command leaves the agent session and queue alone.
 
 Replay uses the text Discord retained, so earlier formatting changes may remain. Linked media comes from the current workspace files, which may have changed since the original answer.
 
@@ -48,7 +50,7 @@ Send up to **10 files per Discord message** in a task thread. Captions are optio
 2. Repeat with more groups. You can stage up to 100 files and 40 MiB total.
 3. Send `!send Compare all the reports` without attachments. Replace the instruction with your own. Use `!clearfiles` instead to discard the batch.
 
-Staging uses no agent turns. It survives a restart. Ordinary messages do not consume staged files. Staged data stays in the local Nightwire database until submitted or cleared. Stopping, resetting or closing a thread also clears its staged files. After submission the usual queue and delivery rules apply.
+Staging uses no agent turns. It survives a restart. Ordinary messages do not consume staged files. Staged data stays in the local Nightwire database until submitted or cleared. `/stop` and `/redirect` preserve unsent staged files. Resetting or closing a thread clears them. After submission the usual queue and delivery rules apply.
 
 Nightwire accepts Unicode, punctuation, dotfiles, extensionless names and duplicate names. Path separators, control characters and empty files are rejected. Small UTF-8 text files go inline as untrusted JSON up to 64 KiB combined. Larger files and binary data get private, numbered temporary paths for the turn. Agents need suitable tools and access to those paths to interpret files such as PDFs and spreadsheets. Nightwire does not extract uploaded archives. Avoid uploading secrets.
 
@@ -60,7 +62,7 @@ Install [faster-whisper](https://github.com/SYSTRAN/faster-whisper) into the bot
 voice_model = "/absolute/path/to/faster-whisper-small"
 ```
 
-Send one Ogg or Opus recording in an Ogg container, up to 2 MiB and two minutes long. Decoding and transcription run locally on CPU. The transcript is sent directly to the selected coding agent as your instruction. Discord receives the recording. Recognition can make mistakes, so use text for precise filenames and consequential actions. Omit the setting to disable voice input.
+Record a Discord voice message in an Ogg container, up to 2 MiB and two minutes long. Decoding and transcription run locally on CPU. The transcript is sent directly to the selected coding agent as your instruction. Discord receives the recording. Recognition can make mistakes, so use text for precise filenames and consequential actions. Omit the setting to disable voice input.
 
 ## Model settings
 
@@ -68,4 +70,4 @@ Send one Ogg or Opus recording in an Ogg container, up to 2 MiB and two minutes 
 
 ## Screenshots
 
-Send PNG or JPEG images up to 4 MiB each with or without a caption. Image-only groups support live steering on solo Codex turns. Mixed attachments queue when busy. Model image limits still apply. Nightwire checks file signatures and uses a private temporary directory during the turn. Codex receives a local image path and Claude receives base64 image content. The temporary copy is removed when the turn exits normally or is cancelled. Discord, CLI history and providers may retain the image. Use a vision-capable model and remove sensitive content first.
+Send PNG or JPEG images up to 4 MiB each with or without a caption. Ordinary mixed attachments and voice transcripts support live steering on solo Codex turns. A staged `!send` batch with non-image files queues when busy. Regular Ogg or Opus uploads are treated as files. Model image limits still apply. Nightwire checks file signatures and uses a private temporary directory during the turn. Codex receives a local image path and Claude receives base64 image content. The temporary copy is removed when the turn exits normally or is cancelled. Discord, CLI history and providers may retain the image. Use a vision-capable model and remove sensitive content first.

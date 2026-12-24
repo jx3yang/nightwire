@@ -12,7 +12,7 @@ from .history import SavedSession
 from .media import Screenshot
 from .power import Power
 from .previews import Previews
-from .state import PERSONAS, UserError
+from .state import PERSONAS, UNDELIVERED, UserError
 from .steering import Steering
 from .uploads import Uploads, prepare_input
 
@@ -447,11 +447,11 @@ class Manager(Backlog):
             state = self.db.execute(
                 "SELECT state FROM activity WHERE tid=?", (str(thread_id),)
             ).fetchone()
-            if state and state[0] in ("Interrupted by restart", "Failed"):
+            if state and state[0] in ("Interrupted by restart", "Failed", UNDELIVERED):
                 self._enqueue(thread_id, row, prompt, send, mid=mid)
                 if not count:
                     await send(
-                        "Recovered a missed reply after an interrupted or failed turn. Review /queue, then /queue resume:True or /stop."
+                        "Recovered a missed reply after an interruption or delivery issue. Review /queue, then /queue resume:True or /stop."
                     )
                 return
         if count and not active and not self.draining:
@@ -726,7 +726,27 @@ class Manager(Backlog):
                 session, answer = await self._turn(row, prompt, session, send)
                 self.live.pop(tid, None)
                 self.db.execute("UPDATE threads SET session=? WHERE id=?", (session, str(tid)))
-                await deliver(send, "finish", answer or "Finished without a text response.")
+                answer = answer or "Finished without a text response."
+                try:
+                    await deliver(send, "finish", answer)
+                except Exception as exc:
+                    # The agent has already committed its turn. Retry only Discord delivery.
+                    log.warning("Answer delivery unconfirmed (%s)", type(exc).__name__)
+                    heading = getattr(send, "answer_heading", "")
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO undelivered(tid,heading,answer) VALUES (?,?,?)",
+                        (str(tid), heading if isinstance(heading, str) else "", answer),
+                    )
+                    self.record(tid, UNDELIVERED)
+                    notice = "Agent finished. Discord delivery is unconfirmed. Use /resend without running the agent again."
+                    if self.pending_count(tid):
+                        notice += " Queued replies held. Review /queue before /queue resume:True."
+                    try:
+                        await send(notice)
+                    except Exception as error:
+                        log.warning("Delivery notice failed (%s)", type(error).__name__)
+                    return False
+                self.db.execute("DELETE FROM undelivered WHERE tid=?", (str(tid),))
                 self.record(tid, "Done")
                 in_flight = False
                 self.started.pop(tid)
@@ -799,7 +819,8 @@ class Manager(Backlog):
         )
 
     async def stop(self, thread_id: int) -> str:
-        self._thread(thread_id)
+        # An agent may have moved or removed its working directory.
+        self._owned(thread_id)
         task = self.tasks.get(thread_id)
         count = self.pending_count(thread_id)
         self._clear(thread_id)
@@ -860,6 +881,7 @@ class Manager(Backlog):
                     "codex_full_host",
                     "thread_keepalive",
                     "staged_files",
+                    "undelivered",
                     "discord_cursor",
                     "discord_receipts",
                 ):
@@ -875,12 +897,13 @@ class Manager(Backlog):
         self.idle(thread_id)
 
         self.unschedule(thread_id)
+        self.db.execute("DELETE FROM undelivered WHERE tid=?", (str(thread_id),))
         self.db.execute("DELETE FROM staged_files WHERE tid=?", (str(thread_id),))
         self.db.execute("DELETE FROM peers WHERE tid=?", (str(thread_id),))
         self.db.execute("UPDATE threads SET session=NULL WHERE id=?", (str(thread_id),))
         self.reset_cursor(thread_id)
         self.record(thread_id, "Idle")
-        return "Fresh session. Schedule cleared. Thread history remains visible."
+        return "Fresh session. Schedule, staged files and any undelivered answer cleared. Thread history remains visible."
 
     async def close(self):
         if self.closed:

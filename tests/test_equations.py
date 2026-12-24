@@ -8,7 +8,7 @@ from PIL import Image
 
 from nightwire import diagrams
 from nightwire.equations import readable, render, sections
-from nightwire.presentation import TurnCard, last_answer
+from nightwire.presentation import TurnCard, last_answer, matches_rendered_answer
 
 
 class Equations(unittest.TestCase):
@@ -100,6 +100,47 @@ All done."""
             c.args[0] for c in self.thread.send.await_args_list if "file" not in c.kwargs
         )
         self.assertEqual(delivered, "a" * 2500 + "\nx²")
+
+    async def test_replay_formatted_multi_message_answer(self):
+        heading = "**🔷 Codex**\n"
+        formula = "x" + " " * 520 + "+y"
+        text = (
+            "Area $x^2$\n\n|A|B|\n|---|---|\n|1|2|\n\n" + "more " * 610 + "$$" + formula + "$$\nEnd"
+        )
+        messages = []
+
+        async def capture(content, *, file=None, **kwargs):
+            attachments = []
+            if file:
+                attachments.append(
+                    SimpleNamespace(
+                        filename=file.filename,
+                        description=file.description,
+                        read=AsyncMock(return_value=file.fp.read()),
+                    )
+                )
+            messages.append(
+                SimpleNamespace(
+                    author=SimpleNamespace(id=1),
+                    webhook_id=None,
+                    flags=SimpleNamespace(suppress_notifications=False),
+                    components=[],
+                    content=content or "",
+                    attachments=attachments,
+                )
+            )
+
+        async def history(**kwargs):
+            for message in reversed(messages):
+                yield message
+
+        self.thread.send.side_effect = capture
+        self.thread.history = history
+        await self.card(text, heading=heading, ping_owner=True)
+        _, replay = await last_answer(self.thread, 1, 123)
+        self.assertIn(formula, replay)
+        self.assertTrue(matches_rendered_answer(text, replay, heading, 123))
+        self.assertFalse(matches_rendered_answer(text + " altered", replay, heading, 123))
 
     async def test_diagram_replay(self):
         heading = "**🔷 Codex**\n"

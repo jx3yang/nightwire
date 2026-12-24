@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -175,7 +176,11 @@ async def locate(session_id: str, agent: str | None = None) -> SavedSession:
 
 
 def _scan(
-    agent: str, directories: set[Path] | None, limit: int | None, query: str = ""
+    agent: str,
+    directories: set[Path] | None,
+    limit: int | None,
+    query: str = "",
+    eligible: Callable[[str, Path], bool] | None = None,
 ) -> list[Session]:
     if (
         agent not in ("codex", "claude", "koji")
@@ -203,6 +208,7 @@ def _scan(
                 and (directories is None or directory in directories)
                 and directory.is_dir()
                 and directory.resolve(strict=True) == directory
+                and (eligible is None or eligible(sid, directory))
             ):
                 found[sid] = Session(sid, updated, directory)
                 if limit is not None and len(found) >= limit:
@@ -217,8 +223,10 @@ async def discover(agent: str, cwd: Path, limit: int = 25) -> list[Session]:
     return await asyncio.to_thread(_scan, agent, {cwd}, limit)
 
 
-async def recent(agent: str, directories: set[Path] | None, query: str) -> list[Session]:
-    return await asyncio.to_thread(_scan, agent, directories, 25, query.strip().lower())
+async def recent(
+    agent: str, directories: set[Path] | None, query: str, *, eligible=None
+) -> list[Session]:
+    return await asyncio.to_thread(_scan, agent, directories, 25, query.strip().lower(), eligible)
 
 
 async def resolve(agent: str, cwd: Path, session_id: str) -> str:
@@ -294,7 +302,7 @@ def generated_image(session, item):
     return None
 
 
-def replay_images(session, answer, since=None):
+def replay_images(session, answer, since=None, *, matches_rendered=None):
     """Match the latest recorded completion to Discord before replaying its images."""
     if not _valid(session):
         return []
@@ -323,9 +331,10 @@ def replay_images(session, answer, since=None):
             if event.get("type") == "task_complete":
                 if turn:
                     break
-                if (
-                    event.get("last_agent_message") or "Generated image."
-                ).strip() != answer.strip():
+                source_text = event.get("last_agent_message") or "Generated image."
+                if source_text.strip() != answer.strip() and not (
+                    since is None and matches_rendered and matches_rendered(source_text)
+                ):
                     return []
                 turn = event.get("turn_id")
                 if not turn:

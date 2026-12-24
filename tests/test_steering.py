@@ -1,6 +1,7 @@
 """Drive Discord replies through the real subprocess adapter against a scripted Codex."""
 
 import asyncio
+import json
 import os
 import sys
 import unittest
@@ -212,6 +213,101 @@ done()
         await self.wait(lambda: "Codex accepted" in str(self.card.await_args_list))
         await self.finish()
         self.assertEqual(self.lines("starts"), ["initial"])
+
+    async def test_mixed_files_steer_and_survive_ack(self):
+        await self.start("""
+msg=read('turn/steer')
+text,image=msg['params']['input']
+files=json.loads(text['text'].splitlines()[-1])
+assert files[0]['content']=='details'
+assert image['type']=='localImage' and image['path']==files[1]['path']
+paths=[Path(f['path']) for f in files[1:]]
+out(id=msg['id'],result=dict(turnId='turn'))
+follow=read('turn/steer')
+assert json.loads(follow['params']['input'][0]['text'].splitlines()[-1])[0]['content']=='appendix'
+assert [p.read_bytes().hex() for p in paths]==['ffd8ff01','4f67675300']
+Path('paths').write_text(json.dumps([str(p) for p in paths]))
+out(id=follow['id'],result=dict(turnId='turn'))
+wait('finish')
+done()
+""")
+        files = [
+            Mock(filename=name, size=len(data), read=AsyncMock(return_value=data))
+            for name, data in [
+                ("details.txt", b"details"),
+                ("pic.jpg", b"\xff\xd8\xff\x01"),
+                ("mix.ogg", b"OggS\x00"),
+            ]
+        ]
+        await self.reply("compare", files)
+        await self.reply(
+            "", [Mock(filename="message.txt", size=8, read=AsyncMock(return_value=b"appendix"))]
+        )
+        await self.wait(lambda: (self.root / "paths").exists())
+        paths = [Path(p) for p in json.loads((self.root / "paths").read_text())]
+        await self.finish()
+        self.assertFalse(any(p.exists() for p in paths))
+        self.assertEqual(self.lines("starts"), ["initial"])
+
+    async def test_ogg_file_and_real_voice_steer_distinctly(self):
+        await self.start("""
+msg=read('turn/steer')
+entry=json.loads(msg['params']['input'][0]['text'].splitlines()[-1])[0]
+assert entry['filename']=='mix.ogg' and Path(entry['path']).read_bytes().hex()=='4f67675300'
+out(id=msg['id'],result=dict(turnId='turn'))
+voice=read('turn/steer')
+assert voice['params']['input'][0]['text']=='spoken text'
+out(id=voice['id'],result=dict(turnId='turn'))
+wait('finish')
+done()
+""")
+
+        def upload(voice):
+            return Mock(
+                filename="mix.ogg",
+                size=5,
+                read=AsyncMock(return_value=b"OggS\x00"),
+                is_voice_message=Mock(return_value=voice),
+            )
+
+        await self.reply("inspect", [upload(False)])
+        self.client.config = Config(1, 2, 3, voice_model="/models/demo")
+        with patch("nightwire.presentation._transcribe", return_value="spoken text") as transcribe:
+            await self.reply("", [upload(True)])
+            transcribe.assert_called_once_with(b"OggS\x00", "/models/demo")
+        await self.wait(
+            lambda: sum("Codex accepted" in str(c) for c in self.card.await_args_list) == 2
+        )
+        await self.finish()
+        self.assertEqual(self.lines("starts"), ["initial"])
+
+    async def test_staged_non_image_still_requests_a_separate_turn(self):
+        await self.start("wait('finish')\ndone()")
+        mid = self.m.cursor(4) + 1
+        self.m.stage_files(4, mid, [("report.txt", b"summary")])
+        await self.reply("!send read report", mid=mid + 1)
+        self.assertEqual(self.m.pending(4)[0].files, [("report.txt", b"summary")])
+        await self.finish()
+        self.assertEqual(self.lines("starts")[:2], ["initial", "read report"])
+
+    async def test_declined_file_queues_original_bytes(self):
+        await self.start("""
+msg=read('turn/steer')
+entry=json.loads(msg['params']['input'][0]['text'].splitlines()[-1])[0]
+assert Path(entry['path']).read_bytes()==b'%PDF-example'
+out(id=msg['id'],error=dict(code=-32600))
+wait('finish')
+done()
+""")
+        data = b"%PDF-example"
+        await self.reply(
+            "inspect",
+            [Mock(filename="draft.pdf", size=len(data), read=AsyncMock(return_value=data))],
+        )
+        await self.wait(lambda: "declined live input" in str(self.card.await_args_list))
+        self.assertEqual(self.m.pending(4)[0].files, [("draft.pdf", data)])
+        await self.finish()
+        self.assertEqual(self.lines("starts")[:2], ["initial", "inspect"])
 
     async def test_ten_images_share_one_steer(self):
         await self.start("""

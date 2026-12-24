@@ -1,4 +1,4 @@
-"""Per-thread preferences and minimal activity history. No transcripts."""
+"""Per-thread preferences, activity history and the latest failed delivery."""
 
 from pathlib import Path
 from time import time
@@ -11,6 +11,9 @@ PERSONAS = {
     "tester": "Focus on edge cases and regression coverage. Report which checks actually ran.",
     "performance": "Measure first. Identify bottlenecks and quantify the effect of any change.",
 }
+
+
+UNDELIVERED = "Completed · delivery unconfirmed · use /resend"
 
 
 class UserError(Exception):
@@ -51,6 +54,8 @@ class State:
             tid TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS peers (
             tid TEXT PRIMARY KEY, session TEXT UNIQUE);
+        CREATE TABLE IF NOT EXISTS undelivered (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, tid TEXT UNIQUE, heading TEXT, answer TEXT);
         CREATE TABLE IF NOT EXISTS activity (
             tid TEXT PRIMARY KEY, state TEXT, updated INTEGER);
         CREATE TABLE IF NOT EXISTS events (
@@ -69,6 +74,20 @@ class State:
         self.db.execute("""UPDATE activity SET state='Interrupted by restart'
             WHERE state IN ('Running','Needs input')""")
         self.db.execute("DELETE FROM events WHERE stamp < ?", (int(time()) - 30 * 86400,))
+
+    def pending_delivery(self, tid):
+        self._thread(tid)
+        return self.db.execute("SELECT * FROM undelivered WHERE tid=?", (str(tid),)).fetchone()
+
+    def acknowledge_delivery(self, tid, delivery_id):
+        self._thread(tid)
+        # A newer answer may have finished while Discord was accepting this resend.
+        if self.db.execute(
+            "DELETE FROM undelivered WHERE tid=? AND id=?", (str(tid), delivery_id)
+        ).rowcount:
+            self.db.execute(
+                "UPDATE activity SET state='Done' WHERE tid=? AND state=?", (str(tid), UNDELIVERED)
+            )
 
     def prefs(self, tid):
         self._thread(tid)
@@ -149,6 +168,7 @@ class State:
                 "Failed",
                 "Interrupted by restart",
                 "Queue held",
+                UNDELIVERED,
             ):
                 continue
             if since is not None and (r["updated"] or 0) < since:

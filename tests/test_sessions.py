@@ -137,6 +137,22 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         options = await cmd._params["session"].autocomplete(self.i, "")
         self.assertEqual([option.value for option in options], [sid])
 
+    async def test_resume_autocomplete_limits_after_filtering(self):
+        available = [self.save("Available", n) for n in range(26)]
+        for n in range(23):
+            sid = self.save("Linked", 100 + n)
+            self.manager.bind(100 + n, "codex", self.app, session=sid)
+        peer = self.save("Peer", 200)
+        self.manager.db.execute("INSERT INTO peers VALUES ('100', ?)", (peer,))
+        self.save("Private", 201, self.storage)
+        self.i.namespace = SimpleNamespace(agent=None)
+        cmd = self.client.tree.get_command("resume", guild=self.client.guild_scope)
+        autocomplete = cmd._params["session"].autocomplete
+        options = await autocomplete(self.i, "")
+        self.assertEqual([option.value for option in options], list(reversed(available))[:25])
+        options = await autocomplete(self.i, available[0])
+        self.assertEqual([option.value for option in options], [available[0]])
+
     async def test_access_rechecked(self):
         self.save("Test")
         await self.command(self.i)

@@ -8,7 +8,7 @@ from pathlib import Path
 from discord.utils import time_snowflake
 
 from .media import Screenshot
-from .state import State, UserError
+from .state import UNDELIVERED, State, UserError
 from .uploads import BATCH_BYTES, BATCH_FILES, AttachmentError, Uploads
 
 Send = Callable[[str], Awaitable[None]]
@@ -114,6 +114,12 @@ class Backlog(State):
         return self.db.execute("SELECT count(*) FROM backlog WHERE tid=?", (str(tid),)).fetchone()[
             0
         ]
+
+    def staged_count(self, tid):
+        self._owned(tid)
+        return self.db.execute(
+            "SELECT count(*) FROM staged_files WHERE tid=?", (str(tid),)
+        ).fetchone()[0]
 
     def stage_files(self, tid, mid, files):
         self._validate(tid)
@@ -262,7 +268,7 @@ class Backlog(State):
             self.record(tid, "Idle")
 
     def _clear(self, tid):
-        self.db.execute("DELETE FROM staged_files WHERE tid=?", (str(tid),))
+        # Files staged with !add are not part of the queue until !send.
         self.db.execute("DELETE FROM backlog WHERE tid=?", (str(tid),))
         self.queues.pop(tid, None)
 
@@ -361,6 +367,9 @@ class Backlog(State):
                 interrupted = state and state[0] == "Interrupted by restart"
                 if interrupted:
                     failures[tid] = "Previous turn interrupted. It was not replayed."
+                if state and state[0] == UNDELIVERED:
+                    interrupted = True
+                    failures[tid] = UNDELIVERED
                 if not self.pending_count(tid):
                     continue
                 if state and state[0] == "Failed":

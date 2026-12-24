@@ -32,11 +32,11 @@ For API credits, check [Credit grants](https://platform.openai.com/settings/orga
         "Steer, queue or stop",
         "queue redirect stop diff",
         "follow-up cancel progress steering pending",
-        """In a **task thread**, send text, a PNG or JPEG, or both to steer a live solo Codex turn. During a decision, your reply waits and joins the turn once you answer with the buttons and approve any required edits. Text cannot grant approval. Other attachments queue separately.
+        """In a **task thread**, send text or up to 10 files together to steer a live solo Codex turn. During a decision, your reply waits and joins the turn once you answer with the buttons and approve any required edits. Text cannot grant approval. Staged batches containing non-image files queue separately.
 **Codex accepted** confirms receipt. **Recorded in this turn** requires a matching message event. Check the answer or edits to see whether Codex followed the instruction.
 `/queue prompt:Run the full suite` requests a separate turn. `/queue` lists pending replies. `/queue page:2` shows more. `/queue drop:7` removes the seventh pending reply.
 `/diff` shows a short Git status. Check this and the queue before using `/queue resume:True` after an interruption.
-**Both stop and redirect clear queued replies.** `/stop` cancels current work. `/redirect prompt:Inspect the logs` also starts a replacement. Existing edits and future schedules remain.""",
+**Both stop and redirect clear queued replies.** `/stop` cancels current work. `/redirect prompt:Inspect the logs` also starts a replacement. Existing edits, unsent `!add` files and future schedules remain.""",
     ),
     "access": (
         "Permissions and GPU",
@@ -54,7 +54,8 @@ For API credits, check [Credit grants](https://platform.openai.com/settings/orga
 `/handback` releases an idle session and gives you the terminal resume command.
 `/switch agent:codex brief:Continue the test plan` changes the lead. Only the brief goes to the new agent. Session links, model, effort and schedule are cleared.
 `/reset` starts fresh on the next reply and clears the schedule. Discord history remains.
-`/close` ends the session, clears queued and scheduled work and tries to archive the thread. Local CLI history remains.""",
+`/close` ends the session, clears queued and scheduled work and tries to archive the thread. Local CLI history remains.
+All four commands discard unsent staged files and any undelivered answer. Use `/resend` first to recover it.""",
     ),
     "overview": (
         "Board and schedules",
@@ -89,12 +90,13 @@ Use `/sessions agent:koji`, `/resume session:<32-character ID>`, `/context` and 
     "audio": (
         "Audio and attachments",
         "resend",
-        "voice wav ffmpeg files image screenshot html browser preview uploads batch !add !send !clearfiles",
-        """Use `/resend` in a task thread to replay the last answer with current formatting and linked files. This uses Discord history and costs no model tokens.
+        "mermaid diagram chart latex math table formatting voice wav ffmpeg files image screenshot html browser preview uploads batch !add !send !clearfiles",
+        """Use `/resend` in a task thread to replay the last answer with current formatting and linked files. This costs no model tokens. If Discord delivery failed, Nightwire retries the saved answer first. Check `/queue` for held work.
+Fenced Mermaid diagrams and display math become images. Tables adapt to fit Discord. If an upload fails, Nightwire tries text instead.
 Click **Open original** for trusted HTML on the desktop running Nightwire, including ratings and exports. **Quick preview** is sandboxed. Use `/resend` to refresh the controls.
 To receive a file on your phone, ask the agent to save it in this workspace and include a Markdown link like `[Listen](out/demo.mp3)`. Linked media and new documents arrive together as attachments. Tap **Attach file** for older documents and other file types anywhere under `~/Projects`. The bot needs **Attach Files**.
 In a **task thread**, send up to 10 files at once. For more, caption each group `!add`, then send `!send Review all files` without attachments. Up to 100 files or 40 MiB total, 4 MiB per PNG/JPEG. `!clearfiles` discards staged files. Larger text and binary files get temporary paths.
-Voice notes require a configured local Whisper model. Nightwire transcribes OGG or Opus notes up to 2 MiB and two minutes, then sends text to the agent.
+Ordinary Ogg and Opus uploads arrive as files. Discord voice notes require a configured local Whisper model. Nightwire transcribes OGG or Opus notes up to 2 MiB and two minutes, then sends text to the agent.
 If a Codex tool reports `[omitted 1 audio items ...]` for a short WAV, try writing FFmpeg output to a temporary WAV file first. Wait for FFmpeg to finish before reading it. Streaming WAV headers may lack final lengths.""",
     ),
 }

@@ -9,10 +9,9 @@ from weakref import WeakValueDictionary
 import aiohttp
 import discord
 
-from .media import Screenshot
 from .presentation import AttachmentError, with_attachments
 from .state import UserError
-from .uploads import Uploads, image_type, read_files
+from .uploads import image_type, read_files
 
 log = logging.getLogger(__name__)
 
@@ -155,7 +154,12 @@ class Inbox:
                         voice_model=getattr(self.client.config, "voice_model", None),
                     )
             except AttachmentError as exc:
-                await send(str(exc))
+                reason = str(exc)
+                if command == "!add":
+                    reason += (
+                        f" Group skipped. Files still staged in this thread: {m.staged_count(tid)}."
+                    )
+                await send(reason)
                 if mid is not None:
                     m.receipt(tid, mid)
                 return False
@@ -165,15 +169,10 @@ class Inbox:
                 tid,
                 prompt,
                 send,
+                # Ordinary replies can use the same inputs as the initial turn.
+                # Staged batches steer only when all files are images.
                 steer=not recovered
-                and (
-                    isinstance(prompt, Screenshot)
-                    or (isinstance(prompt, str) and not message.attachments)
-                    or (
-                        isinstance(prompt, Uploads)
-                        and all(image_type(data) for _, data in prompt.files)
-                    )
-                ),
+                and (command != "!send" or all(image_type(data) for _, data in prompt.files)),
                 mid=mid,
                 recovered=recovered,
             )

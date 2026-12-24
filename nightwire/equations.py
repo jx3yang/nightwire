@@ -134,6 +134,13 @@ def sections(text):
         yield "".join(parts), None
 
 
+def original(data):
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as image:
+        return image.info.get("LaTeX")
+
+
 def render(source):
     """Create a bounded high-resolution PNG from the MathText subset of LaTeX."""
     if len(source) > 1200 or source.count("{") > 100 or "$" in source:
@@ -145,7 +152,7 @@ def render(source):
         import numpy as np
         from matplotlib.font_manager import FontProperties
         from matplotlib.mathtext import MathTextParser
-        from PIL import Image
+        from PIL import Image, PngImagePlugin
 
         prop = FontProperties(size=20, math_fontfamily="stix")
         math = f"${expression}$"
@@ -161,5 +168,8 @@ def render(source):
         canvas = Image.new("RGB", (mask.width + 88, mask.height + 64), "#23252d")
         canvas.paste("#f4f5fa", (44, 32, 44 + mask.width, 32 + mask.height), mask)
         with io.BytesIO() as output:
-            canvas.save(output, format="PNG")
+            metadata = PngImagePlugin.PngInfo()
+            if len(source) > 512:
+                metadata.add_itxt("LaTeX", source)
+            canvas.save(output, format="PNG", pnginfo=metadata)
             return output.getvalue()

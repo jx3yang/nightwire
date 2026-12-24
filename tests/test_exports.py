@@ -85,6 +85,37 @@ class Exports(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(self.files[-1], (name, b"test"))
 
+    async def test_quoted_titles_and_code_examples(self):
+        for name in ("draft.png", "plot.png", "my clip (1).wav"):
+            (self.root / name).write_bytes(b"media")
+        answer = """````markdown
+```
+[example](draft.png)
+```
+````
+~~~~
+~~~example
+[example](draft.png)
+~~~~~
+    [example](draft.png)
+Example: ``[example](draft.png)`` and `[example](draft.png)`.
+Multiline ``answer with `ticks`
+[example](draft.png)``
+![Chart](plot.png "Figure (1)") [`Listen`](<my clip (1).wav> 'Audio')
+"""
+        await self.card.answer(answer)
+        self.assertEqual(self.files, [("plot.png", b"media"), ("my clip (1).wav", b"media")])
+
+    def test_link_examples_do_not_create_new_targets(self):
+        answer = r"""[example]`hidden`(draft.png) [example](dra`hidden`ft.png)
+\[example](draft.png) [source](main.py:42:1)
+[example](https://example.org/draft.png "Remote")
+[escape](../../outside.png "Outside")
+````markdown
+```
+[unclosed](draft.png)"""
+        self.assertEqual(list(linked_files(answer, self.root / "Projects/current")), [])
+
     def test_projects_boundary(self):
         cwd = self.root / "Projects/current"
         answer = """[escape](../../outside.wav) [absolute](/etc/passwd)

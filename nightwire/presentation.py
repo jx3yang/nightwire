@@ -71,7 +71,9 @@ async def with_attachments(
         if not text.strip():
             raise AttachmentError("Send a message with instructions.")
         return text
-    if len(attachments) == 1 and Path(attachments[0].filename).suffix.lower() in {".ogg", ".opus"}:
+    # A regular Ogg upload is file data, not a spoken instruction.
+    is_voice = getattr(attachments[0], "is_voice_message", None)
+    if len(attachments) == 1 and is_voice and is_voice() is True:
         if not voice_model:
             raise AttachmentError("Voice notes are disabled. Send a text message instead.")
         if attachments[0].size > VOICE_LIMIT:
@@ -105,6 +107,9 @@ async def with_attachments(
     return Uploads(text, files)
 
 
+_MARKDOWN_LINK = re.compile(r"\[[^\[\]\n]*\]\((?:[^()\n]|\([^()\n]*\))+\)")
+
+
 def chunks(text: str):
     """Reopen ordinary Markdown code blocks when a response spans messages."""
     text = text.strip()
@@ -120,6 +125,15 @@ def chunks(text: str):
             cut = text.rfind("\n", offset + size // 2, end)
             if cut >= 0:
                 end = cut + 1
+            elif not fence:
+                # Keep an ordinary paragraph and its Markdown links readable on mobile.
+                space = text.rfind(" ", offset + size // 2, end)
+                if space >= 0:
+                    end = space + 1
+                start = text.rfind("[", offset, end)
+                if start > offset and (link := _MARKDOWN_LINK.match(text, start)):
+                    if link.end() > end and len(link[0].encode("utf-16-le")) <= 3992:
+                        end = start
         body = text[offset:end]
         for match in re.finditer(r"^ {0,3}```([a-zA-Z0-9_+.#-]{0,48})[ \t]*\r?$", body, re.M):
             if match.start() or not offset or text[offset - 1] == "\n":
@@ -127,6 +141,27 @@ def chunks(text: str):
         if body.strip():
             yield prefix + body + ("\n```" if fence else "")
         offset = end
+
+
+def matches_rendered_answer(source, answer, heading, owner_id):
+    """Only accept a full match after the same formatting and Discord message breaks."""
+    for prefix in (heading, f"<@{owner_id}> " + heading):
+        parts = []
+        for prose, display in equations.sections(source):
+            body = ("" if parts else prefix) + format_tables(prose)
+            messages = list(chunks(body))
+            if display:
+                caption = messages.pop() if messages else ""
+                block = (
+                    display.block
+                    if isinstance(display, diagrams.Diagram)
+                    else r"\[" + display + r"\]"
+                )
+                messages.append(caption + "\n" + block)
+            parts.extend(messages)
+        if "\n".join(parts).removeprefix(prefix.rstrip()).strip() == answer.strip():
+            return True
+    return False
 
 
 async def last_answer(thread, bot_id, owner_id):
@@ -175,7 +210,10 @@ async def last_answer(thread, bot_id, owner_id):
             if re.fullmatch(r"mermaid-\d+\.png", file.filename):
                 text += "\n" + diagrams.original(await file.read())
             if re.fullmatch(r"equation-\d+\.png", file.filename) and file.description:
-                text += "\n\\[" + file.description + "\\]"
+                formula = file.description
+                if len(formula) == 512:
+                    formula = equations.original(await file.read()) or formula
+                text += "\n\\[" + formula + "\\]"
         if heading in headings:
             body = text[len(heading) :].lstrip("\n")
             return heading + "\n", "\n".join([body, *reversed(parts)]).strip()
@@ -245,7 +283,7 @@ class TurnCard:
                             file=file,
                         )
                     return
-                except discord.HTTPException:
+                except (discord.HTTPException, aiohttp.ClientError, OSError):
                     pass  # Deliver the full answer as normal messages instead.
         for index, (prose, display) in enumerate(equations.sections(text), 1):
             body = heading + format_tables(prose)
@@ -276,7 +314,7 @@ class TurnCard:
                                 )
                                 await post(caption, file=image)
                             continue
-                        except discord.HTTPException:
+                        except (discord.HTTPException, aiohttp.ClientError, OSError):
                             body = caption or ""
                 body += "\n" + (display.block if diagram else equations.readable(display))
             for part in chunks(body):

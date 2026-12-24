@@ -443,11 +443,24 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         agent = i.namespace.agent or "codex"
         if agent not in icons.AGENTS:
             return []
-        rows = await history.recent(agent, None, current)
+        # Keep SQLite on its owning thread. Count only eligible sessions toward
+        # Discord's 25 choices while scanning the filesystem off the event loop.
+        linked = {
+            row[0]
+            for row in manager.db.execute(
+                "SELECT session FROM threads UNION ALL SELECT session FROM peers"
+            )
+        }
+        rows = await history.recent(
+            agent,
+            None,
+            current,
+            eligible=lambda sid, cwd: sid not in linked and manager.safe_directory(cwd),
+        )
         return [
             app_commands.Choice(name=f"{r.cwd.name[:32]} · {r.label}", value=r.id)
             for r in rows
-            if manager.safe_directory(r.cwd) and not manager.bound(r.id)
+            if not manager.bound(r.id)
         ]
 
     @tree.command(guild=scope, description="Browse and resume your saved sessions privately.")
@@ -683,7 +696,12 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             return
         thread = interaction.channel
         row = manager._thread(thread.id)
-        previous = await last_answer(thread, client.user.id, config.owner_id)
+        pending = manager.pending_delivery(thread.id)
+        previous = (
+            (pending["heading"], pending["answer"])
+            if pending is not None
+            else await last_answer(thread, client.user.id, config.owner_id)
+        )
         if previous is None:
             await interaction.edit_original_response(
                 content="No previous Nightwire answer found in this thread."
@@ -697,6 +715,8 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         if heading == f"**{icons.AGENTS['codex']}**\n":
             card.replaying = True
         await card.answer(text, heading=heading)
+        if pending is not None:
+            manager.acknowledge_delivery(thread.id, pending["id"])
         await interaction.edit_original_response(
             content="Resent the last answer without calling an agent."
         )
@@ -779,7 +799,8 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             )
 
     @tree.command(
-        guild=scope, description="Start fresh and clear the schedule. Discord history remains."
+        guild=scope,
+        description="Start fresh and clear the schedule, staged files and any undelivered answer.",
     )
     async def reset(interaction: discord.Interaction):
         if await begin(interaction):

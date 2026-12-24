@@ -8,7 +8,7 @@ import discord
 from . import history
 from .exports import deliver_files
 from .icons import AGENTS
-from .presentation import TurnCard
+from .presentation import TurnCard, matches_rendered_answer
 
 
 class OwnerView(discord.ui.View):
@@ -34,7 +34,7 @@ class OwnerView(discord.ui.View):
 
 
 class StopView(OwnerView):
-    @discord.ui.button(label="Stop", style=discord.ButtonStyle.danger)
+    @discord.ui.button(label="Stop and clear queue", style=discord.ButtonStyle.danger)
     async def cancel(self, interaction, button):
         await interaction.response.defer(ephemeral=True, thinking=True)
         if (
@@ -117,6 +117,9 @@ class Card(TurnCard):
                         session,
                         text,
                         None if self.replaying else self.started_ns,
+                        matches_rendered=lambda source: matches_rendered_answer(
+                            source, text, heading, self.config.owner_id
+                        ),
                     )
                 await deliver_files(self, text)
             except (discord.HTTPException, aiohttp.ClientError, OSError):

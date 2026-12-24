@@ -16,6 +16,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         config = SimpleNamespace(guild_id=1, channel_id=2, owner_id=3)
         self.manager = Mock(spec=Manager)
+        self.manager.pending_delivery.return_value = None
         self.manager.default_directory.return_value = Path("/test/Projects")
         self.manager.prefs.return_value = {"notify": False}
         self.client = create_client(config, self.manager)
@@ -143,7 +144,7 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             await card.start(f"**{agent}** · saved session · read-only · Working…")
             call = self.thread.send.await_args
             self.assertIn(badge, call.args[0])
-            self.assertEqual(call.kwargs["view"].children[0].label, "Stop")
+            self.assertEqual(call.kwargs["view"].children[0].label, "Stop and clear queue")
             await card.finish("@everyone")
             reply = self.thread.send.await_args
             self.assertTrue(reply.args[0].startswith(f"<@3> **{badge}**"))
@@ -200,6 +201,17 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         files = self.thread.send.await_args.kwargs["files"]
         self.assertEqual([f.filename for f in files], ["diagram.png"])
         self.manager.reply.assert_not_awaited()
+        self.thread.send.reset_mock()
+        done["last_agent_message"] = "Area $x^2$"
+        source.write_text(
+            "".join(
+                json.dumps(dict(type="event_msg", payload=item)) + "\n" for item in (event, done)
+            )
+        )
+        self.replay_history(self.previous("**🔷 Codex**\nArea x²"))
+        self.manager._thread.return_value["session"] = sid
+        await self.command("resend")(self.interaction)
+        self.assertEqual(self.thread.send.await_args.kwargs["files"][0].filename, "diagram.png")
         self.thread.send.reset_mock()
         self.replay_history(self.previous("**🔷 Codex**\nDifferent."))
         self.manager._thread.return_value["session"] = sid
@@ -265,6 +277,17 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         call = self.thread.send.await_args
         self.assertEqual(call.args[0], "**🔷 Codex**\nfirst\nmore")
         self.assertFalse(call.kwargs["allowed_mentions"].users)
+
+    async def test_resend_prioritizes_unconfirmed_result(self):
+        self.replay_history(self.previous("**🔷 Codex**\nStale answer"))
+        self.manager.pending_delivery.return_value = dict(
+            id=17, heading="**🔷 Codex**\n", answer="Completed"
+        )
+        await self.command("resend")(self.interaction)
+        self.thread.history.assert_not_called()
+        self.assertEqual(self.thread.send.await_args.args[0], "**🔷 Codex**\nCompleted")
+        self.manager.acknowledge_delivery.assert_called_once_with(4, 17)
+        self.manager.reply.assert_not_awaited()
 
     async def test_resend_markdown_attachment(self):
         file = SimpleNamespace(
