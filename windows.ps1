@@ -52,9 +52,12 @@ function Stop-NightwireTask {
 Push-Location -LiteralPath $PSScriptRoot
 try {
     switch ($Action) {
-        'logs' { Get-Content -LiteralPath (Join-Path $root 'logs\supervisor.log'),(Join-Path $root 'logs\worker.log') -Tail 60 }
+        'logs' {
+            $watchLog = Join-Path $root 'logs\watchdog.log'
+            if (Test-Path -LiteralPath $watchLog) { Get-Content -LiteralPath $watchLog -Tail 10 }
+            Get-Content -LiteralPath (Join-Path $root 'logs\supervisor.log'),(Join-Path $root 'logs\worker.log') -Tail 60 }
         'status' {
-            Get-ScheduledTask -TaskName $name | Select-Object TaskName,State
+            Get-ScheduledTask -TaskName $name | Select-Object TaskName,State,@{Name='WatchdogRegistered';Expression={$_.Actions.Arguments -like '*windows_watch.py*'}}
             Get-ScheduledTaskInfo -TaskName $name | Select-Object LastRunTime,LastTaskResult
         }
         'stop' { Stop-NightwireTask }
@@ -85,8 +88,11 @@ try {
                 Invoke-NightwirePython -E -s -X utf8 $script --source $PSScriptRoot
             }
             if ($Action -eq 'install') {
+                $watch = Join-Path $launcher 'windows_watch.py'
+                Copy-Item -LiteralPath '.\windows_watch.py' -Destination "$watch.new" -Force
+                Move-Item -LiteralPath "$watch.new" -Destination $watch -Force
                 $program = Join-Path $PSScriptRoot '.venv\Scripts\pythonw.exe'
-                $arguments = '-E -s -X utf8 "{0}" --source "{1}"' -f $script,$PSScriptRoot
+                $arguments = '-E -s -X utf8 "{0}" --source "{1}"' -f $watch,$PSScriptRoot
                 $run = New-ScheduledTaskAction -Execute $program -Argument $arguments -WorkingDirectory $launcher
                 $logon = New-ScheduledTaskTrigger -AtLogOn -User $account.Name
                 $user = New-ScheduledTaskPrincipal -UserId $account.Name -LogonType Interactive -RunLevel Limited

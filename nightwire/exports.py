@@ -207,16 +207,11 @@ def open_original(path):
         subprocess.run([command, path.as_uri()], stdout=subprocess.DEVNULL, **options)
 
 
-class Attach(discord.ui.View):
-    def __init__(self, manager, tid, root, path, version, *, can_attach=True):
+class DesktopAction(discord.ui.View):
+    def __init__(self, manager, tid, root, path):
         super().__init__(timeout=3600)
         self.manager, self.tid = manager, tid
-        self.root, self.path, self.version = root, path, version
-
-        if path.suffix[1:].lower() not in _HTML:
-            self.remove_item(self.original)
-        if not can_attach:
-            self.remove_item(self.attach)
+        self.root, self.path = root, path
 
     async def authorize(self, interaction):
         from .discord_bot import valid_thread
@@ -241,6 +236,94 @@ class Attach(discord.ui.View):
             Path(self.manager._thread(self.tid)["cwd"]) != self.root
         ):
             raise UserError("Thread changed.")
+
+
+def explorer_target(path):
+    # Keep Explorer local. Never dispatch an arbitrary file or shell URI.
+    if not re.fullmatch(r"[a-zA-Z]:", path.drive) or not path.is_absolute():
+        return False
+    if not any(path.is_relative_to(base) for base in (paths.projects(), Path.home())):
+        return False
+    try:
+        for item in [*reversed(path.parents), path]:
+            if ":" in item.name or item.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                return False
+        return path.is_dir()
+    except (OSError, ValueError):
+        return False
+
+
+def open_folder(path):
+    if not explorer_target(path):
+        raise OSError
+    os.startfile(str(path), "explore")
+
+
+class Explore(DesktopAction):
+    @discord.ui.button(label="Open in Explorer", style=discord.ButtonStyle.primary)
+    async def explore(self, interaction, button):
+        if not await self.authorize(interaction):
+            return
+        try:
+            self.check_thread(interaction.channel)
+            await asyncio.to_thread(open_folder, self.path)
+            result = "Sent the folder to Explorer on the Windows PC running Nightwire."
+        except (OSError, UserError):
+            result = "Folder unavailable. Check the path and try /resend."
+        await interaction.edit_original_response(content=result)
+
+
+_FOLDER = re.compile(r"📁 `([a-zA-Z]:[^`\n]*?)`")
+
+
+def folder_links(answer, root):
+    """Keep paths readable and recoverable from Discord history for /resend."""
+    folders = {}
+    targets = {}
+    for prose in _prose(answer):
+        for m in _LINK.finditer(prose):
+            target = unquote(m[1].removeprefix("<").removesuffix(">"))
+            target = re.sub(r"^(?:file:///|sandbox:/?)(?=[a-zA-Z]:)", "", target)
+            if not target or "`" in target or not target.isprintable():
+                continue
+            if target.startswith("~/"):
+                target = str(Path.home() / target[2:])
+            if ":" in target[2:] or target.startswith(("/", "\\")):
+                continue
+            path = Path(os.path.normpath(root / target))
+            if explorer_target(path):
+                targets[m[0]] = path
+    # Skip inline and fenced examples, even if the same link also occurs in prose.
+    def render(match):
+        token = match[0]
+        if token in targets:
+            path = targets[token]
+            folders[path] = None
+            label = token[1:token.index("]")]
+            return f"{label} · 📁 `{path}`"
+        if found := _FOLDER.fullmatch(token):
+            path = Path(found[1])
+            if explorer_target(path):
+                folders[path] = None
+        return token
+
+    return _FOLDER_TOKENS.sub(render, answer), tuple(folders)
+
+
+_FOLDER_TOKENS = re.compile(
+    r"^(?: {4}|\t).*?$|(?P<fence>`{3,}|~{3,}).*?(?P=fence)|`[^`]*`|"
+    + _FOLDER.pattern + "|" + _LINK.pattern, re.M | re.S,
+)
+
+
+class Attach(DesktopAction):
+    def __init__(self, manager, tid, root, path, version, *, can_attach=True):
+        super().__init__(manager, tid, root, path)
+        self.version = version
+        if path.suffix[1:].lower() not in _HTML:
+            self.remove_item(self.original)
+        if not can_attach:
+            self.remove_item(self.attach)
 
     @discord.ui.button(label="Open original", style=discord.ButtonStyle.primary)
     async def original(self, interaction, button):

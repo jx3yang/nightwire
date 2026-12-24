@@ -33,6 +33,41 @@ class Exports(unittest.IsolatedAsyncioTestCase):
 
         self.thread.send.side_effect = send
 
+    @unittest.skipUnless(os.name == "nt", "Windows Explorer")
+    async def test_folder_button(self):
+        from nightwire.exports import folder_links
+
+        folder = self.root / "Moving Wallpapers"
+        folder.mkdir()
+        link = f"[Open your animated wallpapers folder](<{folder.as_posix()}>)"
+        sample = f"`{link}`"
+        rendered, folders = folder_links(f"{link} {sample}", self.root)
+        self.assertEqual(folders, (folder,))
+        self.assertTrue(rendered.startswith("Open your animated wallpapers folder"))
+        self.assertTrue(rendered.endswith(sample))
+        self.assertEqual(folder_links(rendered, self.root), (rendered, folders))
+        self.assertEqual(folder_links(f"[open]({folder.as_uri()})", self.root)[1], folders)
+        self.assertEqual(folder_links("[web](https://example.com)", self.root)[1], ())
+        self.assertEqual(folder_links(r"[remote](\\host\share)", self.root)[1], ())
+        await self.card.answer(link)
+        self.assertEqual(self.files, [])
+        button = self.thread.send.call_args.kwargs["view"].children[0]
+        self.assertEqual(button.label, "Open in Explorer")
+        interaction = SimpleNamespace(
+            channel=self.thread, channel_id=42, user=SimpleNamespace(id=999, bot=False),
+            response=AsyncMock(), edit_original_response=AsyncMock(),
+        )
+        with patch("os.startfile") as launch:
+            await button.callback(interaction)
+            launch.assert_not_called()
+            interaction.user.id = 123
+            await button.callback(interaction)
+            launch.assert_called_once_with(str(folder), "explore")
+            folder.rmdir()
+            folder.write_text("changed")
+            await button.callback(interaction)
+            self.assertEqual(launch.call_count, 1)
+
     async def test_final_answer_only(self):
         await self.card.start("Working")
         self.card.started_ns = 0

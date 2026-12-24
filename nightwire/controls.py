@@ -1,4 +1,5 @@
 import asyncio
+import os
 from pathlib import Path
 from time import time_ns
 
@@ -6,7 +7,7 @@ import aiohttp
 import discord
 
 from . import history
-from .exports import deliver_files
+from .exports import Explore, deliver_files, folder_links
 from .icons import AGENTS
 from .presentation import TurnCard, matches_rendered_answer
 
@@ -105,7 +106,10 @@ class Card(TurnCard):
         )
 
     async def answer(self, text, *, heading="", ping_owner=False):
-        await self(text, heading=heading, ping_owner=ping_owner)
+        rendered, folders = text, ()
+        if self.root and os.name == "nt" and ("](" in text or "📁" in text):
+            rendered, folders = await asyncio.to_thread(folder_links, text, self.root)
+        await self(rendered, heading=heading, ping_owner=ping_owner)
         if self.root:
             try:
                 if self.agent == "codex" and not self.generated and self.answer_heading:
@@ -121,7 +125,14 @@ class Card(TurnCard):
                             source, text, heading, self.config.owner_id
                         ),
                     )
-                await deliver_files(self, text)
+                await deliver_files(self, rendered)
+                for folder in folders:
+                    self._guard()
+                    await self.thread.send(
+                        f"📁 `{folder}`", silent=True,
+                        view=Explore(self.manager, self.thread.id, self.root, folder),
+                        allowed_mentions=discord.AllowedMentions.none(),
+                    )
             except (discord.HTTPException, aiohttp.ClientError, OSError):
                 # Attachment delivery is optional once the answer has arrived.
                 pass

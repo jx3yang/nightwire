@@ -281,6 +281,28 @@ class SupervisorTests(unittest.TestCase):
                 proc.kill()
                 proc.wait()
 
+    def test_windows_watchdog(self):
+        if not (Path(__file__).resolve().parents[1] / "windows_watch.py").exists():
+            self.skipTest("The installer stays outside release snapshots")
+        from windows_watch import watch
+
+        log = self.root / "attempts"
+        stop = self.root / "stop"
+        script = self.root / "fake.py"
+        command = [sys.executable, str(script), str(log)]
+        script.write_text(
+            "import pathlib, sys\np = pathlib.Path(sys.argv[1])\n"
+            "with p.open('a') as f: f.write('x')\n"
+            "sys.exit(0 if p.read_text() == 'xx' else 1)\n"
+        )
+        self.assertEqual(watch(command, stop, (0, 0)), 0)
+        self.assertEqual(log.read_text(), "xx")
+        self.assertEqual(watch(command, stop, (0, 0)), 1)
+        self.assertEqual(log.read_text(), "xxxxx")
+        stop.touch()
+        self.assertEqual(watch(command, stop, (0,)), 0)
+        self.assertEqual(log.read_text(), "xxxxxx")
+
     @unittest.skipUnless(os.name == "nt", "Windows bootstrap")
     def test_windows_bootstrap_with_fake_worker(self):
         # Exercise the exact frozen launcher and windowless executable used
