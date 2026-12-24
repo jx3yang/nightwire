@@ -23,6 +23,8 @@ For a local diagnostic summary without connecting to Discord, run this from the 
 python3 -I -B .agents/skills/nightwire-debug/scripts/check.py
 ```
 
+See the [native Windows migration plan](docs/windows-migration.md) for host preparation, compatibility checks and rollback. The current controller still requires Linux or macOS.
+
 ## Connect Discord once
 
 1. Create a dedicated application in the [Discord Developer Portal](https://discord.com/developers/applications). On **Bot**, enable **Message Content Intent** and generate a bot token. Keep it private. Leave the Interactions Endpoint URL empty. Nightwire connects outbound over Discord's Gateway.
