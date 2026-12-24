@@ -1,3 +1,4 @@
+import json
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -164,6 +165,46 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
             flags=SimpleNamespace(suppress_notifications=silent),
             attachments=attachments,
         )
+
+    async def test_resend_matches_generated_images_to_the_recorded_answer(self):
+        home = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(Path, "home", return_value=home))
+        sid = "0199a213-81c0-7800-8aa1-bbab2a035a53"
+        image = home / ".codex/generated_images" / sid / "diagram.png"
+        image.parent.mkdir(parents=True)
+        image.write_bytes(b"test")
+        source = home / ".codex/sessions/2026/01/01" / f"rollout-test-{sid}.jsonl"
+        source.parent.mkdir(parents=True)
+        event = dict(
+            type="item_completed",
+            thread_id=sid,
+            turn_id="one",
+            item=dict(
+                type="Extension",
+                kind="image_gen.generation",
+                status="completed",
+                savedPath=str(image),
+            ),
+        )
+        done = dict(type="task_complete", turn_id="one", last_agent_message="Diagram.")
+        source.write_text(
+            "".join(
+                json.dumps(dict(type="event_msg", payload=item)) + "\n"
+                for item in (event, event, done)
+            )
+        )
+        self.replay_history(self.previous("**🔷 Codex**\nDiagram."))
+        self.manager._thread.return_value["session"] = sid
+        self.thread.guild.filesize_limit = 100
+        await self.command("resend")(self.interaction)
+        files = self.thread.send.await_args.kwargs["files"]
+        self.assertEqual([f.filename for f in files], ["diagram.png"])
+        self.manager.reply.assert_not_awaited()
+        self.thread.send.reset_mock()
+        self.replay_history(self.previous("**🔷 Codex**\nDifferent."))
+        self.manager._thread.return_value["session"] = sid
+        await self.command("resend")(self.interaction)
+        self.assertNotIn("files", self.thread.send.await_args.kwargs)
 
     async def test_resend_uses_current_uploads_without_model(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()

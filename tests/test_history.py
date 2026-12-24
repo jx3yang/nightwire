@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-from nightwire.history import discover, handback, resolve
+from nightwire.history import discover, generated_image, handback, resolve
 
 
 class HistoryTests(unittest.IsolatedAsyncioTestCase):
@@ -105,3 +105,16 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "Ambiguous"):
             await locate(sid)
         self.assertEqual((await locate(sid, "claude")).agent, "claude")
+
+    def test_generated_images_only_from_the_current_session(self):
+        sid = str(uuid4())
+        folder = self.home / ".codex/generated_images" / sid
+        item = dict(
+            type="image_generation", status="completed", saved_path=str(folder / "plot.png")
+        )
+        self.assertEqual(generated_image(sid, item), folder / "plot.png")
+        self.assertIsNone(generated_image(str(uuid4()), item))
+        self.assertIsNone(generated_image(sid, dict(item, status="failed")))
+        self.assertIsNone(generated_image(sid, dict(item, type="fileChange")))
+        for path in (folder / "../private.png", folder / "auth.json", self.home / "unrelated.png"):
+            self.assertIsNone(generated_image(sid, dict(item, saved_path=str(path))))

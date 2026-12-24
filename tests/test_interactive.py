@@ -43,6 +43,30 @@ questions = [dict(id='color',question='Color?',options=[dict(label='Blue'),dict(
                 name, self.cwd, "hello", SID, self.emit, ask=self.ask, writable=writable
             )
 
+    async def test_codex_generated_image_without_text(self):
+        self.executable(
+            "codex",
+            """
+read()
+send(id=1,result={})
+read()
+read()
+send(id=2,result=dict(thread=dict(id=sid),approvalPolicy="never",cwd=os.getcwd(),
+                      sandbox=dict(type="readOnly",networkAccess=False)))
+read()
+send(id=3,result=dict(turn=dict(id="t")))
+path = os.path.expanduser("~/.codex/generated_images/"+sid+"/diagram.png")
+for turn in ("other", "t"):
+    send(method="item/completed",params=dict(threadId=sid,turnId=turn,
+        item=dict(type="imageGeneration",status="completed",savedPath=path)))
+send(method="turn/completed",params=dict(threadId=sid,turn=dict(id="t",status="completed")))
+""",
+        )
+        self.assertEqual(await self.execute("codex"), (SID, "Generated image."))
+        self.emit.assert_awaited_once_with(
+            Path.home() / ".codex/generated_images" / SID / "diagram.png"
+        )
+
     async def test_codex(self):
         self.executable(
             "codex",

@@ -589,6 +589,10 @@ class Manager(Backlog):
                     options["steering"] = self.live[tid]
 
             async def emit(label):
+                if isinstance(label, Path):
+                    if hasattr(type(send), "generated_image"):
+                        send.generated_image(label)
+                    return
                 if isinstance(label, runners.Commentary):
                     try:
                         async with asyncio.timeout(5):

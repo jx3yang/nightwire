@@ -6,7 +6,7 @@ import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
-from . import gpu, windows
+from . import gpu, history, windows
 from .media import ImagePaths, claude_content, codex_input
 from .runners import (
     Commentary,
@@ -158,6 +158,7 @@ async def _codex(
     )
     current = turn = answer = None
     pending = []
+    generated = False
     expected = 1
     async for line in proc.stdout:
         msg = json.loads(line)
@@ -298,13 +299,18 @@ async def _codex(
                         turn = answer = None
                         await call(expected, "turn/start", data)
                         continue
-                    return current, answer
+                    return current, answer or ("Generated image." if generated else None)
                 break
             if params.get("turnId") != turn:
                 continue
             if steering:
                 await steering.observe(method, params)
-            if method == "item/completed" and params["item"]["type"] == "agentMessage":
+            if method == "item/completed" and (
+                path := history.generated_image(current, params["item"])
+            ):
+                await emit(path)
+                generated = True
+            elif method == "item/completed" and params["item"]["type"] == "agentMessage":
                 item = params["item"]
                 if item.get("questions"):
                     pending.extend(item["questions"])

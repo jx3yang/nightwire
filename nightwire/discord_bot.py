@@ -694,6 +694,8 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         heading, text = previous
         card = Card(thread, config, manager)
         card.identity(row["agent"], "solo", row["cwd"])
+        if heading == f"**{icons.AGENTS['codex']}**\n":
+            card.replaying = True
         await card.answer(text, heading=heading)
         await interaction.edit_original_response(
             content="Resent the last answer without calling an agent."

@@ -249,10 +249,10 @@ async def deliver_files(card, answer):
         try:
             await upload(thread, batch)
         except (discord.HTTPException, aiohttp.ClientError, OSError):
-            notices.add("Discord couldn't upload some files. The original links are above.")
+            notices.add("Discord couldn't upload some files. Try /resend.")
         batch.clear()
 
-    for path in linked_files(answer, card.root):
+    for path in [*card.generated, *linked_files(answer, card.root)]:
         if path in card.offered:
             continue
         card.offered.add(path)
@@ -273,7 +273,11 @@ async def deliver_files(card, answer):
                 except OSError:
                     notices.add("Local preview unavailable. Try Open original.")
             version, data = await asyncio.to_thread(
-                snapshot, card.root, path, None if html else limit, since=card.started_ns
+                snapshot,
+                path.parent if path in card.generated else card.root,
+                path,
+                None if html else limit,
+                since=card.started_ns,
             )
             card._guard()
             if card.manager._thread(thread.id)["cwd"] != str(card.root):

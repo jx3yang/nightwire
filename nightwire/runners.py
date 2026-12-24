@@ -11,7 +11,7 @@ from contextlib import suppress
 from pathlib import Path
 from uuid import UUID
 
-from . import gpu, windows
+from . import gpu, history, windows
 from .media import ImagePaths, claude_content, image_paths
 
 
@@ -187,7 +187,7 @@ async def run(
     cwd: Path,
     prompt: str,
     session: str | None,
-    emit: Callable[[str], Awaitable[None]],
+    emit: Callable[[str | Path], Awaitable[None]],
     *,
     writable: bool = False,
     network: bool = False,
@@ -248,6 +248,11 @@ async def run(
             if agent == "codex":
                 if kind == "thread.started":
                     current = event["thread_id"]
+                elif kind == "item.completed" and (
+                    path := history.generated_image(current, event["item"])
+                ):
+                    await emit(path)
+                    answer = answer or "Generated image."
                 elif kind == "item.completed" and event["item"]["type"] == "agent_message":
                     item = event["item"]
                     if item["text"].strip():

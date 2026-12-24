@@ -271,3 +271,68 @@ async def browse(agent: str, cwd: Path | None = None) -> list[tuple[Session, str
         return [(row, titles.get(row.id, "")) for row in rows]
 
     return await asyncio.to_thread(read)
+
+
+def generated_image(session, item):
+    """Accept only completed image outputs inside this Codex session's image folder."""
+    if not _valid(session) or not isinstance(item, dict):
+        return None
+    kind = item.get("type")
+    if kind not in ("imageGeneration", "image_generation") and not (
+        kind in ("Extension", "extension") and item.get("kind") == "image_gen.generation"
+    ):
+        return None
+    raw = item.get("savedPath") or item.get("saved_path")
+    if item.get("status") != "completed" or not isinstance(raw, str):
+        return None
+    path = Path(raw)
+    if (
+        path.parent == Path.home() / ".codex" / "generated_images" / session
+        and path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+    ):
+        return path
+    return None
+
+
+def replay_images(session, answer, since=None):
+    """Match the latest recorded completion to Discord before replaying its images."""
+    if not _valid(session):
+        return []
+    try:
+        directory = Path.home() / ".codex" / "generated_images" / session
+        if not directory.is_dir() or (since is not None and directory.stat().st_mtime_ns < since):
+            return []
+        source = next(_paths("codex", None, session), None)
+        if source is None:
+            return []
+        # Rollouts can be very large. Ignore a truncated first record.
+        with source.open("rb") as stream:
+            offset = max(0, stream.seek(0, 2) - 32 * 1024 * 1024)
+            stream.seek(offset)
+            if offset:
+                stream.readline(32 * 1024 * 1024)
+            records = stream.read(32 * 1024 * 1024).splitlines()
+        turn = None
+        images = []
+        for line in reversed(records):
+            if b'"event_msg"' not in line[:128]:
+                continue
+            if b'"task_complete"' not in line[:256] and b'"item_completed"' not in line[:256]:
+                continue
+            event = json.loads(line).get("payload", {})
+            if event.get("type") == "task_complete":
+                if turn:
+                    break
+                if (
+                    event.get("last_agent_message") or "Generated image."
+                ).strip() != answer.strip():
+                    return []
+                turn = event.get("turn_id")
+                if not turn:
+                    return []
+            elif turn and event.get("turn_id") == turn and event.get("thread_id") == session:
+                if path := generated_image(session, event.get("item")):
+                    images.append(path)
+        return images[::-1]
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        return []

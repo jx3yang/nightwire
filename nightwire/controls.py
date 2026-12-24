@@ -5,6 +5,7 @@ from time import time_ns
 import aiohttp
 import discord
 
+from . import history
 from .exports import deliver_files
 from .icons import AGENTS
 from .presentation import TurnCard
@@ -76,6 +77,11 @@ class Card(TurnCard):
 
         self.root = None
         self.offered = set()
+        self.generated = []
+        self.replaying = False
+
+    def generated_image(self, path):
+        self.generated.append(path)
 
     def identity(self, agent, strategy, cwd=None):
         self.root = Path(cwd) if cwd else None
@@ -102,6 +108,16 @@ class Card(TurnCard):
         await self(text, heading=heading, ping_owner=ping_owner)
         if self.root:
             try:
+                if self.agent == "codex" and not self.generated and self.answer_heading:
+                    # Some CLI versions only record generation events in the saved rollout.
+                    row = self.manager._thread(self.thread.id)
+                    session = row["session"] if "session" in row.keys() else None
+                    self.generated = await asyncio.to_thread(
+                        history.replay_images,
+                        session,
+                        text,
+                        None if self.replaying else self.started_ns,
+                    )
                 await deliver_files(self, text)
             except (discord.HTTPException, aiohttp.ClientError, OSError):
                 # Attachment delivery is optional once the answer has arrived.
