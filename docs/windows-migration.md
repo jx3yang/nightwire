@@ -32,6 +32,8 @@ if (!$deps) { throw 'Cannot read Nightwire dependencies' }
 
 The [probe](../scripts/windows_preflight.py) verifies a disposable Git repository, installed package constraints, SQLite, Discord imports, math and actual diagram rendering, CLI discovery and a Codex app-server handshake using an empty temporary home. Login status is reported separately. It never connects the bot or requests a model turn. Repeat from a **Windows-local** checkout before cutover so inspection itself does not wake WSL.
 
+If interactive startup reports “no complete local package”, check `Get-Command codex -All` and the adjacent `codex-package.json`. Some Windows builds require launching the executable under the exact name in `entrypoint`. A renamed copy or hard link can pass the stdio handshake and still fail interactive startup. Use the original executable directly or a command launcher that forwards to it. Recheck the launcher after WinGet upgrades.
+
 If needed, sign in interactively with `codex login` and `gh auth login --hostname github.com --web`. Check `gh api user --jq .login` before pushing. Verify author and committer in each repository. Never copy a Linux keyring, Git credential helper, CLI auth directory or tokens into a checkout.
 
 ## 2. Port and test the controller before moving real data

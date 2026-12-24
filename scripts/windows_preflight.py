@@ -82,6 +82,23 @@ def main():
     missing = []
     for tool in ("git", "gh", "codex"):
         path = shutil.which(tool + ".exe")
+        if tool == "codex":
+            # WinGet may expose a .cmd launcher. Probe the native entrypoint directly.
+            launcher = shutil.which("codex")
+            if launcher:
+                binary = Path(launcher)
+                manifest = binary.with_name("codex-package.json")
+                if manifest.is_file():
+                    entry = json.loads(manifest.read_text(encoding="utf-8-sig"))["entrypoint"]
+                    if entry != Path(entry).name or not entry.endswith(".exe"):
+                        sys.exit("Invalid Codex package entrypoint")
+                    if binary.suffix.lower() == ".exe" and binary.name.lower() != entry.lower():
+                        sys.exit(
+                            f"Codex alias does not match the package. Launch {entry} directly."
+                        )
+                    path = (
+                        str(binary.with_name(entry)) if binary.with_name(entry).is_file() else None
+                    )
         if not path:
             missing.append(tool)
             continue
