@@ -9,7 +9,7 @@ from discord.utils import time_snowflake
 
 from .media import Screenshot
 from .state import UNDELIVERED, State, UserError
-from .uploads import BATCH_BYTES, BATCH_FILES, AttachmentError, Uploads
+from .uploads import BATCH_FILES, AttachmentError, Uploads
 
 Send = Callable[[str], Awaitable[None]]
 
@@ -123,14 +123,10 @@ class Backlog(State):
 
     def stage_files(self, tid, mid, files):
         self._validate(tid)
-        key = (str(tid),)
-        count, size = self.db.execute(
-            "SELECT count(*),coalesce(sum(length(data)),0) FROM staged_files WHERE tid=?", key
-        ).fetchone()
-        count += len(files)
-        if count > BATCH_FILES or size + sum(len(data) for _, data in files) > BATCH_BYTES:
+        count = self.staged_count(tid) + len(files)
+        if count > BATCH_FILES:
             raise AttachmentError(
-                "Batch exceeds 100 files or 40 MiB. Nothing added. Use !send or !clearfiles first."
+                "Batch exceeds 100 files. Nothing added. Use !send or !clearfiles first."
             )
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")

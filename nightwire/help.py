@@ -97,7 +97,7 @@ Use `/sessions agent:koji`, `/resume session:<32-character ID>`, `/context` and 
 Fenced Mermaid diagrams and display math become images. Tables adapt to fit Discord. If an upload fails, Nightwire tries text instead.
 Click **Open original** for trusted HTML on the desktop running Nightwire, including ratings and exports. **Quick preview** is sandboxed. Use `/resend` to refresh the controls.
 To receive a file on your phone, ask the agent to save it in this workspace and include a Markdown link like `[Listen](out/demo.mp3)`. Linked media and new documents arrive together as attachments. Tap **Attach file** for older documents and other file types anywhere under `{PROJECTS}`. The bot needs **Attach Files**.
-In a **task thread**, send up to 10 files at once. For more, caption each group `!add`, then send `!send Review all files` without attachments. Up to 100 files or 40 MiB total, 4 MiB per PNG/JPEG. `!clearfiles` discards staged files. Larger text and binary files get temporary paths.
+In a **task thread**, send up to 10 files at once. For more, caption each group `!add`, then send `!send Review all files` without attachments. Stage up to 100 files. Nightwire keeps original image sizes. Discord and model limits still apply. `!clearfiles` discards staged files. Larger text and binary files get temporary paths.
 Ordinary Ogg and Opus uploads arrive as files. Discord voice notes require a configured local Whisper model. Nightwire transcribes OGG or Opus notes up to 2 MiB and two minutes, then sends text to the agent.
 If a Codex tool reports `[omitted 1 audio items ...]` for a short WAV, try writing FFmpeg output to a temporary WAV file first. Wait for FFmpeg to finish before reading it. Streaming WAV headers may lack final lengths.""",
     ),

@@ -34,12 +34,28 @@ class TestInput(unittest.IsolatedAsyncioTestCase):
             [file("bad\\name")],
             [file()] * 11,
             [file("hello.ogg")],
-            [SimpleNamespace(filename="big", size=41 * 1024 * 1024)],
         ):
             with self.assertRaises(AttachmentError):
                 await with_attachments("review", files)
         with self.assertRaises(AttachmentError):
             await with_attachments("", [])
+
+    async def test_five_large_images_survive_queue_and_codex_input(self):
+        from contextlib import ExitStack
+
+        from nightwire.media import codex_input
+        from nightwire.uploads import Uploads
+
+        data = b"\x89PNG\r\n\x1a\n" + bytes(8 * 1024 * 1024)
+        single = await with_attachments("", [file("one.png", data)])
+        self.assertEqual(single.data, data)
+        batch = await with_attachments("", [file(f"{n}.png", data) for n in range(5)])
+        restored = Uploads.unpack(batch.text, batch.pack())
+        with ExitStack() as stack:
+            text, paths = restored.prepare(stack)
+            self.assertEqual(len(codex_input(text, paths)[1:]), 5)
+            for path in paths:
+                self.assertEqual(path.read_bytes(), data)
 
     async def test_ten_files_without_extension_allowlist(self):
         names = ["data [2].tex", "Dockerfile", "résumé #1.R", ".gitignore", "a+b.abc"] * 2

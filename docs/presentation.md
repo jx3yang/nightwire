@@ -49,7 +49,7 @@ Enable **Attach Files** for the bot. If a file exceeds the server limit, ask for
 Send up to **10 files per Discord message** in a task thread. Captions are optional. Use an ordinary message for a single group. To combine multiple messages into one request, use these literal captions and messages in the same thread.
 
 1. Attach up to 10 files and type just `!add`. Wait for the staged count.
-2. Repeat with more groups. You can stage up to 100 files and 40 MiB total.
+2. Repeat with more groups. You can stage up to 100 files.
 3. Send `!send Compare all the reports` without attachments. Replace the instruction with your own. Use `!clearfiles` instead to discard the batch.
 
 Staging uses no agent turns. It survives a restart. Ordinary messages do not consume staged files. Staged data stays in the local Nightwire database until submitted or cleared. `/stop` and `/redirect` preserve unsent staged files. Resetting or closing a thread clears them. After submission the usual queue and delivery rules apply.
@@ -72,4 +72,4 @@ Record a Discord voice message in an Ogg container, up to 2 MiB and two minutes 
 
 ## Screenshots
 
-Send PNG or JPEG images up to 4 MiB each with or without a caption. Ordinary mixed attachments and voice transcripts support live steering on solo Codex turns. A staged `!send` batch with non-image files queues when busy. Regular Ogg or Opus uploads are treated as files. Model image limits still apply. Nightwire checks file signatures and uses a private temporary directory during the turn. Codex receives a local image path and Claude receives base64 image content. The temporary copy is removed when the turn exits normally or is cancelled. Discord, CLI history and providers may retain the image. Use a vision-capable model and remove sensitive content first.
+Send PNG or JPEG images at their original size with or without a caption. Ordinary mixed attachments and voice transcripts support live steering on solo Codex turns. A staged `!send` batch with non-image files queues when busy. Regular Ogg or Opus uploads are treated as files. Model image limits still apply. Nightwire checks file signatures and uses a private temporary directory during the turn. Codex receives a local image path and Claude receives base64 image content. The temporary copy is removed when the turn exits normally or is cancelled. Discord, CLI history and providers may retain the image. Use a vision-capable model and remove sensitive content first.

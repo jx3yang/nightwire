@@ -228,6 +228,13 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.m.pending_count(4), 0)
         self.assertEqual(await self.client.inbox.scan(), 0)
 
+    async def test_large_images_across_staged_groups(self):
+        image = b"\xff\xd8\xff" + bytes(8 * 1024 * 1024)
+        files = [(f"{n}.jpg", image) for n in range(5)]
+        self.m.stage_files(4, self.base + 1, files[:3])
+        self.m.stage_files(4, self.base + 2, files[3:])
+        self.assertEqual(self.m.staged_prompt(4, self.base + 3, "review").files, files)
+
     async def test_delayed_submission_never_consumes_later_files(self):
         self.m.stage_files(4, self.base + 1, [("old.txt", b"old")])
         self.m.stage_files(4, self.base + 3, [("new.txt", b"new")])
