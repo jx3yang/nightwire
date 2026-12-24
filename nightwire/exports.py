@@ -51,26 +51,63 @@ def permitted(path, root):
     )
 
 
-def _prose(answer):
-    """Exclude code samples without joining pieces into a new link or path."""
+def _paragraphs(answer):
+    """Preserve separators and code samples when rewriting prose links."""
     fence = None
     paragraph = []
-    for line in answer.splitlines():
+    for line in answer.splitlines(keepends=True):
         stripped = line.strip()
         if fence:
             if stripped.startswith(fence) and not stripped.strip(fence[0]):
                 fence = None
-            continue
-        if marker := _FENCE.match(stripped):
+        elif marker := _FENCE.match(stripped):
             fence = marker[0]
         elif stripped and not line.startswith(("    ", "\t")):
             paragraph.append(line)
             continue
         if paragraph:
-            yield _INLINE_CODE.sub("\0", "\n".join(paragraph))
+            yield True, "".join(paragraph)
             paragraph.clear()
+        yield False, line
     if paragraph:
-        yield _INLINE_CODE.sub("\0", "\n".join(paragraph))
+        yield True, "".join(paragraph)
+
+
+def _prose(answer):
+    for prose, text in _paragraphs(answer):
+        if prose:
+            yield _INLINE_CODE.sub("\0", text)
+
+
+_OUTPUT = re.compile(
+    _INLINE_CODE.pattern
+    + r'|(?<!\\):codex-file-citation\{\s*path="([^"`\n]+)"\s+purpose="output"\s*\}'
+    + r'|📄 `([^`\n]+)`',
+    re.S,
+)
+
+
+def output_citations(answer, root):
+    """Preserve the path in Discord history so /resend can rebuild the controls."""
+    files = {}
+
+    def render(match):
+        if match[1]:
+            return match[0]
+        target = match[2] or match[3]
+        path = Path(target)
+        if not target.isprintable() or not path.is_absolute() or not permitted(path, root):
+            return match[0]
+        if os.name == "nt" and (not re.fullmatch("[a-zA-Z]:", path.drive)
+                                or ":" in target[2:]):
+            return match[0]
+        files[path] = None
+        return f"📄 `{path}`"
+
+    rendered = "".join(
+        _OUTPUT.sub(render, text) if prose else text for prose, text in _paragraphs(answer)
+    )
+    return rendered, tuple(files)
 
 
 def linked_files(answer, root):
@@ -259,6 +296,28 @@ def open_folder(path):
     os.startfile(str(path), "explore")
 
 
+def reveal_file(root, path):
+    if not explorer_target(path.parent):
+        raise OSError
+    snapshot(root, path, None)
+    explorer = Path(os.environ["SystemRoot"]) / "explorer.exe"
+    subprocess.run([str(explorer), "/select,", str(path)], timeout=10, check=True)
+
+
+class Reveal(DesktopAction):
+    @discord.ui.button(label="Show in Explorer", style=discord.ButtonStyle.primary)
+    async def reveal(self, interaction, button):
+        if not await self.authorize(interaction):
+            return
+        try:
+            self.check_thread(interaction.channel)
+            await asyncio.to_thread(reveal_file, self.root, self.path)
+            result = "Asked Windows Explorer to select the file on the PC running Nightwire."
+        except (OSError, UserError, subprocess.SubprocessError):
+            result = "Could not locate the file. Check the path and try /resend."
+        await interaction.edit_original_response(content=result)
+
+
 class Explore(DesktopAction):
     @discord.ui.button(label="Open in Explorer", style=discord.ButtonStyle.primary)
     async def explore(self, interaction, button):
@@ -370,7 +429,7 @@ async def upload(thread, batch):
         await thread.send(files=files, allowed_mentions=discord.AllowedMentions.none(), silent=True)
 
 
-async def deliver_files(card, answer):
+async def deliver_files(card, answer, citations=()):
     thread = card.thread
     batch = []
     notices = set()
@@ -387,7 +446,7 @@ async def deliver_files(card, answer):
             notices.add("Discord couldn't upload some files. Try /resend.")
         batch.clear()
 
-    for path in [*card.generated, *linked_files(answer, card.root)]:
+    for path in [*card.generated, *citations, *linked_files(answer, card.root)]:
         if path in card.offered:
             continue
         card.offered.add(path)
@@ -449,5 +508,13 @@ async def deliver_files(card, answer):
         except (discord.HTTPException, aiohttp.ClientError):
             notices.add("Discord couldn't offer a linked file. The original link is above.")
     await flush()
+    if os.name == "nt":
+        for path in citations:
+            card._guard()
+            await thread.send(
+                f"📄 `{path.name}`", silent=True,
+                view=Reveal(card.manager, thread.id, card.root, path),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
     if notices:
         await card("\n".join(sorted(notices)))

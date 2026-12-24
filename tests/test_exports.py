@@ -68,6 +68,38 @@ class Exports(unittest.IsolatedAsyncioTestCase):
             await button.callback(interaction)
             self.assertEqual(launch.call_count, 1)
 
+    async def test_output_citation_and_resend(self):
+        from nightwire.exports import output_citations
+
+        pdf = self.root / "output files" / "EE-Project-Guide.pdf"
+        pdf.parent.mkdir()
+        pdf.write_bytes(b"%PDF-1.7")
+        raw = f':codex-file-citation{{path="{pdf.as_posix()}" purpose="output"}}'
+        rendered, paths = output_citations(raw, self.root)
+        self.assertNotIn("codex-file-citation", rendered)
+        self.assertIn(pdf.name, rendered)
+        self.assertEqual(paths, (pdf,))
+        self.assertEqual(output_citations(rendered, self.root), (rendered, paths))
+        for example in (f"`{raw}`", f"```\n{raw}\n```", raw.replace("output\"", "input\"")):
+            self.assertEqual(output_citations(example, self.root), (example, ()))
+        self.card.started_ns = 0
+        await self.card.answer(raw + " " + raw)
+        self.assertEqual(self.files, [(pdf.name, b"%PDF-1.7")])
+        if os.name == "nt":
+            view = self.thread.send.call_args.kwargs["view"]
+            self.assertEqual(view.children[0].label, "Show in Explorer")
+            interaction = AsyncMock(channel=self.thread, channel_id=42,
+                                    user=SimpleNamespace(id=123, bot=False))
+            with patch("nightwire.exports.subprocess.run") as run:
+                await view.children[0].callback(interaction)
+                self.assertEqual(run.call_args.args[0][-1], str(pdf))
+        self.card.offered.clear()
+        self.card.started_ns = pdf.stat().st_mtime_ns + 1
+        self.thread.send.reset_mock()
+        await self.card.answer(rendered)
+        views = [c.kwargs["view"] for c in self.thread.send.call_args_list if "view" in c.kwargs]
+        self.assertTrue(any(b.label == "Attach file" for v in views if v for b in v.children))
+
     async def test_final_answer_only(self):
         await self.card.start("Working")
         self.card.started_ns = 0

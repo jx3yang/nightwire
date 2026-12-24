@@ -7,7 +7,7 @@ import aiohttp
 import discord
 
 from . import history
-from .exports import Explore, deliver_files, folder_links
+from .exports import Explore, deliver_files, folder_links, output_citations
 from .icons import AGENTS
 from .presentation import TurnCard, matches_rendered_answer
 
@@ -109,6 +109,9 @@ class Card(TurnCard):
         rendered, folders = text, ()
         if self.root and os.name == "nt" and ("](" in text or "📁" in text):
             rendered, folders = await asyncio.to_thread(folder_links, text, self.root)
+        citations = ()
+        if self.root and (":codex-file-citation" in rendered or "📄" in rendered):
+            rendered, citations = output_citations(rendered, self.root)
         await self(rendered, heading=heading, ping_owner=ping_owner)
         if self.root:
             try:
@@ -125,7 +128,7 @@ class Card(TurnCard):
                             source, text, heading, self.config.owner_id
                         ),
                     )
-                await deliver_files(self, rendered)
+                await deliver_files(self, rendered, citations)
                 for folder in folders:
                     self._guard()
                     await self.thread.send(

@@ -8,6 +8,8 @@ Nightwire should be at least as easy to use as starting the same agent in your t
 
 ![Simulated Nightwire demo showing how to browse saved Codex sessions with /sessions, resume one in a Discord thread and ask a follow-up question.](docs/nightwire-demo.gif)
 
+[Feature and reliability backlog](docs/backlog.md) · [Current limits](docs/limits.md)
+
 ## Get help from your coding agent
 
 Open the Nightwire checkout in Codex or Claude Code. [AGENTS.md](AGENTS.md) maps the code and tests. The repository includes two skills.
@@ -202,6 +204,7 @@ Account limits come from the signed-in [Codex app server](https://developers.ope
 | Keep a thread visible | `/keepalive` shows the setting. Use `/keepalive enabled:False` in a thread to opt out or `enabled:True` to restore. |
 | Get a daily summary | /digest privately shows 24-hour counts and up to ten recent threads. /digest hour:13 posts daily at 13:00 UTC in the parent channel. Use hour:-1 to turn it off. |
 | Receive [files on your phone](docs/presentation.md#receiving-files-on-your-phone) | Ask for a Markdown link to a workspace file. Nightwire groups linked media and fresh documents into attachments. Tap **Attach file** for older documents and other file types anywhere under the default projects folder. |
+| Find a Codex output file | Codex output citations become readable paths. Use **Show in Explorer** to select the file on Windows. Older documents offer **Attach file**. Use `/resend` to refresh these actions. |
 | Open a Windows folder | Link a directory like `[Wallpapers](<C:/Users/me/Moving Wallpapers>)` under your profile or Projects. Click **Open in Explorer** to open it on the Windows PC running Nightwire. Only the owner can use the button. Use `/resend` after an hour or a restart. |
 | Open an HTML report | Click **Open original** to open a trusted report directly on the desktop running Nightwire. **Quick preview** offers a [sandboxed view](docs/presentation.md#opening-html-on-your-computer). |
 | Replay the last answer | `/resend` retries unconfirmed delivery first, then uses Discord history on later requests. No model call. It can recover generated Codex images if the latest saved turn matches the Discord answer and the files still exist. |
