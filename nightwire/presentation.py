@@ -11,7 +11,7 @@ from time import monotonic
 import aiohttp
 import discord
 
-from . import equations
+from . import diagrams, equations
 from .config import Config
 from .icons import AGENTS
 from .media import Screenshot
@@ -172,6 +172,8 @@ async def last_answer(thread, bot_id, owner_id):
                 and text.endswith("**Full response attached** · Markdown")
             ):
                 return heading + "\n", (await file.read()).decode()
+            if re.fullmatch(r"mermaid-\d+\.png", file.filename):
+                text += "\n" + diagrams.original(await file.read())
             if re.fullmatch(r"equation-\d+\.png", file.filename) and file.description:
                 text += "\n\\[" + file.description + "\\]"
         if heading in headings:
@@ -245,14 +247,17 @@ class TurnCard:
                     return
                 except discord.HTTPException:
                     pass  # Deliver the full answer as normal messages instead.
-        for index, (prose, formula) in enumerate(equations.sections(text), 1):
+        for index, (prose, display) in enumerate(equations.sections(text), 1):
             body = heading + format_tables(prose)
             heading = ""
-            if formula:
+            if display:
+                diagram = isinstance(display, diagrams.Diagram)
+                renderer = diagrams.render if diagram else equations.render
+                kind = "mermaid" if diagram else "equation"
                 self._guard()
                 if self.thread.permissions_for(self.thread.guild.me).attach_files:
                     try:
-                        png = await asyncio.to_thread(equations.render, formula)
+                        png = await asyncio.to_thread(renderer, display)
                     except Exception:
                         # A renderer or font failure must not lose the rest of the answer.
                         png = None
@@ -266,14 +271,14 @@ class TurnCard:
                             with io.BytesIO(png) as data:
                                 image = discord.File(
                                     data,
-                                    filename=f"equation-{index}.png",
-                                    description=formula[:512],
+                                    filename=f"{kind}-{index}.png",
+                                    description=display.source[:512] if diagram else display[:512],
                                 )
                                 await post(caption, file=image)
                             continue
                         except discord.HTTPException:
                             body = caption or ""
-                body += "\n" + equations.readable(formula)
+                body += "\n" + (display.block if diagram else equations.readable(display))
             for part in chunks(body):
                 await post(part)
 

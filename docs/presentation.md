@@ -4,6 +4,10 @@
 
 Nightwire mentions the configured owner once at the start of a final answer, including a Markdown preview. Progress updates and `/resend` never ping. Only the owner can be mentioned on that first message. Other users, roles and everyone are excluded. Existing threads with the old default now get completion mentions. The previous setting stored the same value for the default and an explicit opt-out. Use `/tune notify:False` to mute a thread or `/tune notify:True` to include failure and decision alerts. Ordinary triple-backtick code blocks reopen across [Discord message limits](https://docs.discord.com/developers/resources/message). If the bot can **Attach Files**, responses over 50,000 characters get a preview and a Markdown file. Otherwise the answer comes in multiple messages.
 
+## Mermaid diagrams
+
+Nightwire renders fenced `mermaid` blocks locally as PNGs with mmdr. Plain code fences starting with a directed `flowchart`, `graph` or `sequenceDiagram` also work. The PNG includes the diagram source for `/resend`. If the renderer cannot handle the syntax or Discord cannot accept the attachment, the code stays in the reply. The Markdown attachment threshold still applies.
+
 ## Equations
 
 In normal replies, Nightwire renders display math between `\[ … \]` or `$$ … $$` as a PNG beneath the preceding text. It uses Matplotlib MathText locally. There is no external formula service or TeX installation. Enable **Attach Files** for image delivery. If the upload fails or a formula exceeds the renderer's limits, the reply falls back to text.

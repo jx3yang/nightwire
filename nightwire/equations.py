@@ -4,6 +4,8 @@ import io
 import re
 import threading
 
+from . import diagrams
+
 # Match code before looking for math. Dollar pairs must touch the expression
 # to avoid treating ordinary prices like "from $5 to $10" as a formula.
 _TOKEN = re.compile(
@@ -104,14 +106,19 @@ def readable(source):
 
 
 def sections(text):
-    """Yield each stretch of prose with the display equation that follows it."""
-    if not any(token in text for token in ("$", r"\(", r"\[")):
+    """Yield each stretch of prose with the equation or diagram that follows it."""
+    if not any(token in text for token in ("$", r"\(", r"\[", "```", "~~~")):
         yield text, None
         return
     start = 0
     parts = []
     for match in _TOKEN.finditer(text):
         if match["code"] is not None:
+            if match["fence"] and (diagram := diagrams.parse(match[0], match["fence"])):
+                parts.append(text[start : match.start()])
+                yield "".join(parts), diagram
+                parts.clear()
+                start = match.end()
             continue
         parts.append(text[start : match.start()])
         start = match.end()

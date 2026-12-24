@@ -1,11 +1,11 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import discord
 
 from nightwire.equations import readable, render, sections
-from nightwire.presentation import TurnCard
+from nightwire.presentation import TurnCard, last_answer
 
 
 class Equations(unittest.TestCase):
@@ -85,3 +85,59 @@ All done."""
             c.args[0] for c in self.thread.send.await_args_list if "file" not in c.kwargs
         )
         self.assertEqual(delivered, "a" * 2500 + "\nx²")
+
+    async def test_diagram_replay(self):
+        heading = "**🔷 Codex**\n"
+        block = (
+            "```mermaid\nflowchart TD\n" + "%% comment\n" * 100 + "A{OK?} -->|Yes| B\nB --> A\n```"
+        )
+        images = []
+
+        async def capture(content, *, file, **kwargs):
+            self.assertEqual(file.filename, "mermaid-1.png")
+            png = file.fp.read()
+            self.assertTrue(png.startswith(b"\x89PNG"))
+            images.append(SimpleNamespace(filename=file.filename, read=AsyncMock(return_value=png)))
+
+        self.thread.send.side_effect = capture
+        await self.card("Loop\n" + block, heading=heading)
+
+        async def history(**kwargs):
+            yield SimpleNamespace(
+                author=SimpleNamespace(id=1),
+                webhook_id=None,
+                flags=SimpleNamespace(suppress_notifications=False),
+                components=[],
+                content=heading + "Loop",
+                attachments=images,
+            )
+
+        self.thread.history = history
+        self.assertEqual(await last_answer(self.thread, 1, 123), (heading, "Loop\n" + block))
+
+    async def test_diagram_fallback(self):
+        block = "```mermaid\ninvalid\n```"
+        await self.card(block)
+        self.assertEqual(self.thread.send.await_args.args[0], block)
+        self.thread.permissions_for.return_value.attach_files = False
+        block = "~~~\nflowchart TD\nA --> B\n~~~"
+        await self.card(block)
+        self.assertEqual(self.thread.send.await_args.args[0], block)
+
+    async def test_mixed_diagrams_and_math(self):
+        block = "```\nflowchart TD\nA[Cost $x$] --> B\n```"
+        await self.card(
+            "Start\n" + block + "\nThen $$a+b$$\n~~~Mermaid\nsequenceDiagram\nA->>B: ok\n~~~\nEnd"
+        )
+        calls = self.thread.send.await_args_list
+        self.assertEqual(
+            [c.kwargs["file"].filename for c in calls[:-1]],
+            ["mermaid-1.png", "equation-2.png", "mermaid-3.png"],
+        )
+        self.assertEqual(calls[-1].args[0], "End")
+        for literal in [
+            block.replace("```\n", "```python\n"),
+            block[:-3],
+            "````markdown\n" + block + "\n````",
+        ]:
+            self.assertEqual(list(sections(literal)), [(literal, None)])
