@@ -46,7 +46,9 @@ async fn stage(dir: &Path, index: usize, size: u64, mut response: Response) -> R
     let part = dir.join(format!("{name}.part"));
     let mut file = BufWriter::new(tokio::fs::File::create_new(&part).await?);
     let mut head = Vec::with_capacity(12);
-    let mut left = size;
+    // Discord may advertise a WebP preview in the gateway while the CDN
+    // serves the original PNG. Validate bytes against the actual transfer.
+    let mut left = response.content_length().unwrap_or(size);
     while let Some(bytes) = response
         .chunk()
         .await
@@ -321,8 +323,13 @@ mod tests {
             .collect::<Vec<_>>();
         files.sort();
         assert_eq!(files, ["00000002.png", "00000010.png"]);
-        assert!(stage(&root, 3, 9, fixture().await).await.is_err());
-        assert!(stage(&root, 4, 7, fixture().await).await.is_err());
+        for (i, advertised) in [(3, 9), (4, 7)] {
+            stage(&root, i, advertised, fixture().await).await.unwrap();
+            assert_eq!(
+                std::fs::read(root.join(format!("{i:08}.png"))).unwrap(),
+                b"\x89PNG\r\n\x1a\n"
+            );
+        }
         drop(tmp);
         assert!(!root.exists());
     }

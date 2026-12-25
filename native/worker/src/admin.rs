@@ -38,7 +38,15 @@ pub fn options(v: &Value) -> Value {
     }
     opts
 }
-pub async fn stop(app: &App, tid: &str) -> Result<bool> {
+pub fn request_stop(app: &App, tid: &str, card: Option<&str>) -> Result<bool> {
+    let live = app.live.lock().unwrap();
+    let cards = app.cards.lock().unwrap();
+    if let Some(id) = card
+        && (!cards.get(tid).is_some_and(|mid| mid == id)
+            || !live.get(tid).is_some_and(|tx| !tx.is_closed()))
+    {
+        return Ok(false);
+    }
     app.store.agent(tid)?;
     app.store
         .db()?
@@ -46,12 +54,12 @@ pub async fn stop(app: &App, tid: &str) -> Result<bool> {
     app.store
         .db()?
         .execute("DELETE FROM backlog WHERE tid=?", [tid])?;
-    let sent = app
-        .live
-        .lock()
-        .unwrap()
+    Ok(live
         .get(tid)
-        .is_some_and(|tx| tx.send(Command::Stop).is_ok());
+        .is_some_and(|tx| tx.send(Command::Stop).is_ok()))
+}
+pub async fn stop(app: &App, tid: &str) -> Result<bool> {
+    let sent = request_stop(app, tid, None)?;
     while app.live.lock().unwrap().contains_key(tid) {
         tokio::time::sleep(Duration::from_millis(75)).await;
     }

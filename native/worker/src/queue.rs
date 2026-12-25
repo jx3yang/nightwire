@@ -113,7 +113,7 @@ fn start(app: &Arc<App>, tid: &str) -> Result<bool> {
         let tx = db.transaction()?;
         front(&tx, s, tid, &prompt)?;
         tx.commit()?;
-        recovery::finish(s, tid, false)?;
+        recovery::finish(s, tid, State::Failed)?;
     }
     Ok(false)
 }

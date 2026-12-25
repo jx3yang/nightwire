@@ -163,3 +163,37 @@ async fn admin_credit_snapshots_are_scoped_and_clearable() -> Result<()> {
     assert!(report.contains("Credit grants") && !report.contains("$37.42"));
     Ok(())
 }
+
+#[test]
+fn stop_card_is_scoped_to_current_message_and_queue() -> Result<()> {
+    let (dir, s) = fixture();
+    let tid = "100";
+    s.bind_agent("codex", tid, dir.path(), None, ("read", true), false)?;
+    s.enqueue(tid, "later")?;
+    s.enqueue("101", "other thread")?;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let app = App {
+        control: dir.path().into(),
+        recovery: Default::default(),
+        decisions: Default::default(),
+        draining: AtomicBool::new(false),
+        shutdown: tokio::sync::Notify::new(),
+        api: Discord {
+            http: reqwest::Client::new(),
+            token: String::new(),
+        },
+        store: s,
+        started: Instant::now(),
+        cards: Mutex::new(HashMap::from([(tid.into(), "current".into())])),
+        live: Mutex::new(HashMap::from([(tid.into(), tx)])),
+        images: Default::default(),
+    };
+    assert!(!admin::request_stop(&app, tid, Some("old"))?);
+    assert!(rx.try_recv().is_err());
+    assert_eq!(app.store.queued(tid)?, 1);
+    assert!(admin::request_stop(&app, tid, Some("current"))?);
+    assert!(matches!(rx.try_recv(), Ok(Command::Stop)));
+    assert_eq!(app.store.queued(tid)?, 0);
+    assert_eq!(app.store.queued("101")?, 1);
+    Ok(())
+}

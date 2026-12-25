@@ -106,15 +106,7 @@ impl Discord {
     pub async fn send(&self, s: &Store, tid: &str, text: &str, ping: bool) -> Result<()> {
         self.check(s, tid).await?;
         let body = if ping {
-            format!(
-                "<@{}> **{}**\n{text}",
-                s.owner,
-                match s.agent(tid)?.as_str() {
-                    "koji" => "Koji",
-                    "claude" => "Claude",
-                    _ => "Codex",
-                }
-            )
+            format!("<@{}> {text}", s.owner)
         } else {
             text.to_string()
         };

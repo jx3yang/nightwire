@@ -110,14 +110,29 @@ fn prose(text: &str, root: &std::path::Path, paths: &mut Vec<PathBuf>) -> String
 }
 
 pub async fn send(app: &App, tid: &str, text: &str, ping: bool) -> Result<()> {
+    let mut heading = if card::strategy(&app.store, tid)? == "solo" {
+        format!("**{}**\n", card::label(&app.store.agent(tid)?))
+    } else {
+        String::new()
+    };
     let Ok((root, since, generated)) = context(app, tid) else {
-        return app.api.send(&app.store, tid, text, ping).await;
+        return app
+            .api
+            .send(&app.store, tid, &format!("{heading}{text}"), ping)
+            .await;
     };
     let mut paths = vec![];
     let mut notify = ping;
     if text.encode_utf16().count() > 50000 {
         let preview = text.chars().take(750).collect::<String>();
-        app.api.send(&app.store, tid, &preview, notify).await?;
+        app.api
+            .send(
+                &app.store,
+                tid,
+                &format!("{heading}{preview}\n\n**Full response attached** · Markdown"),
+                notify,
+            )
+            .await?;
 
         if upload(app, tid, "nightwire-answer.md", text.as_bytes().to_vec())
             .await
@@ -132,7 +147,15 @@ pub async fn send(app: &App, tid: &str, text: &str, ping: bool) -> Result<()> {
                 format::Fragment::Text(body) => {
                     let body = prose(&body, &root, &mut paths);
                     if !body.trim().is_empty() {
-                        app.api.send(&app.store, tid, body.trim(), notify).await?;
+                        app.api
+                            .send(
+                                &app.store,
+                                tid,
+                                &format!("{heading}{}", body.trim()),
+                                notify,
+                            )
+                            .await?;
+                        heading.clear();
                         notify = false;
                     }
                 }
@@ -141,15 +164,20 @@ pub async fn send(app: &App, tid: &str, text: &str, ping: bool) -> Result<()> {
                     let input = source.clone();
                     let image =
                         tokio::task::spawn_blocking(move || format::png(&input, diagram)).await;
-                    if notify {
+                    if notify || !heading.is_empty() {
                         app.api
                             .send(
                                 &app.store,
                                 tid,
-                                if diagram { "Diagram" } else { "Equation" },
-                                true,
+                                if heading.is_empty() {
+                                    label
+                                } else {
+                                    heading.trim()
+                                },
+                                notify,
                             )
                             .await?;
+                        heading.clear();
                         notify = false;
                     }
                     if let Ok(Ok(data)) = image

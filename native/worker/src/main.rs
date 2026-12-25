@@ -1,4 +1,6 @@
 mod admin;
+mod card;
+use card::{Card, State};
 mod claude;
 mod commands;
 mod koji;
@@ -47,6 +49,7 @@ struct App {
     api: Discord,
     store: Store,
     started: Instant,
+    cards: Mutex<HashMap<String, String>>,
     live: Mutex<HashMap<String, UnboundedSender<Command>>>,
     images: Mutex<HashMap<String, Vec<tempfile::TempDir>>>,
 }
@@ -154,6 +157,7 @@ impl App {
             req.images.retain(|p| uploads::image(p));
             req.images.sort();
         }
+        let mut card = Card::new(&agent, &card::strategy(&self.store, &tid)?, &req, approval);
         let (tx, rx) = mpsc::unbounded_channel();
         recovery::starting(&self.store, &tid)?;
         live.insert(tid.clone(), tx);
@@ -167,10 +171,18 @@ impl App {
             {
                 Ok(false)
             } else {
-                app.execute(&tid, &agent, req, rx, ping).await
+                app.execute(&tid, &agent, req, rx, ping, &mut card).await
             };
+            if card.state == State::Working {
+                card.finish(&app, &tid, State::Failed).await;
+            }
             drop(images);
-            let _ = recovery::finish(&app.store, &tid, matches!(result, Ok(true)));
+            let outcome = if card.state == State::Complete && !matches!(result, Ok(true)) {
+                State::Failed
+            } else {
+                card.state
+            };
+            let _ = recovery::finish(&app.store, &tid, outcome);
             {
                 let mut live = app.live.lock().unwrap();
                 app.images.lock().unwrap().remove(&tid);
@@ -226,25 +238,25 @@ impl App {
         req: nightwire_agent::Request,
         rx: mpsc::UnboundedReceiver<Command>,
         ping: bool,
+        card: &mut Card,
     ) -> Result<bool> {
         let dispatch = Instant::now();
-        self.api
-            .send(
-                &self.store,
-                tid,
-                &format!("🟡 **{agent}** · Working · /stop"),
-                false,
-            )
-            .await?;
+        card.render(self, tid, State::Working, "").await?;
         self.metric("dispatch", dispatch);
         let _awake = schedule::working(self)?;
         let start = Instant::now();
         let (tx, mut events) = mpsc::unbounded_channel();
         let task = workflow::launch(self, tid, agent, req, rx, tx)?;
         let mut delivered = false;
-        let mut last = None;
+        let mut pulse = tokio::time::interval(Duration::from_secs(15));
+        pulse.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut first_text = true;
-        while let Some(event) = events.recv().await {
+        loop {
+            let event = tokio::select! {
+                event=events.recv()=>match event{Some(event)=>event,None=>break},
+                _=pulse.tick()=>{card.quiet(self,tid).await;continue;}
+            };
+            card.touch();
             let mut notify = false;
             let final_answer = matches!(event, Event::Answer(_));
             let delivery = Instant::now();
@@ -258,22 +270,24 @@ impl App {
                     continue;
                 }
                 Event::Progress(text) => {
-                    if last.is_some_and(|t: Instant| t.elapsed() < Duration::from_secs(15)) {
-                        continue;
-                    }
-                    last = Some(Instant::now());
-                    text
+                    card.progress(self, tid, &text).await;
+                    continue;
                 }
-                Event::Commentary(text) | Event::Question(text) => text,
+                Event::Commentary(text) => format!("**{} · Update**\n{text}", card::label(agent)),
+                Event::Question(text) => text,
                 Event::Steered => "Codex accepted the follow-up.".into(),
                 Event::SteerFailed(prompt) => {
                     self.store.enqueue(tid, &prompt)?;
                     "Follow-up saved. Use /queue resume:True to submit it.".into()
                 }
-                Event::Stopped => "Stopped.".into(),
+                Event::Stopped => {
+                    card.finish(self, tid, State::Stopped).await;
+                    continue;
+                }
                 Event::Answer(text) => {
                     self.metric("turn", start);
                     self.store.save(tid, &text)?;
+                    card.finish(self, tid, State::Complete).await;
                     notify = ping;
                     text
                 }
@@ -291,6 +305,7 @@ impl App {
             }
         }
         if task.await?.is_err() {
+            card.finish(self, tid, State::Failed).await;
             self.api
                 .send(
                     &self.store,
@@ -472,6 +487,9 @@ impl App {
         let tid = field(v, "channel_id")?;
         if kind == "INTERACTION_CREATE" && v["type"] == 3 {
             let id = field(&v["data"], "custom_id")?;
+            if id == "turn:stop" {
+                return card::stop(&self, v, tid).await;
+            }
             if id.starts_with("nwfile:") {
                 return output::component(&self, v, tid).await;
             }
@@ -607,6 +625,7 @@ async fn serve(config: PathBuf) -> Result<()> {
         shutdown: tokio::sync::Notify::new(),
         api,
         store: s,
+        cards: Mutex::default(),
         live: Mutex::default(),
         images: Mutex::default(),
         started: Instant::now(),

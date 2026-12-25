@@ -1,7 +1,7 @@
 //! Reconcile the Discord gateway against oldest-first thread history.
 //! A live event gets a receipt, never a high-water mark. Only a contiguous
 //! history page can advance that mark. This is also the Python worker's format.
-use super::{App, Store, field, owner, uploads};
+use super::{App, State, Store, field, owner, uploads};
 use anyhow::{Result, ensure};
 use futures_util::{StreamExt, stream};
 use reqwest::Method;
@@ -55,7 +55,7 @@ fn unseen(db: &Connection, s: &Store, tid: &str, mid: i64) -> Result<bool> {
 
 fn interrupted(db: &Connection, tid: &str) -> Result<bool> {
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM activity WHERE tid=? AND state NOT IN ('Done','Idle','Queued'))",
+        "SELECT EXISTS(SELECT 1 FROM activity WHERE tid=? AND state NOT IN ('Done','Idle','Queued','Stopped'))",
         [tid],|r|r.get(0))?)
 }
 
@@ -177,10 +177,15 @@ pub fn starting(s: &Store, tid: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn finish(s: &Store, tid: &str, ok: bool) -> Result<()> {
+pub fn finish(s: &Store, tid: &str, outcome: State) -> Result<()> {
     let mut db = s.db()?;
     let tx = db.transaction()?;
-    let state = if ok { "Done" } else { "Failed" };
+    let state = match outcome {
+        State::Complete => "Done",
+        State::Stopped => "Stopped",
+        State::Failed => "Failed",
+        State::Working => anyhow::bail!("turn still running"),
+    };
     tx.execute(
         "INSERT OR REPLACE INTO activity VALUES(?,?,unixepoch())",
         params![tid, state],
@@ -189,7 +194,7 @@ pub fn finish(s: &Store, tid: &str, ok: bool) -> Result<()> {
         "INSERT INTO events VALUES(?,?,unixepoch())",
         params![tid, state],
     )?;
-    if !ok {
+    if outcome != State::Complete {
         tx.execute(
             "DELETE FROM native_automatic WHERE seq IN
             (SELECT seq FROM native_queue WHERE tid=? AND owner=?)",
@@ -389,7 +394,7 @@ async fn accept(app: &Arc<App>, tid: &str, v: &Value, recovered: bool) -> Result
     let can_keep = images.is_none();
     if app.submit(tid.to_owned(), prompt.clone(), images).is_err() {
         if !live {
-            finish(s, tid, false)?;
+            finish(s, tid, State::Failed)?;
         }
         let notice = if can_keep {
             s.enqueue(tid, &prompt)?;
@@ -443,7 +448,7 @@ async fn thread(app: &Arc<App>, tid: String) -> Result<usize> {
             if app.submit(tid.clone(), prompt.clone(), None).is_ok() {
                 return Ok(1);
             }
-            finish(s, &tid, false)?;
+            finish(s, &tid, State::Failed)?;
             s.enqueue(&tid, &prompt)?;
             app.api
                 .send(
@@ -606,7 +611,7 @@ mod tests {
         activate_at(&s, "native", Some("native"), 200)?;
         assert_eq!(s.queued("1")?, 1);
         assert!(take_auto(&s, "1")?.is_none());
-        finish(&s, "1", true)?;
+        finish(&s, "1", State::Complete)?;
         assert!(take_auto(&s, "1")?.is_none());
         assert_eq!(s.take("1")?.as_deref(), Some("second"));
         Ok(())
@@ -620,7 +625,7 @@ mod tests {
             params![s.guild, s.parent],
         )?;
         activate_at(&s, "native", Some("python"), 90)?;
-        finish(&s, "1", true)?;
+        finish(&s, "1", State::Complete)?;
         assert!(take_auto(&s, "1")?.is_none());
         assert_eq!(s.take("1")?.as_deref(), Some("verify first"));
         assert!(s.take("1")?.is_none());
@@ -628,10 +633,18 @@ mod tests {
     }
 
     #[test]
+    fn deliberate_stop_is_not_a_crash() -> Result<()> {
+        let (_dir, s) = fixture()?;
+        starting(&s, "2")?;
+        finish(&s, "2", State::Stopped)?;
+        assert!(!interrupted(&s.db()?, "2")?);
+        Ok(())
+    }
+    #[test]
     fn uncertain_recovery_is_never_replayed_or_duplicated() -> Result<()> {
         let (_dir, s) = fixture()?;
         starting(&s, "2")?;
-        finish(&s, "2", false)?;
+        finish(&s, "2", State::Failed)?;
         assert!(interrupted(&s.db()?, "2")?);
         assert!(claim(&s, "2", 92, Some("follow-up"), false)?);
         assert!(!claim(&s, "2", 92, Some("follow-up"), false)?);

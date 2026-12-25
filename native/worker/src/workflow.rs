@@ -180,8 +180,10 @@ pub fn launch(
                 return Err("Agents unavailable".into());
             }
             let body = format!(
-                "**{lead}**\n{}\n\n**{peer}**\n{}",
+                "**{}**\n{}\n\n**{}**\n{}",
+                card::label(&lead),
                 one.as_deref().unwrap_or("Unavailable."),
+                card::label(peer),
                 two.as_deref().unwrap_or("Unavailable.")
             );
             tx.send(Event::Answer(body))
