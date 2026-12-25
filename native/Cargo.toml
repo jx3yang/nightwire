@@ -1,0 +1,6 @@
+[workspace]
+members = ["agent", "jobs", "supervisor", "worker"]
+resolver = "3"
+
+[profile.release]
+strip = "debuginfo"

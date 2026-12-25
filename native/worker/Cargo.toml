@@ -1,0 +1,18 @@
+[package]
+name="nightwire"
+version="0.1.0"
+edition="2024"
+
+[dependencies]
+anyhow="1"
+futures-util="0.3"
+tokio={version="1", features=["full"]}
+reqwest={version="0.12", default-features=false, features=["native-tls","json"]}
+twilight-gateway={version="0.16",default-features=false,features=["rustls-native-roots","rustls-ring"]}
+serde_json="1"
+toml="0.8"
+rusqlite={version="0.32",features=["bundled"]}
+nightwire-agent={path="../agent"}
+windows-sys = {version="0.61",features=["Win32_Foundation","Win32_System_SystemInformation","Win32_System_ProcessStatus","Win32_System_Threading","Win32_System_Power"]}
+
+tempfile="3"

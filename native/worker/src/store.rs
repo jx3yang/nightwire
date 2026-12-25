@@ -1,0 +1,235 @@
+use anyhow::{Result, ensure};
+use nightwire_agent::{Access, Request};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use std::path::{Path, PathBuf};
+
+pub struct Store {
+    pub file: PathBuf,
+    pub hourly: bool,
+    pub owner: String,
+    pub guild: String,
+    pub parent: String,
+}
+impl Store {
+    pub fn load(config: &Path) -> Result<Self> {
+        let v: toml::Value = std::fs::read_to_string(config)?.parse()?;
+        let id = |k: &str| -> Result<String> {
+            let n = v.get(k).and_then(|x| x.as_integer()).unwrap_or_default();
+            ensure!(n >= 10_000_000_000_000_000, "invalid id");
+            Ok(n.to_string())
+        };
+        Ok(Self {
+            hourly: v
+                .get("codex_hourly")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false),
+            file: config.with_file_name("sessions.sqlite"),
+            owner: id("owner_id")?,
+            guild: id("guild_id")?,
+            parent: id("channel_id")?,
+        })
+    }
+    pub fn db(&self) -> Result<Connection> {
+        Ok(Connection::open_with_flags(
+            &self.file,
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?)
+    }
+    pub fn check(&self) -> Result<i64> {
+        let db = Connection::open_with_flags(&self.file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(db.query_row(
+            "SELECT count(*) FROM threads WHERE owner=? AND agent='codex'",
+            [&self.owner],
+            |r| r.get(0),
+        )?)
+    }
+    pub fn default_mode(&self) -> Result<String> {
+        Ok(self
+            .db()?
+            .query_row(
+                "SELECT mode FROM codex_defaults WHERE owner=? AND guild=? AND channel=?",
+                params![self.owner, self.guild, self.parent],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| "write".into()))
+    }
+    pub fn bound(&self, sid: &str) -> Result<Option<String>> {
+        Ok(self
+            .db()?
+            .query_row(
+                "SELECT id FROM threads WHERE session=? AND owner=?",
+                params![sid, self.owner],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+    pub fn bind(
+        &self,
+        tid: &str,
+        cwd: &Path,
+        session: Option<&str>,
+        mode: &str,
+        explicit: bool,
+        notify: bool,
+    ) -> Result<()> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        ensure!(matches!(mode, "read" | "write"));
+        if let Some(s) = session {
+            ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE session=?1 UNION ALL SELECT 1 FROM peers WHERE session=?1)",[s],|r|r.get::<_,bool>(0))?);
+        }
+        tx.execute("INSERT INTO threads(id,owner,agent,project,cwd,writable,session) VALUES(?,?,'codex',?,?,?,?)",params![tid,self.owner,cwd.file_name().unwrap_or_default().to_string_lossy(),cwd.to_string_lossy(),mode=="write",session])?;
+        tx.execute(
+            "INSERT INTO prefs(tid,notify) VALUES(?,?)",
+            params![tid, notify.then_some(0)],
+        )?;
+        tx.execute(
+            "INSERT INTO codex_modes VALUES(?,?,?)",
+            params![tid, mode, explicit],
+        )?;
+        tx.execute(
+            "INSERT INTO discord_cursor VALUES(?,?,?,?)",
+            params![tid, self.guild, self.parent, tid.parse::<i64>()?],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn claim(&self, tid: &str, mid: &str) -> Result<bool> {
+        let n = mid.parse::<i64>()?;
+        let db = self.db()?;
+        Ok(db.execute("INSERT OR IGNORE INTO discord_receipts(tid,mid) SELECT ?1,?2 WHERE EXISTS(SELECT 1 FROM threads WHERE id=?1 AND owner=?3 AND agent='codex') AND NOT EXISTS(SELECT 1 FROM discord_cursor WHERE tid=?1 AND last_id>=?2)",params![tid,n,self.owner])?==1)
+    }
+    pub fn request(&self, tid: &str, prompt: String) -> Result<(Request, bool)> {
+        let db = self.db()?;
+        let (cwd,session,writable,mode,model,effort,notify):(String,Option<String>,bool,String,Option<String>,Option<String>,bool)=db.query_row(
+ "SELECT t.cwd,t.session,t.writable,coalesce(c.mode,'ask'),p.model,p.effort,p.notify IS NOT NULL
+ FROM threads t JOIN prefs p ON p.tid=t.id LEFT JOIN codex_modes c ON c.tid=t.id
+ WHERE t.id=? AND t.owner=? AND t.agent='codex' AND p.strategy='solo' AND p.persona='default'
+ AND NOT EXISTS(SELECT 1 FROM backlog b WHERE b.tid=t.id)",params![tid,self.owner],
+ |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
+        let access = if !writable || mode == "read" {
+            Access::ReadOnly
+        } else {
+            ensure!(mode == "write", "approval required");
+            let network:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM codex_network WHERE owner=? AND guild=? AND channel=?)", params![self.owner,self.guild,self.parent],|r|r.get(0))?;
+            let full:Option<bool>=db.query_row("SELECT enabled FROM codex_full_host WHERE owner=? AND guild=? AND channel=? AND tid IN ('',?) ORDER BY tid DESC LIMIT 1",params![self.owner,self.guild,self.parent,tid],|r|r.get(0)).optional()?;
+            match (network, full.unwrap_or(true)) {
+                (true, true) => Access::FullHost,
+                (true, false) => Access::WorkspaceOnline,
+                _ => Access::WorkspaceWrite,
+            }
+        };
+        let cwd = PathBuf::from(cwd);
+        ensure!(cwd.is_absolute() && cwd.is_dir());
+        Ok((
+            Request {
+                cwd,
+                session,
+                prompt,
+                access,
+                model,
+                effort,
+                images: vec![],
+            },
+            notify,
+        ))
+    }
+    pub fn session(&self, tid: &str, sid: &str) -> Result<()> {
+        ensure!(self.db()?.execute("UPDATE threads SET session=?1 WHERE id=?2 AND owner=?3 AND (session IS NULL OR session=?1)",params![sid,tid,self.owner])?==1);
+        Ok(())
+    }
+    pub fn save(&self, tid: &str, answer: &str) -> Result<()> {
+        self.db()?.execute(
+            "INSERT OR REPLACE INTO native_answers VALUES (?,?,?)",
+            params![tid, self.owner, answer],
+        )?;
+        Ok(())
+    }
+    pub fn last(&self, tid: &str) -> Result<String> {
+        Ok(self.db()?.query_row(
+            "SELECT answer FROM native_answers WHERE tid=? AND owner=?",
+            params![tid, self.owner],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn init(&self) -> Result<()> {
+        self.db()?.execute_batch("
+            CREATE TABLE IF NOT EXISTS native_answers(tid TEXT PRIMARY KEY,owner TEXT,answer TEXT);
+            CREATE TABLE IF NOT EXISTS native_queue(seq INTEGER PRIMARY KEY,tid TEXT,owner TEXT,prompt TEXT);
+        ")?;
+        Ok(())
+    }
+    pub fn enqueue(&self, tid: &str, prompt: &str) -> Result<()> {
+        self.db()?.execute(
+            "INSERT INTO native_queue(tid,owner,prompt) VALUES(?,?,?)",
+            params![tid, self.owner, prompt],
+        )?;
+        Ok(())
+    }
+    pub fn take(&self, tid: &str) -> Result<Option<String>> {
+        Ok(self.db()?.query_row("DELETE FROM native_queue WHERE seq=(SELECT min(seq) FROM native_queue WHERE tid=? AND owner=?) RETURNING prompt",params![tid,self.owner],|r|r.get(0)).optional()?)
+    }
+    pub fn queued(&self, tid: &str) -> Result<usize> {
+        Ok(self.db()?.query_row(
+            "SELECT count(*) FROM native_queue WHERE tid=? AND owner=?",
+            params![tid, self.owner],
+            |r| r.get(0),
+        )?)
+    }
+    pub fn reporting(&self, now: i64, toggle: Option<bool>, claim: bool) -> Result<bool> {
+        let db = self.db()?;
+        let next = (now / 3600 + 1) * 3600;
+        if let Some(enabled) = toggle {
+            db.execute("INSERT INTO usage_reports(owner,guild,channel,enabled,next_due) VALUES(?,?,?,?,?)
+            ON CONFLICT(owner,guild,channel) DO UPDATE SET enabled=excluded.enabled,next_due=excluded.next_due",
+            params![self.owner,self.guild,self.parent,enabled,next])?;
+        } else if self.hourly {
+            db.execute(
+                "INSERT OR IGNORE INTO usage_reports(owner,guild,channel,next_due) VALUES(?,?,?,?)",
+                params![self.owner, self.guild, self.parent, next],
+            )?;
+        }
+        if claim {
+            return Ok(db.execute("UPDATE usage_reports SET next_due=? WHERE owner=? AND guild=? AND channel=? AND coalesce(enabled,?) AND next_due<=?",
+                params![next,self.owner,self.guild,self.parent,self.hourly,now])?==1);
+        }
+        Ok(db.query_row("SELECT coalesce(enabled,?) FROM usage_reports WHERE owner=? AND guild=? AND channel=?",
+            params![self.hourly,self.owner,self.guild,self.parent],|r|r.get(0)).optional()?.unwrap_or(false))
+    }
+
+    pub fn mode(&self, tid: &str, requested: Option<&str>) -> Result<String> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        let current: String = tx.query_row(
+            "SELECT CASE WHEN t.writable THEN coalesce(m.mode,'ask') ELSE 'read' END
+             FROM threads t LEFT JOIN codex_modes m ON t.id=m.tid
+             WHERE t.id=? AND t.owner=? AND t.agent='codex'",
+            params![tid, self.owner],
+            |r| r.get(0),
+        )?;
+        let Some(mode) = requested else {
+            return Ok(current);
+        };
+        ensure!(matches!(mode, "read" | "write"));
+        let blocked: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM backlog WHERE tid=?1 UNION ALL
+                           SELECT 1 FROM native_queue WHERE tid=?1 UNION ALL
+                           SELECT 1 FROM schedules WHERE tid=?1 AND ?2)",
+            params![tid, mode == "write"],
+            |r| r.get(0),
+        )?;
+        ensure!(!blocked);
+        tx.execute(
+            "UPDATE threads SET writable=? WHERE id=? AND owner=?",
+            params![mode == "write", tid, self.owner],
+        )?;
+        tx.execute(
+            "INSERT OR REPLACE INTO codex_modes VALUES(?,?,1)",
+            params![tid, mode],
+        )?;
+        tx.commit()?;
+        Ok(mode.into())
+    }
+}

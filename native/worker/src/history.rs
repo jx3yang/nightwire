@@ -1,0 +1,218 @@
+//! Locate only a named Codex session. Read its metadata and leave history to Codex.
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+use std::{
+    env,
+    fs::{self, File},
+    io::{BufRead, BufReader, Read},
+    path::{Component, Path, PathBuf},
+};
+
+fn valid(sid: &str) -> bool {
+    sid.len() == 36
+        && sid.bytes().enumerate().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == b'-'
+            } else {
+                c.is_ascii_hexdigit() && !c.is_ascii_uppercase()
+            }
+        })
+}
+
+fn home() -> Result<PathBuf> {
+    Ok(PathBuf::from(
+        env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .context("Cannot find the local profile.")?,
+    )
+    .join(".codex"))
+}
+
+fn regular(path: &Path, directory: bool) -> bool {
+    let Ok(meta) = path.symlink_metadata() else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return false;
+        }
+    }
+    if directory {
+        meta.is_dir()
+    } else {
+        meta.is_file()
+    }
+}
+
+fn workspace(raw: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let raw = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    let path = Path::new(raw);
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        // Reject shares, device paths, and NTFS streams before any filesystem access.
+        if !matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+            || raw[2..].contains(':')
+            || raw.split(['/', '\\']).any(|s| s.ends_with([' ', '.']))
+        {
+            return None;
+        }
+    }
+    if !path
+        .ancestors()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .all(|p| regular(p, true))
+        || !regular(path, true)
+    {
+        return None;
+    }
+    Some(path.to_owned())
+}
+
+fn metadata(path: &Path, sid: &str) -> Option<PathBuf> {
+    let mut buf = Vec::new();
+    let mut file = BufReader::new(File::open(path).ok()?.take(1024 * 1024));
+    if file.read_until(b'\n', &mut buf).ok()? >= 1024 * 1024 {
+        return None;
+    }
+    let event: Value = serde_json::from_slice(&buf).ok()?;
+    let meta = &event["payload"];
+    if event["type"] != "session_meta" || meta["id"] != sid || meta["source"].is_object() {
+        return None;
+    }
+    workspace(meta["cwd"].as_str()?)
+}
+
+pub fn locate(sid: &str) -> Result<PathBuf> {
+    find(&home()?.join("sessions"), sid)
+}
+
+fn find(root: &Path, sid: &str) -> Result<PathBuf> {
+    ensure!(valid(sid), "Use a complete lowercase Codex session UUID.");
+    let mut dirs = vec![root.to_owned()];
+    for len in [4, 2, 2] {
+        let mut next = Vec::new();
+        for dir in dirs {
+            let Ok(entries) = fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if name.len() == len
+                    && name.as_encoded_bytes().iter().all(u8::is_ascii_digit)
+                    && regular(&entry.path(), true)
+                {
+                    next.push(entry.path());
+                }
+            }
+        }
+        dirs = next;
+    }
+    let suffix = format!("-{sid}.jsonl");
+    let mut found = None;
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if !name.starts_with("rollout-")
+                || !name.ends_with(&suffix)
+                || !regular(&entry.path(), false)
+            {
+                continue;
+            }
+            if let Some(cwd) = metadata(&entry.path(), sid) {
+                ensure!(
+                    found.as_ref().is_none_or(|old| old == &cwd),
+                    "Ambiguous session ID."
+                );
+                found = Some(cwd);
+            }
+        }
+    }
+    found.context("No matching local Codex session with an available workspace.")
+}
+
+// Best effort. Codex is authoritative if the lock is absent or unsupported.
+pub fn busy(sid: &str) -> bool {
+    valid(sid)
+        && home()
+            .is_ok_and(|root| locked(&root.join("thread-writer-locks").join(format!("{sid}.lock"))))
+}
+
+fn locked(path: &Path) -> bool {
+    regular(path, false)
+        && File::open(path)
+            .is_ok_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    const ID: &str = "00000000-0000-0000-0000-000000000001";
+    #[test]
+    fn synthetic_session() -> Result<()> {
+        let tmp = env::temp_dir().join(format!(
+            "nw-history-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        fs::create_dir(&tmp)?;
+        let day = tmp.join("2026/12/25");
+        fs::create_dir_all(&day)?;
+        let path = day.join(format!("rollout-demo-{ID}.jsonl"));
+        let mut data = json!({"type":"session_meta","payload":{"id":ID,"cwd":tmp.canonicalize()?,"source":"cli"}});
+        fs::write(&path, format!("{data}\nnot a transcript"))?;
+        assert_eq!(find(&tmp, ID)?.canonicalize()?, tmp.canonicalize()?);
+        assert!(find(&tmp, "../bad").is_err());
+        data["payload"]["source"] = json!({"subagent":"test"});
+        fs::write(&path, data.to_string())?;
+        assert!(find(&tmp, ID).is_err());
+        data["payload"]["source"] = json!("cli");
+        data["payload"]["id"] = json!("mismatch");
+        fs::write(&path, data.to_string())?;
+        assert!(find(&tmp, ID).is_err());
+        let lock = tmp.join("dummy.lock");
+        assert!(!locked(&lock));
+        assert!(!lock.exists());
+        let writer = File::create(&lock)?;
+        writer.try_lock()?;
+        assert!(locked(&lock));
+        drop(writer);
+        assert!(!locked(&lock));
+        fs::remove_file(lock)?;
+        fs::remove_file(path)?;
+        fs::remove_dir(&day)?;
+        fs::remove_dir(day.parent().unwrap())?;
+        fs::remove_dir(tmp.join("2026"))?;
+        fs::remove_dir(tmp)?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn no_device_or_network_paths() {
+        for path in [
+            r"\\?\UNC\host\folder",
+            r"\\host\folder",
+            r"\\.\C:\folder",
+            r"C:\dir:stream",
+            r"relative",
+        ] {
+            assert!(workspace(path).is_none());
+        }
+    }
+}

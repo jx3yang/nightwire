@@ -218,7 +218,7 @@ async def _spawn(args, cwd, env):
             from .winjob import Job
 
             writer = Job()
-            args = writer.command(_native_args(args))
+            args = writer.agent_command(_native_args(args))
             options["creationflags"] = subprocess.CREATE_NO_WINDOW
         elif os.getenv("NIGHTWIRE_CONTROL"):
             reader, writer = os.pipe()

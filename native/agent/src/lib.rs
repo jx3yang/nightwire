@@ -1,0 +1,610 @@
+//! Codex app-server client. One process per turn, including live follow-ups.
+//! Only fixed errors and user-visible Codex messages cross the Discord boundary.
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    env, fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    sync::mpsc::{UnboundedReceiver, UnboundedSender},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Access {
+    ReadOnly,
+    WorkspaceWrite,
+    WorkspaceOnline,
+    FullHost,
+}
+
+pub struct Request {
+    pub cwd: PathBuf,
+    pub session: Option<String>,
+    pub prompt: String,
+    pub access: Access,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub images: Vec<PathBuf>,
+}
+
+/// Keep the sender alive until completion. Dropping it cancels the turn.
+pub enum Command {
+    /// During a pending Question this supplies its answer. Otherwise steer the current turn.
+    Steer(String),
+    Stop,
+}
+pub enum Event {
+    Session(String),
+    Progress(String),
+    Commentary(String),
+    Question(String),
+    /// Confirmed by Codex for this turn ID. No claim about model use.
+    Steered,
+    /// Definitely unsent or rejected input. Ambiguous delivery must never be replayed.
+    SteerFailed(String),
+    Answer(String),
+    Stopped,
+}
+
+type Result<T> = std::result::Result<T, String>;
+type Events = UnboundedSender<Event>;
+type Commands = UnboundedReceiver<Command>;
+const PROTOCOL: &str = "Unexpected Codex app-server response. Check the CLI version.";
+const LOST: &str = "Codex disconnected. Check the saved session before retrying.";
+const ACCESS: &str =
+    "Codex did not confirm the requested session, folder and access. No prompt sent.";
+
+fn program(dir: &Path) -> Option<PathBuf> {
+    let mut name = if cfg!(windows) {
+        "codex.exe".to_owned()
+    } else {
+        "codex".to_owned()
+    };
+    let manifest = dir.join("codex-package.json");
+    if cfg!(windows) && manifest.is_file() {
+        let s = fs::read_to_string(manifest).ok()?;
+        let value: Value = serde_json::from_str(s.trim_start_matches('\u{feff}')).ok()?;
+        name = value["entrypoint"].as_str()?.to_owned();
+        if !name.to_lowercase().ends_with(".exe") || name.contains(['/', '\\', ':']) {
+            return None;
+        }
+    }
+    let bin = dir.join(name);
+    bin.is_file().then_some(bin)
+}
+
+fn command(cwd: &Path, access: Option<Access>) -> Result<tokio::process::Command> {
+    // Don't search the working directory or pass through Discord credentials.
+    let path: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .filter(|p| p.is_absolute())
+        .collect();
+    let bin = path
+        .iter()
+        .find_map(|dir| program(dir))
+        .ok_or("Codex executable unavailable.")?;
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.current_dir(cwd)
+        .env_clear()
+        .env("PATH", env::join_paths(path).map_err(|_| "Invalid PATH.")?);
+    let allowed = "HOME LANG LC_ALL SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC PATHEXT
+        USERPROFILE HOMEDRIVE HOMEPATH USERNAME USERDOMAIN APPDATA LOCALAPPDATA
+        PROGRAMDATA PROGRAMFILES PROGRAMFILES(X86) PROGRAMW6432 TEMP TMP
+        PROCESSOR_ARCHITECTURE NUMBER_OF_PROCESSORS PSMODULEPATH";
+    for key in allowed.split_whitespace() {
+        if let Some(v) = env::var_os(key) {
+            cmd.env(key, v);
+        }
+    }
+    if access != Some(Access::FullHost) {
+        #[cfg(windows)]
+        if access.is_some() {
+            let file = PathBuf::from(env::var_os("USERPROFILE").ok_or("No user profile.")?)
+                .join(".codex/config.toml");
+            let backend = if file.exists() {
+                let config: toml::Value = fs::read_to_string(file)
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("Invalid Codex configuration.")?;
+                config
+                    .get("windows")
+                    .and_then(|v| v.get("sandbox"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unelevated")
+                    .to_owned()
+            } else {
+                "unelevated".to_owned()
+            };
+            if !matches!(backend.as_str(), "unelevated" | "elevated") {
+                return Err("Unsupported Windows sandbox.".into());
+            }
+            cmd.args(["-c", &format!("windows.sandbox=\"{backend}\"")]);
+        }
+        cmd.args([
+            "--disable",
+            "apps",
+            "--disable",
+            "hooks",
+            "--disable",
+            "plugins",
+        ]);
+    }
+    if access.is_some() {
+        cmd.args(["--enable", "default_mode_request_user_input"]);
+    }
+    cmd.args(["app-server", "--stdio"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    Ok(cmd)
+}
+
+struct Server {
+    child: tokio::process::Child,
+    #[cfg(windows)]
+    job: nightwire_jobs::Job,
+}
+
+impl Server {
+    fn spawn(mut cmd: tokio::process::Command) -> Result<Self> {
+        #[cfg(windows)]
+        let job = {
+            cmd.creation_flags(nightwire_jobs::SPAWN_FLAGS);
+            nightwire_jobs::Job::new().map_err(|_| "Could not create a Windows Job.")?
+        };
+        let child = cmd.spawn().map_err(|_| "Could not start Codex.")?;
+        #[cfg(windows)]
+        job.attach_and_resume(child.id().ok_or(LOST)?)
+            .map_err(|_| "Could not supervise Codex.")?;
+        Ok(Self {
+            child,
+            #[cfg(windows)]
+            job,
+        })
+    }
+    async fn close(mut self) {
+        #[cfg(windows)]
+        drop(self.job);
+        let _ = self.child.kill().await;
+    }
+}
+
+pub async fn run(req: Request, commands: Commands, events: Events) -> Result<()> {
+    let mut server = Server::spawn(command(&req.cwd, Some(req.access))?)?;
+    let result = converse(
+        req,
+        commands,
+        &events,
+        server.child.stdout.take().ok_or(LOST)?,
+        server.child.stdin.take().ok_or(LOST)?,
+    )
+    .await;
+    server.close().await;
+    events.send(result?).map_err(|_| LOST.into())
+}
+
+/// Read the logged-in CLI's limits without opening a thread or starting a model turn.
+/// The deadline applies only to this optional lookup. Dropping Server also closes the job.
+pub async fn limits() -> Result<Value> {
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        let home = PathBuf::from(
+            env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .ok_or("Missing home directory.")?,
+        );
+        let mut server = Server::spawn(command(&home, None)?)?;
+        let result = read_limits(
+            server.child.stdout.take().ok_or(LOST)?,
+            server.child.stdin.take().ok_or(LOST)?,
+        )
+        .await;
+        server.close().await;
+        result
+    })
+    .await
+    .map_err(|_| "Codex account lookup timed out.")?
+}
+
+async fn read_limits(
+    reader: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+) -> Result<Value> {
+    let mut lines = BufReader::new(reader).lines();
+    send(
+        &mut writer,
+        json!({"id":1,"method":"initialize","params":{
+            "clientInfo":{"name":"nightwire","version":env!("CARGO_PKG_VERSION")}
+        }}),
+    )
+    .await?;
+    let mut expected = 1;
+    while let Some(line) = lines.next_line().await.map_err(|_| PROTOCOL)? {
+        let mut msg: Value = serde_json::from_str(&line).map_err(|_| PROTOCOL)?;
+        if msg.get("method").is_some() {
+            continue;
+        }
+        if msg["id"] != expected || msg.get("error").is_some() {
+            break;
+        }
+        if expected == 2 {
+            return Ok(msg["result"].take());
+        }
+        send(&mut writer, json!({"method":"initialized"})).await?;
+        send(
+            &mut writer,
+            json!({"id":2,"method":"account/rateLimits/read","params":{}}),
+        )
+        .await?;
+        expected = 2;
+    }
+    Err("Codex account lookup failed.".into())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn limits_do_not_start_model_turns() {
+    let events = b"{\"id\":1,\"result\":{}}\n{\"method\":\"notice\"}\n{\"id\":2,\"result\":{\"rateLimits\":{}}}\n";
+    let mut requests = Vec::new();
+    let result = read_limits(&events[..], &mut requests).await.unwrap();
+    assert_eq!(result, json!({"rateLimits":{}}));
+    let calls: Vec<_> = String::from_utf8(requests)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["method"].clone())
+        .collect();
+    assert_eq!(
+        calls,
+        ["initialize", "initialized", "account/rateLimits/read"]
+    );
+    let error = b"{\"id\":1,\"error\":\"secret\"}\n";
+    assert!(
+        !read_limits(&error[..], tokio::io::sink())
+            .await
+            .unwrap_err()
+            .contains("secret")
+    );
+}
+
+fn session_valid(s: &str) -> bool {
+    s.len() == 36
+        && s.bytes().enumerate().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                c == b'-'
+            } else {
+                c.is_ascii_hexdigit() && !c.is_ascii_uppercase()
+            }
+        })
+}
+
+impl Request {
+    fn settings(&self) -> Value {
+        let mut params = json!({"cwd":self.cwd,"approvalPolicy":"never","sandbox":match self.access {
+            Access::ReadOnly=>"read-only", Access::FullHost=>"danger-full-access", _=>"workspace-write"
+        }});
+        if matches!(
+            self.access,
+            Access::WorkspaceWrite | Access::WorkspaceOnline
+        ) {
+            params["config"] = json!({"sandbox_workspace_write":{"network_access":self.access==Access::WorkspaceOnline,"writable_roots":[],"exclude_tmpdir_env_var":true,"exclude_slash_tmp":true}});
+        }
+        if let Some(s) = &self.session {
+            params["threadId"] = json!(s);
+            params["excludeTurns"] = json!(true);
+        }
+        if let Some(model) = &self.model {
+            params["model"] = json!(model);
+        }
+        params
+    }
+
+    fn turn(&self, r: &Value) -> Result<Value> {
+        let sid = r["thread"]["id"].as_str().ok_or(ACCESS)?;
+        let mode = match self.access {
+            Access::ReadOnly => "readOnly",
+            Access::FullHost => "dangerFullAccess",
+            _ => "workspaceWrite",
+        };
+        let sb = &r["sandbox"];
+        let network = self.access == Access::WorkspaceOnline;
+        let folder = Path::new(r["cwd"].as_str().ok_or(ACCESS)?);
+        if !session_valid(sid)
+            || self
+                .session
+                .as_ref()
+                .is_some_and(|expected| expected != sid)
+            || r["approvalPolicy"] != "never"
+            || sb["type"] != mode
+            || (self.access != Access::FullHost && sb["networkAccess"] != network)
+            || !folder.is_absolute()
+            || folder.canonicalize().map_err(|_| ACCESS)?
+                != self.cwd.canonicalize().map_err(|_| ACCESS)?
+        {
+            return Err(ACCESS.into());
+        }
+        let mut policy = json!({"type":mode});
+        if self.access != Access::FullHost {
+            policy["networkAccess"] = json!(network);
+        }
+        if mode == "workspaceWrite" {
+            policy["writableRoots"] = json!([self.cwd]);
+            policy["excludeTmpdirEnvVar"] = json!(true);
+            policy["excludeSlashTmp"] = json!(true);
+        }
+        let mut input = vec![text(&self.prompt)];
+        input.extend(
+            self.images
+                .iter()
+                .map(|p| json!({"type":"localImage","path":p})),
+        );
+        let mut params =
+            json!({"threadId":sid,"approvalPolicy":"never","sandboxPolicy":policy,"input":input});
+        if let Some(e) = &self.effort {
+            params["effort"] = json!(e);
+        }
+        Ok(params)
+    }
+}
+
+fn text(value: &str) -> Value {
+    json!({"type":"text","text":value,"text_elements":[]})
+}
+async fn send(w: &mut (impl AsyncWrite + Unpin), message: Value) -> Result<()> {
+    let mut bytes = serde_json::to_vec(&message).map_err(|_| PROTOCOL)?;
+    bytes.push(b'\n');
+    w.write_all(&bytes).await.map_err(|_| LOST)?;
+    w.flush().await.map_err(|_| LOST.into())
+}
+
+struct Questions {
+    id: Value,
+    remaining: VecDeque<Value>,
+    answers: Value,
+}
+
+impl Questions {
+    fn show(&self, events: &Events) -> Result<()> {
+        let q = self.remaining.front().ok_or(PROTOCOL)?;
+        let mut question = q["question"].as_str().ok_or(PROTOCOL)?.to_owned();
+        if let Some(options) = q["options"].as_array() {
+            for option in options {
+                question.push_str("\n- ");
+                question.push_str(option["label"].as_str().ok_or(PROTOCOL)?);
+            }
+        }
+        events
+            .send(Event::Question(question))
+            .map_err(|_| LOST.into())
+    }
+}
+
+fn public_update(method: &str, p: &Value, answer: &mut String) -> Option<Event> {
+    let item = &p["item"];
+    let label = match (method, item["type"].as_str().unwrap_or_default()) {
+        ("error", _) if p["willRetry"] == true => "Codex is retrying after a temporary error.",
+        ("item/started", "commandExecution") => "Running a command...",
+        ("item/started", "fileChange") => "Editing files...",
+        ("item/started", "webSearch") => "Searching the web...",
+        ("item/started", "mcpToolCall") => "Using a tool...",
+        ("item/started", "collabAgentToolCall") => "Working with another agent...",
+        ("item/completed", "commandExecution") => "Checking command results...",
+        ("item/completed", "fileChange") => "Checking edits...",
+        ("turn/plan/updated", _) => {
+            let plan = p["plan"].as_array()?;
+            let done = plan.iter().filter(|s| s["status"] == "completed").count();
+            return Some(Event::Progress(format!(
+                "Plan: {done}/{} steps done",
+                plan.len()
+            )));
+        }
+        ("item/completed", "agentMessage") => {
+            let mut message = item["text"].as_str().unwrap_or_default().trim().to_owned();
+            if let Some(questions) = item["questions"].as_array() {
+                for q in questions {
+                    if let Some(title) = q["title"].as_str() {
+                        message.push('\n');
+                        message.push_str(title);
+                    }
+                }
+            }
+            if !message.is_empty() {
+                if item["phase"] == "commentary" {
+                    return Some(Event::Commentary(message));
+                }
+                *answer = message;
+            }
+            return None;
+        }
+        _ => return None,
+    };
+    Some(Event::Progress(label.into()))
+}
+
+async fn converse(
+    req: Request,
+    mut commands: Commands,
+    events: &Events,
+    reader: impl AsyncRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+) -> Result<Event> {
+    let mut lines = BufReader::new(reader).lines();
+    let emit = |event| events.send(event).map_err(|_| LOST);
+    let mut next = 1;
+    let mut sid = String::new();
+    let mut turn = String::new();
+    let mut answer = String::new();
+    let mut pending: Option<String> = None;
+    let mut queued = VecDeque::<String>::new();
+    let mut steer_id = 100_u64;
+    let mut questions: Option<Questions> = None;
+    send(
+        &mut writer,
+        json!({"id":1,"method":"initialize","params":{
+            "clientInfo":{"name":"nightwire","version":env!("CARGO_PKG_VERSION")},
+            "capabilities":{"experimentalApi":true}
+        }}),
+    )
+    .await?;
+    loop {
+        if !turn.is_empty()
+            && questions.is_none()
+            && pending.is_none()
+            && let Some(prompt) = queued.pop_front()
+        {
+            steer_id += 1;
+            send(
+                &mut writer,
+                json!({"id":steer_id,"method":"turn/steer","params":{
+                    "threadId":sid,"expectedTurnId":turn,"input":[text(&prompt)]
+                }}),
+            )
+            .await?;
+            pending = Some(prompt);
+        }
+        let line = tokio::select! {
+            _=events.closed()=>return Ok(Event::Stopped),
+            command=commands.recv()=>match command{
+                Some(Command::Steer(reply))=>{
+                    if let Some(q)=questions.as_mut(){
+                        let field=q.remaining.pop_front().ok_or(PROTOCOL)?;
+                        q.answers[field["id"].as_str().ok_or(PROTOCOL)?]=json!({"answers":[reply]});
+                        if q.remaining.is_empty(){
+                            send(&mut writer,json!({"id":q.id,"result":{"answers":q.answers}})).await?;
+                            questions=None;
+                        }else{q.show(events)?;}
+                    }else{queued.push_back(reply);}
+                    continue
+                }
+                Some(Command::Stop)|None=>{
+                    if !turn.is_empty() {
+                        let interrupt=json!({"id":4,"method":"turn/interrupt","params":{"threadId":sid,"turnId":turn}});
+                        let _=tokio::time::timeout(std::time::Duration::from_millis(500),send(&mut writer,interrupt)).await;
+                    }
+                    return Ok(Event::Stopped)
+                }
+            },
+            line=lines.next_line()=>line.map_err(|_|LOST)?.ok_or(LOST)?,
+        };
+        let msg: Value = serde_json::from_str(&line).map_err(|_| PROTOCOL)?;
+        let method = msg["method"].as_str().unwrap_or_default();
+        let p = &msg["params"];
+        if let Some(id) = msg.get("id") {
+            if !method.is_empty() {
+                match method {
+                    "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                        send(
+                            &mut writer,
+                            json!({"id":id,"result":{"decision":"decline"}}),
+                        )
+                        .await?;
+                    }
+                    "item/tool/requestUserInput"
+                        if questions.is_none()
+                            && !turn.is_empty()
+                            && p["threadId"] == sid
+                            && p["turnId"] == turn =>
+                    {
+                        let q = Questions {
+                            id: id.clone(),
+                            remaining: p["questions"].as_array().ok_or(PROTOCOL)?.clone().into(),
+                            answers: json!({}),
+                        };
+                        q.show(events)?;
+                        questions = Some(q);
+                    }
+                    _ => return Err("Unsupported Codex input or permission request.".into()),
+                }
+                continue;
+            }
+            let result = &msg["result"];
+            if pending.is_some() && id == steer_id {
+                let prompt = pending.take().unwrap();
+                if msg.get("error").is_some() {
+                    emit(Event::SteerFailed(prompt))?;
+                } else if result["turnId"] == turn {
+                    emit(Event::Steered)?;
+                } else {
+                    emit(Event::Commentary(
+                        "Follow-up delivery unconfirmed. Check before resending.".into(),
+                    ))?;
+                }
+                continue;
+            }
+            if id != next || msg.get("error").is_some() {
+                return Err("Codex request failed. Check login, session and access.".into());
+            }
+            match next {
+                1 => {
+                    send(&mut writer, json!({"method":"initialized"})).await?;
+                    let call = if req.session.is_some() {
+                        "thread/resume"
+                    } else {
+                        "thread/start"
+                    };
+                    send(
+                        &mut writer,
+                        json!({"id":2,"method":call,"params":req.settings()}),
+                    )
+                    .await?;
+                }
+                2 => {
+                    let params = req.turn(result)?;
+                    sid = params["threadId"].as_str().ok_or(PROTOCOL)?.to_owned();
+                    emit(Event::Session(sid.clone()))?;
+                    send(
+                        &mut writer,
+                        json!({"id":3,"method":"turn/start","params":params}),
+                    )
+                    .await?;
+                }
+                3 => {
+                    turn = result["turn"]["id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .ok_or(PROTOCOL)?
+                        .to_owned();
+                }
+                _ => return Err(PROTOCOL.into()),
+            }
+            next += 1;
+            continue;
+        }
+        if turn.is_empty() || p["threadId"] != sid {
+            continue;
+        }
+        if method == "turn/completed" && p["turn"]["id"] == turn {
+            commands.close();
+            if pending.is_some() {
+                emit(Event::Commentary(
+                    "Turn ended before follow-up acknowledgement. Check before resending.".into(),
+                ))?;
+            }
+            while let Ok(command) = commands.try_recv() {
+                if let Command::Steer(s) = command {
+                    queued.push_back(s);
+                }
+            }
+            for s in queued {
+                emit(Event::SteerFailed(s))?;
+            }
+            return match p["turn"]["status"].as_str() {
+                Some("completed") => Ok(Event::Answer(if answer.is_empty() {
+                    "Finished without a text response.".into()
+                } else {
+                    answer
+                })),
+                Some("interrupted") => Ok(Event::Stopped),
+                _ => Err("Codex turn failed. Check the session before retrying.".into()),
+            };
+        }
+        if p["turnId"] == turn
+            && let Some(update) = public_update(method, p, &mut answer)
+        {
+            emit(update)?;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

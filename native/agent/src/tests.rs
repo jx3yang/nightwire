@@ -1,0 +1,193 @@
+use super::*;
+use tokio::sync::mpsc::unbounded_channel;
+
+const SID: &str = "00000000-0000-0000-0000-000000000001";
+
+fn request() -> Request {
+    Request {
+        cwd: env::current_dir().unwrap(),
+        session: Some(SID.into()),
+        prompt: "test input".into(),
+        access: Access::ReadOnly,
+        model: Some("model".into()),
+        effort: Some("high".into()),
+        images: vec![PathBuf::from("screen.png")],
+    }
+}
+fn confirmed() -> Value {
+    json!({"thread":{"id":SID},"cwd":env::current_dir().unwrap(),"approvalPolicy":"never","sandbox":{"type":"readOnly","networkAccess":false}})
+}
+
+#[test]
+fn no_prompt_before_access_checks() {
+    let req = request();
+    assert!(req.turn(&confirmed()).is_ok());
+    for (key, v) in [
+        (
+            "thread",
+            json!({"id":"00000000-0000-0000-0000-000000000002"}),
+        ),
+        ("cwd", json!("..")),
+        ("approvalPolicy", json!("on-request")),
+        ("sandbox", json!({"type":"dangerFullAccess"})),
+        ("sandbox", json!({"type":"readOnly","networkAccess":true})),
+    ] {
+        let mut unsafe_response = confirmed();
+        unsafe_response[key] = v;
+        assert_eq!(req.turn(&unsafe_response).unwrap_err(), ACCESS);
+    }
+}
+
+#[test]
+fn explicit_write_access_only() {
+    for access in [
+        Access::WorkspaceWrite,
+        Access::WorkspaceOnline,
+        Access::FullHost,
+    ] {
+        let mut req = request();
+        req.access = access;
+        let mut response = confirmed();
+        response["sandbox"] = if access == Access::FullHost {
+            json!({"type":"dangerFullAccess"})
+        } else {
+            json!({"type":"workspaceWrite","networkAccess":access==Access::WorkspaceOnline})
+        };
+        let turn = req.turn(&response).unwrap();
+        assert_eq!(turn["sandboxPolicy"]["type"], response["sandbox"]["type"]);
+        if access != Access::FullHost {
+            assert_eq!(turn["sandboxPolicy"]["writableRoots"], json!([req.cwd]));
+            assert_eq!(
+                turn["sandboxPolicy"]["networkAccess"],
+                access == Access::WorkspaceOnline
+            );
+        }
+    }
+}
+
+async fn read(
+    lines: &mut tokio::io::Lines<BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+) -> Value {
+    serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn resume_steer_question_and_final_message() {
+    let (tx, rx) = unbounded_channel();
+    let (events, mut received) = unbounded_channel();
+    let (a, b) = tokio::io::duplex(4096);
+    let (reader, writer) = tokio::io::split(a);
+    let (server, mut reply) = tokio::io::split(b);
+    let mut lines = BufReader::new(server).lines();
+    tx.send(Command::Steer("follow up".into())).unwrap();
+    let server = async {
+        assert_eq!(read(&mut lines).await["method"], "initialize");
+        send(&mut reply, json!({"id":1,"result":{}})).await.unwrap();
+        assert_eq!(read(&mut lines).await["method"], "initialized");
+        let resume = read(&mut lines).await;
+        assert_eq!(resume["method"], "thread/resume");
+        assert_eq!(resume["params"]["excludeTurns"], true);
+        assert!(!resume.to_string().contains("test input"));
+        send(&mut reply, json!({"id":2,"result":confirmed()}))
+            .await
+            .unwrap();
+        let turn = read(&mut lines).await;
+        assert_eq!(turn["params"]["input"][0]["text"], "test input");
+        assert_eq!(turn["params"]["input"][1]["path"], "screen.png");
+        assert!(matches!(received.recv().await,Some(Event::Session(id)) if id==SID));
+        send(&mut reply, json!({"id":3,"result":{"turn":{"id":"t"}}}))
+            .await
+            .unwrap();
+        let steer = read(&mut lines).await;
+        assert_eq!(steer["method"], "turn/steer");
+        assert_eq!(steer["params"]["expectedTurnId"], "t");
+        send(
+            &mut reply,
+            json!({"id":steer["id"],"result":{"turnId":"t"}}),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(received.recv().await, Some(Event::Steered)));
+        send(
+            &mut reply,
+            json!({"id":"p","method":"item/commandExecution/requestApproval","params":{}}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(read(&mut lines).await["result"]["decision"], "decline");
+        send(&mut reply,json!({"id":"q","method":"item/tool/requestUserInput","params":{"threadId":SID,"turnId":"t","questions":[{"id":"field","question":"Which?"}]}})).await.unwrap();
+        assert!(matches!(received.recv().await,Some(Event::Question(text)) if text=="Which?"));
+        tx.send(Command::Steer("answer".into())).unwrap();
+        assert_eq!(
+            read(&mut lines).await["result"]["answers"]["field"]["answers"][0],
+            "answer"
+        );
+        for (tid, phase, body) in [
+            ("unrelated", "commentary", "ignore"),
+            ("t", "commentary", "progress"),
+            ("t", "final_answer", "done"),
+        ] {
+            send(&mut reply,json!({"method":"item/completed","params":{"threadId":SID,"turnId":tid,"item":{"type":"agentMessage","text":body,"phase":phase}}})).await.unwrap();
+        }
+        assert!(matches!(received.recv().await,Some(Event::Commentary(text)) if text=="progress"));
+        send(&mut reply,json!({"method":"turn/completed","params":{"threadId":SID,"turn":{"id":"t","status":"completed"}}})).await.unwrap();
+    };
+    let (result, _) = tokio::join!(converse(request(), rx, &events, reader, writer), server);
+    assert!(matches!(result,Ok(Event::Answer(answer)) if answer=="done"));
+}
+
+#[tokio::test]
+async fn stop_before_handshake() {
+    let (tx, rx) = unbounded_channel();
+    let (events, _keep) = unbounded_channel();
+    tx.send(Command::Stop).unwrap();
+    let (a, _b) = tokio::io::duplex(4096);
+    let (reader, writer) = tokio::io::split(a);
+    assert!(matches!(
+        converse(request(), rx, &events, reader, writer).await,
+        Ok(Event::Stopped)
+    ));
+}
+
+#[tokio::test]
+async fn new_turn_decline_and_interrupt() {
+    let (tx, rx) = unbounded_channel();
+    let (events, mut received) = unbounded_channel();
+    let (a, b) = tokio::io::duplex(4096);
+    let (reader, writer) = tokio::io::split(a);
+    let (server, mut reply) = tokio::io::split(b);
+    let mut lines = BufReader::new(server).lines();
+    let mut req = request();
+    req.session = None;
+    let server = async {
+        read(&mut lines).await;
+        send(&mut reply, json!({"id":1,"result":{}})).await.unwrap();
+        read(&mut lines).await;
+        assert_eq!(read(&mut lines).await["method"], "thread/start");
+        send(&mut reply, json!({"id":2,"result":confirmed()}))
+            .await
+            .unwrap();
+        read(&mut lines).await;
+        assert!(matches!(received.recv().await, Some(Event::Session(_))));
+        send(&mut reply, json!({"id":3,"result":{"turn":{"id":"t"}}}))
+            .await
+            .unwrap();
+        tx.send(Command::Steer("follow up".into())).unwrap();
+        let steer = read(&mut lines).await;
+        send(
+            &mut reply,
+            json!({"id":steer["id"],"error":{"message":"never forward raw errors"}}),
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(received.recv().await,Some(Event::SteerFailed(body)) if body=="follow up")
+        );
+        tx.send(Command::Stop).unwrap();
+        let interrupt = read(&mut lines).await;
+        assert_eq!(interrupt["method"], "turn/interrupt");
+        assert_eq!(interrupt["params"]["turnId"], "t");
+    };
+    let (result, _) = tokio::join!(converse(req, rx, &events, reader, writer), server);
+    assert!(matches!(result, Ok(Event::Stopped)));
+}

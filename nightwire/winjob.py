@@ -22,7 +22,20 @@ class Job(AbstractContextManager):
         limits["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         win32job.SetInformationJobObject(self.handle, level, limits)
 
+    def agent_command(self, args):
+        # Prefer the Rust compatibility helper in a native build. Older
+        # snapshots and Python-only installations retain the same job contract.
+        source = Path(__file__).resolve()
+        for binary in (
+            source.with_name("nightwire-job.exe"),
+            source.parents[1] / "native/target/release/nightwire-job.exe",
+        ):
+            if binary.is_file():
+                return [str(binary), self.name, *args]
+        return self.command(args)
+
     def command(self, args):
+        # The frozen Python supervisor replaces argv[0] with python.exe.
         return [sys.executable, "-I", "-B", str(Path(__file__).resolve()), self.name, *args]
 
     async def stop(self):

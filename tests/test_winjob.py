@@ -33,6 +33,23 @@ class WindowsTests(unittest.TestCase):
             manifest.write_text(json.dumps({"entrypoint": "../untrusted.exe"}))
             self.assertIsNone(runners.executable("codex"))
 
+    def test_launcher_preserves_streams_arguments_and_exit_code(self):
+        from nightwire.winjob import Job
+
+        program = """
+import json, sys
+print(json.dumps([sys.argv[1:], sys.stdin.readline().strip()]))
+sys.exit(19)
+"""
+        args = ['a "quoted" path', "folder with spaces", "", "x&y"]
+        with Job() as job:
+            result = subprocess.run(
+                job.agent_command([sys.executable, "-c", program, *args]),
+                input="hello", capture_output=True, text=True, timeout=10,
+            )
+        self.assertEqual(result.returncode, 19)
+        self.assertEqual(json.loads(result.stdout), [args, "hello"])
+
     def test_cancel_one_tree_then_worker_crash(self):
         import win32api
         import win32con
@@ -52,7 +69,7 @@ import os, subprocess, sys
 from nightwire.winjob import Job
 a, b = Job(), Job()
 for job, name in [(a, "first"), (b, "second")]:
-    subprocess.Popen(job.command([sys.executable, sys.argv[1], name]), cwd=sys.argv[2],
+    subprocess.Popen(job.agent_command([sys.executable, sys.argv[1], name]), cwd=sys.argv[2],
                      stdin=subprocess.DEVNULL)
 input()
 a.close()
