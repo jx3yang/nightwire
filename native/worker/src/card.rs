@@ -141,7 +141,11 @@ impl Card {
         self.state = state;
         app.cards.lock().unwrap().remove(tid);
         if self.id.is_some() && self.render(app, tid, state, "").await.is_err() {
-            log_event("Discord final status edit failed");
+            // Only repeat an edit. A replacement POST after a 404 may have
+            // succeeded even if its response never reached the worker.
+            if self.id.is_none() || self.render(app, tid, state, "").await.is_err() {
+                log_event("Discord final status edit failed");
+            }
         }
     }
     pub async fn render(
@@ -167,7 +171,10 @@ impl Card {
                 .await
             {
                 Ok(_) => return Ok(()),
-                Err(e) if e.to_string().starts_with("Discord HTTP 404") => {}
+                Err(e) if e.to_string().starts_with("Discord HTTP 404") => {
+                    self.id = None;
+                    app.cards.lock().unwrap().remove(tid);
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -180,6 +187,43 @@ impl Card {
         self.id = Some(id);
         Ok(())
     }
+}
+
+pub async fn receipt(
+    app: &App,
+    tid: &str,
+    r: &nightwire_agent::Receipt,
+    posts: &mut HashMap<String, String>,
+) -> Result<()> {
+    app.api.check(&app.store, tid).await?;
+    let accepted = r.accepted.context("missing acknowledgement")?;
+    let status = match r.recorded {
+        Some(t) => format!("Recorded in this turn <t:{t}:T> · Action unverified"),
+        None => "Turn entry unconfirmed".into(),
+    };
+    let mut data = json!({"content":format!("↪ Codex accepted <t:{accepted}:T> · {status}"),"allowed_mentions":{"parse":[],"replied_user":false}});
+    let path = format!("channels/{tid}/messages");
+    if let Some(id) = posts.remove(&r.client_id) {
+        match app
+            .api
+            .api(Method::PATCH, &format!("{path}/{id}"), data.clone())
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(e) if e.to_string().starts_with("Discord HTTP 404") => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if let Some(mid) = r.message {
+        data["message_reference"] =
+            json!({"message_id":mid.to_string(),"fail_if_not_exists":false});
+    }
+    data["flags"] = json!(4100);
+    let msg = app.api.api(Method::POST, &path, data).await?;
+    if r.recorded.is_none() {
+        posts.insert(r.client_id.clone(), field(&msg, "id")?.into());
+    }
+    Ok(())
 }
 
 pub async fn stop(app: &App, v: &Value, tid: &str) -> Result<()> {

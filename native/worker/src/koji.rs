@@ -173,7 +173,7 @@ impl Pipe {
             tokio::select! {
                 biased;
                 c = self.commands.recv() => match c {
-                    Some(Command::Steer(prompt)) => self.emit(Event::SteerFailed(prompt))?,
+                    Some(Command::Steer(prompt,_)) => self.emit(Event::SteerFailed(prompt))?,
                     Some(Command::Images(..)) => self.unsupported()?,
                     _ => {
                         self.emit(Event::Stopped)?;
@@ -199,7 +199,7 @@ impl Pipe {
                 command=self.commands.recv()=>command,
             };
             match command {
-                Some(Command::Steer(input)) => return Ok(Some(input)),
+                Some(Command::Steer(input, _)) => return Ok(Some(input)),
                 Some(Command::Images(..)) => self.unsupported()?,
                 _ => {
                     self.emit(Event::Stopped)?;
@@ -213,7 +213,7 @@ impl Pipe {
         self.commands.close();
         while let Ok(command) = self.commands.try_recv() {
             match command {
-                Command::Steer(input) => self.emit(Event::SteerFailed(input))?,
+                Command::Steer(input, _) => self.emit(Event::SteerFailed(input))?,
                 Command::Images(..) => self.unsupported()?,
                 Command::Stop => {}
             }
@@ -355,7 +355,7 @@ mod tests {
         let mut pipe = Pipe::spawn(cmd, &req, rx, tx)?;
         let frame = json!({"type":"echo","prompt":req.prompt});
         pipe.send(frame.clone()).await?;
-        input.send(Command::Steer("followup".into())).unwrap();
+        input.send(Command::Steer("followup".into(), None)).unwrap();
         pipe.shutdown_input().await?;
         let result =
             tokio::time::timeout(std::time::Duration::from_secs(15), pipe.next()).await??;

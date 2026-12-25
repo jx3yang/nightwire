@@ -37,9 +37,9 @@ pub async fn approve(app: &App, tid: &str, req: &Request, rx: &mut Input) -> Res
         tokio::select! {
         r=&mut answer=>break r.ok(),
         cmd=rx.recv()=>match cmd{
-        Some(Command::Steer(text))=>{let db=app.store.db()?;
+        Some(Command::Steer(text,mid))=>{let db=app.store.db()?;
         db.execute("INSERT INTO native_queue(tid,owner,prompt) VALUES(?,?,?)",rusqlite::params![tid,app.store.owner,text])?;
-        pending.push(db.last_insert_rowid());drop(db);
+        pending.push((db.last_insert_rowid(),mid));drop(db);
         let _=app.api.send(&app.store,tid,"Follow-up saved. I’ll forward it if you approve.",false).await;}
         Some(Command::Images(..))=>app.api.send(&app.store,tid,"Please resend the attachment after the decision.",false).await?,
         _=>break None
@@ -60,9 +60,9 @@ pub async fn approve(app: &App, tid: &str, req: &Request, rx: &mut Input) -> Res
         let db = app.store.db()?;
         let live = app.live.lock().unwrap();
         if let Some(tx) = live.get(tid) {
-            for seq in pending {
+            for (seq, mid) in pending {
                 if let Some(body)=db.query_row("DELETE FROM native_queue WHERE seq=? AND tid=? AND owner=? RETURNING prompt",rusqlite::params![seq,tid,app.store.owner],|r|r.get::<_,String>(0)).optional()?{
-                    tx.send(Command::Steer(body)).map_err(|_|anyhow::anyhow!("closed"))?;
+                    tx.send(Command::Steer(body,mid)).map_err(|_|anyhow::anyhow!("closed"))?;
                 }
             }
         }
@@ -142,6 +142,16 @@ pub fn launch(
     mut rx: Input,
     tx: Output,
 ) -> Result<tokio::task::JoinHandle<Turn>> {
+    #[cfg(test)]
+    if let Some(mock) = &app.api.mock {
+        let script = mock
+            .script
+            .lock()
+            .unwrap()
+            .take()
+            .expect("unexpected agent launch");
+        return Ok(tokio::spawn(script(rx, tx)));
+    }
     let db = app.store.db()?;
     let strategy: String = db.query_row("SELECT strategy FROM prefs WHERE tid=?", [tid], |r| {
         r.get(0)
@@ -212,7 +222,7 @@ pub fn launch(
             result=&mut work=>return result,
             cmd=rx.recv()=>match cmd{
             Some(Command::Stop)|None=>{let _=a.send(Command::Stop);let _=b.send(Command::Stop);let _=tx.send(Event::Stopped);return Ok(());}
-            Some(Command::Steer(text))=>{let _=tx.send(Event::SteerFailed(text));}
+            Some(Command::Steer(text,_))=>{let _=tx.send(Event::SteerFailed(text));}
             Some(Command::Images(..))=>{let _=tx.send(Event::Progress("Resend images after the swarm finishes.".into()));}
             }
             }

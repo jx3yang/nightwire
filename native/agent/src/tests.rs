@@ -82,6 +82,7 @@ async fn resume_steer_question_and_final_message() {
     tx.send(Command::Images(
         "follow up".into(),
         vec![PathBuf::from("demo.png")],
+        Some(123),
     ))
     .unwrap();
     let server = async {
@@ -113,7 +114,40 @@ async fn resume_steer_question_and_final_message() {
         )
         .await
         .unwrap();
-        assert!(matches!(received.recv().await, Some(Event::Steered)));
+        let client = steer["params"]["clientUserMessageId"].as_str().unwrap();
+        let Some(Event::Steered(first)) = received.recv().await else {
+            panic!("missing ACK")
+        };
+        assert_eq!(first.message, Some(123));
+        assert!(first.accepted.is_some() && first.recorded.is_none());
+        let entry = |turn: &str, id: &str, kind: &str| json!({"method":"item/started","params":{"threadId":SID,"turnId":turn,"item":{"type":kind,"clientId":id}}});
+        for event in [
+            entry("other", client, "userMessage"),
+            entry("t", "other", "userMessage"),
+            entry("t", client, "agentMessage"),
+            entry("t", client, "userMessage"),
+            entry("t", client, "userMessage"),
+        ] {
+            send(&mut reply, event).await.unwrap();
+        }
+        let Some(Event::Steered(second)) = received.recv().await else {
+            panic!("missing receipt")
+        };
+        assert_eq!(first.client_id, second.client_id);
+        assert!(second.recorded.is_some());
+        tx.send(Command::Steer("next".into(), Some(456))).unwrap();
+        let next = read(&mut lines).await;
+        let other = next["params"]["clientUserMessageId"].as_str().unwrap();
+        assert_ne!(client, other);
+        send(&mut reply, entry("t", other, "userMessage"))
+            .await
+            .unwrap();
+        send(&mut reply, json!({"id":next["id"],"result":{"turnId":"t"}}))
+            .await
+            .unwrap();
+        assert!(
+            matches!(received.recv().await,Some(Event::Steered(r)) if r.message==Some(456) && r.accepted.is_some() && r.recorded.is_some())
+        );
         send(
             &mut reply,
             json!({"id":"p","method":"item/commandExecution/requestApproval","params":{}}),
@@ -123,7 +157,7 @@ async fn resume_steer_question_and_final_message() {
         assert_eq!(read(&mut lines).await["result"]["decision"], "decline");
         send(&mut reply,json!({"id":"q","method":"item/tool/requestUserInput","params":{"threadId":SID,"turnId":"t","questions":[{"id":"field","question":"Which?"}]}})).await.unwrap();
         assert!(matches!(received.recv().await,Some(Event::Question(text)) if text=="Which?"));
-        tx.send(Command::Steer("answer".into())).unwrap();
+        tx.send(Command::Steer("answer".into(), None)).unwrap();
         assert_eq!(
             read(&mut lines).await["result"]["answers"]["field"]["answers"][0],
             "answer"
@@ -147,7 +181,25 @@ async fn resume_steer_question_and_final_message() {
             send(&mut reply,json!({"method":"item/completed","params":{"threadId":SID,"turnId":tid,"item":{"type":"agentMessage","text":body,"phase":phase}}})).await.unwrap();
         }
         assert!(matches!(received.recv().await,Some(Event::Commentary(text)) if text=="progress"));
+        tx.send(Command::Steer("last".into(), Some(789))).unwrap();
+        let last = read(&mut lines).await;
         send(&mut reply,json!({"method":"turn/completed","params":{"threadId":SID,"turn":{"id":"t","status":"completed"}}})).await.unwrap();
+        send(
+            &mut reply,
+            entry(
+                "t",
+                last["params"]["clientUserMessageId"].as_str().unwrap(),
+                "userMessage",
+            ),
+        )
+        .await
+        .unwrap();
+        send(&mut reply, json!({"id":last["id"],"result":{"turnId":"t"}}))
+            .await
+            .unwrap();
+        assert!(
+            matches!(received.recv().await,Some(Event::Steered(r)) if r.message==Some(789) && r.recorded.is_some())
+        );
     };
     let (result, _) = tokio::join!(converse(request(), rx, &events, reader, writer), server);
     assert!(matches!(result,Ok(Event::Answer(answer)) if answer=="done"));
@@ -189,7 +241,7 @@ async fn new_turn_decline_and_interrupt() {
         send(&mut reply, json!({"id":3,"result":{"turn":{"id":"t"}}}))
             .await
             .unwrap();
-        tx.send(Command::Steer("follow up".into())).unwrap();
+        tx.send(Command::Steer("follow up".into(), None)).unwrap();
         let steer = read(&mut lines).await;
         send(
             &mut reply,

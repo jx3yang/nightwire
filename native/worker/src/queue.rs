@@ -163,7 +163,7 @@ fn flush(app: &App, tid: &str) -> Result<String> {
             )
             .optional()?
     {
-        if tx.send(Command::Steer(prompt.clone())).is_err() {
+        if tx.send(Command::Steer(prompt.clone(), None)).is_err() {
             front(&db, s, tid, &prompt)?;
             return Ok(format!(
                 "{count} forwarded. Turn ended. Remaining replies saved."

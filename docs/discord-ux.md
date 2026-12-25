@@ -12,8 +12,24 @@ Use `cargo test --manifest-path native/Cargo.toml --workspace --locked --release
 | Approval and notifications | Approval prompt, decision receipt, silent updates, one completion mention by default and silent replay | `discord_turn_transcript`, `notification_modes_match_legacy_profiles` |
 | Questions and queue | A long choice uses numbered buttons, the inbox shows pending work, stale Stop cannot affect a new turn | `decision_rows_fit_discord`, `inbox_shows_decisions_and_pending_replies`, `stop_card_is_scoped_to_current_message_and_queue` |
 | Long replies and recovery | Code fences reopen, ordinary links stay together, updates never become replay answers | `markdown_across_messages`, `replay_ignores_updates_and_cards` |
+| Follow-up receipts | Reply silently to the correct Discord message, then edit only that receipt when the matching Codex turn entry appears | `followups_edit_only_their_own_silent_reply` and the app-server transcript in `native/agent/src/tests.rs` |
+| Stale or failed edits | Replace a deleted card, retry a failed final edit, reject stale Stop buttons | `deleted_card_replaced_and_only_current_stop_clears_queue`, `transient_final_edit_does_not_leave_working_card` |
+| Interrupted output | Recover the newest saved answer with a silent slash command, preserve text after failed media | `failed_delivery_recovers_latest_answer_through_slash_resend`, `rich_answer_upload_failure_preserves_tail_and_one_ping` |
+| Decisions | Deny, stop before approval, ignore non-owner clicks, map numbered buttons to original values once | `deny_and_stop_before_approval_never_dispatch`, `question_buttons_select_original_label_once`, `discord_turn_transcript` |
+| Thread entry and browser | Show the task before starting work, distinguish Open and Resume, paginate five sessions at a time | `new_thread_introduces_the_task_before_work_starts`, `session_picker_pages_fit_and_have_unique_controls` |
 
-The transcript fixture captures Discord API calls in memory. It cannot check how a specific Discord client lays out a message, delivers a push notification or handles a missing server permission.
+The supervisor runs these workspace tests before activating an update. The transcript fixture scripts the agent and captures Discord API calls in memory, including calls from spawned tasks. It cannot check how a specific Discord client lays out a message, delivers a push notification or handles a missing server permission.
+
+## Source comparison for future migrations
+
+Inventory the old send, edit, callback and component sites before checking the replacement. Include messages sent without slash commands. Start with `git grep -nE 'label=|\.send\(|\.edit\(|edit_original_response|notice\(' d139999 -- 'nightwire/*.py'`. For each flow check the first visible message, later edits, ownership, mentions, terminal state and fallback after failure.
+
+| Python source | Rust owner | Comparison notes |
+| --- | --- | --- |
+| steering.py, controls.py | agent/src/lib.rs, worker/src/card.rs, workflow.rs | Match thread, turn and client message ID. Acceptance and recording can arrive in either order. Never infer action from tools or generated text. |
+| presentation.py, native_output.py, exports.py | worker/src/discord.rs, output.rs, output/files.rs | Check formatting, media, original and Explorer buttons. Rust sends individual uploads where Python could batch files. |
+| discord_bot.py, session_browser.py | worker/src/main.rs, commands.rs | Check new and existing conversations, picker navigation, status, permissions and recovery. The non-Codex indexes may lack timestamps or titles. |
+| clockwork.py, maintenance.py | worker/src/schedule.rs, maintenance.rs, supervisor/src/releases.rs | `scheduled_notices_are_silent_and_not_duplicated` checks the hourly usage and health report, digest, keepalive and scheduled turn. `update_posts_drain_and_rollback_notices_in_a_disposable_profile` checks the update request and success, skipped and rollback notices with synthetic supervisor files. |
 
 ## Historical findings and Python test references
 

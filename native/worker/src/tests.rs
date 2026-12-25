@@ -21,6 +21,10 @@ fn fixture() -> (tempfile::TempDir, Store) {
  CREATE TABLE backlog(tid TEXT);
  CREATE TABLE schedules(tid TEXT,due INTEGER,remaining INTEGER);
  CREATE TABLE activity(tid TEXT PRIMARY KEY,state TEXT,updated INTEGER);
+ CREATE TABLE events(tid TEXT,outcome TEXT,stamp INTEGER);
+ CREATE TABLE power_preferences(owner TEXT PRIMARY KEY,enabled INTEGER);
+ INSERT INTO power_preferences VALUES('10000000000000001',0);
+ CREATE TABLE IF NOT EXISTS native_automatic(seq INTEGER PRIMARY KEY);
  CREATE TABLE peers(session TEXT);
  CREATE TABLE native_answers(tid TEXT PRIMARY KEY,owner TEXT,answer TEXT);
  ").unwrap();
@@ -194,6 +198,7 @@ fn test_app(s: Store, dir: &std::path::Path, tid: &str, tx: UnboundedSender<Comm
         draining: AtomicBool::new(false),
         shutdown: tokio::sync::Notify::new(),
         api: Discord {
+            mock: Some(MockDiscord::new(&s)),
             http: reqwest::Client::new(),
             token: String::new(),
         },
@@ -205,101 +210,8 @@ fn test_app(s: Store, dir: &std::path::Path, tid: &str, tx: UnboundedSender<Comm
     }
 }
 
-tokio::task_local! { pub static MOCK_DISCORD: MockDiscord; }
-pub struct MockDiscord {
-    guild: String,
-    parent: String,
-    messages: Mutex<Vec<(String, Value)>>,
-}
-impl MockDiscord {
-    pub fn reply(&self, method: &Method, path: &str, data: &Value) -> Value {
-        if method == Method::GET {
-            if path == format!("channels/{}", self.parent) {
-                return json!({"type":0,"id":self.parent,"guild_id":self.guild,"permission_overwrites":[{"type":0,"id":self.guild,"deny":"1024"}]});
-            }
-            assert_eq!(path, "channels/100");
-            return json!({"type":11,"id":"100","guild_id":self.guild,"parent_id":self.parent});
-        }
-        let mut messages = self.messages.lock().unwrap();
-        messages.push((format!("{method} {path}"), data.clone()));
-        json!({"id":messages.len().to_string()})
-    }
-}
-
-#[tokio::test]
-async fn discord_turn_transcript() -> Result<()> {
-    let (dir, s) = fixture();
-    let tid = "100";
-    s.bind_agent("codex", tid, dir.path(), None, ("ask", true), Some(true))?;
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let mock = MockDiscord {
-        guild: s.guild.clone(),
-        parent: s.parent.clone(),
-        messages: Default::default(),
-    };
-    let app = test_app(s, dir.path(), tid, tx);
-    MOCK_DISCORD
-        .scope(mock, async {
-            let (req, ping) = app.store.prepare(tid, "task".into(), true)?;
-            let mut card = Card::new("codex", "solo", &req, true);
-            card.render(&app, tid, State::Working, "Waiting for your decision")
-                .await?;
-            let click = async {
-                tokio::task::yield_now().await;
-                let (mid, tx) = app.decisions.lock().unwrap().remove(tid).unwrap();
-                assert_eq!(mid, "3");
-                tx.send(true).unwrap();
-            };
-            let (allowed, ()) = tokio::join!(workflow::approve(&app, tid, &req, &mut rx), click);
-            assert!(allowed?);
-            card.progress(&app, tid, "Reading files…").await;
-            app.api
-                .send(
-                    &app.store,
-                    tid,
-                    &output::commentary("codex", "Checking."),
-                    false,
-                )
-                .await?;
-            card.finish(&app, tid, State::Complete).await;
-            output::send(&app, tid, "Done.", ping).await?;
-            output::send(&app, tid, "Done.", false).await?;
-            MOCK_DISCORD.with(|mock| {
-                let posts = mock.messages.lock().unwrap();
-                assert_eq!(posts.len(), 9);
-                assert_eq!(posts[0].0, "POST channels/100/messages");
-                assert_eq!(
-                    posts[0].1["components"][0]["components"][0]["custom_id"],
-                    "turn:stop"
-                );
-                assert!(
-                    posts[1].1["content"]
-                        .as_str()
-                        .unwrap()
-                        .contains("**Waiting for your decision**")
-                );
-                assert_eq!(
-                    posts[2].1["allowed_mentions"]["users"],
-                    json!([app.store.owner])
-                );
-                assert_eq!(posts[3].0, "PATCH channels/100/messages/3");
-                assert_eq!(posts[3].1["content"], "Selected · Allow once");
-                assert_eq!(posts[4].0, "PATCH channels/100/messages/1");
-                assert_eq!(posts[5].1["content"], "**🔷 Codex · Update**\nChecking.");
-                assert_eq!(posts[6].0, posts[4].0);
-                assert_eq!(posts[6].1["components"], json!([]));
-                assert_eq!(
-                    posts[7].1["content"],
-                    format!("<@{}> **🔷 Codex**\nDone.", app.store.owner)
-                );
-                assert_eq!(posts[8].1["content"], "**🔷 Codex**\nDone.");
-                assert_eq!(posts[8].1["allowed_mentions"]["users"], json!([]));
-            });
-            Ok(())
-        })
-        .await
-}
-
+mod ui;
+pub(crate) use ui::MockDiscord;
 #[test]
 fn notification_modes_match_legacy_profiles() -> Result<()> {
     let (dir, s) = fixture();

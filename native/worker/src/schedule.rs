@@ -309,7 +309,7 @@ async fn thread(app: &Arc<App>, tid: &str, scheduled: bool, now: i64) -> Result<
     Ok(())
 }
 
-async fn tick(app: &Arc<App>) -> Result<()> {
+pub(crate) async fn tick(app: &Arc<App>) -> Result<()> {
     let now = epoch();
     let s = &app.store;
     let day = now / DAY;

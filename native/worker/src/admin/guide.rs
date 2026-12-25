@@ -33,7 +33,7 @@ For API credits, check [Credit grants](https://platform.openai.com/settings/orga
         r#"queue redirect stop diff"#,
         r#"follow-up cancel progress steering pending"#,
         r#"In a **task thread**, send text or up to 10 files together to steer a live solo Codex turn. During a decision, your reply waits and joins the turn once you answer with the buttons and approve any required edits. Text cannot grant approval.
-**Codex accepted** confirms receipt. Check the answer or edits to see whether Codex followed the instruction.
+**Codex accepted** confirms receipt. **Recorded in this turn** means Codex reported a matching turn entry. Check the answer or edits to verify what the agent did.
 `/queue prompt:Run the full suite` requests a separate turn. `/queue` lists pending replies. `/queue page:2` shows more. `/queue drop:7` removes the seventh pending reply.
 `/queue flush:True` sends all waiting replies, including separate turns, into the active solo Codex turn in order. Decisions still need an answer. If idle, it resumes the queue.
 `/diff` shows a short Git status. Check this and the queue before using `/queue resume:True` after an interruption.

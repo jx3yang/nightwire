@@ -33,8 +33,8 @@ pub struct Request {
 /// Keep the sender alive until completion. Dropping it cancels the turn.
 pub enum Command {
     /// During a pending Question this supplies its answer. Otherwise steer the current turn.
-    Steer(String),
-    Images(String, Vec<PathBuf>),
+    Steer(String, Option<i64>),
+    Images(String, Vec<PathBuf>, Option<i64>),
     Stop,
 }
 pub enum Event {
@@ -45,7 +45,7 @@ pub enum Event {
     Question(String),
     Choice(String, Vec<String>, tokio::sync::oneshot::Sender<String>),
     /// Confirmed by Codex for this turn ID. No claim about model use.
-    Steered,
+    Steered(Receipt),
     /// Definitely unsent or rejected input. Ambiguous delivery must never be replayed.
     SteerFailed(String),
     Answer(String),
@@ -53,6 +53,68 @@ pub enum Event {
 }
 
 type Result<T> = std::result::Result<T, String>;
+#[derive(Clone)]
+pub struct Receipt {
+    pub client_id: String,
+    pub message: Option<i64>,
+    pub accepted: Option<u64>,
+    pub recorded: Option<u64>,
+    pub sent: std::time::Instant,
+}
+impl Receipt {
+    fn observe(&mut self, method: &str, p: &Value, sid: &str, turn: &str) -> bool {
+        if self.recorded.is_none()
+            && p["threadId"] == sid
+            && p["turnId"] == turn
+            && matches!(method, "item/started" | "item/completed")
+            && p["item"]["type"] == "userMessage"
+            && p["item"]["clientId"] == self.client_id
+        {
+            self.recorded = Some(stamp());
+            return true;
+        }
+        false
+    }
+    fn acknowledge(
+        mut self,
+        msg: &Value,
+        turn: &str,
+        prompt: String,
+        images: Vec<PathBuf>,
+    ) -> Event {
+        if msg.get("error").is_some() {
+            return rejected(prompt, images);
+        }
+        if msg["result"]["turnId"] != turn {
+            return Event::Commentary(
+                "Follow-up delivery unconfirmed. Check before resending.".into(),
+            );
+        }
+        self.accepted = Some(stamp());
+        Event::Steered(self)
+    }
+}
+fn stamp() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn client_id() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| PROTOCOL)?;
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    let raw = format!("{:032x}", u128::from_be_bytes(bytes));
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &raw[..8],
+        &raw[8..12],
+        &raw[12..16],
+        &raw[16..20],
+        &raw[20..]
+    ))
+}
 type Events = UnboundedSender<Event>;
 type Commands = UnboundedReceiver<Command>;
 const PROTOCOL: &str = "Unexpected Codex app-server response. Check the CLI version.";
@@ -464,8 +526,9 @@ async fn converse(
     let mut sid = String::new();
     let mut turn = String::new();
     let mut answer = String::new();
-    let mut pending: Option<(String, Vec<PathBuf>)> = None;
-    let mut queued = VecDeque::<(String, Vec<PathBuf>)>::new();
+    let mut pending: Option<(String, Vec<PathBuf>, String)> = None;
+    let mut receipts = std::collections::HashMap::<String, Receipt>::new();
+    let mut queued = VecDeque::<(String, Vec<PathBuf>, Option<i64>)>::new();
     let mut steer_id = 100_u64;
     let mut questions: Option<Questions> = None;
     send(
@@ -480,24 +543,35 @@ async fn converse(
         if !turn.is_empty()
             && questions.is_none()
             && pending.is_none()
-            && let Some((prompt, images)) = queued.pop_front()
+            && let Some((prompt, images, mid)) = queued.pop_front()
         {
             let mut input = vec![text(&prompt)];
             input.extend(images.iter().map(|p| json!({"type":"localImage","path":p})));
             steer_id += 1;
+            let client = client_id()?;
+            receipts.insert(
+                client.clone(),
+                Receipt {
+                    client_id: client.clone(),
+                    message: mid,
+                    accepted: None,
+                    recorded: None,
+                    sent: std::time::Instant::now(),
+                },
+            );
             send(
                 &mut writer,
                 json!({"id":steer_id,"method":"turn/steer","params":{
-                    "threadId":sid,"expectedTurnId":turn,"input":input
+                    "threadId":sid,"expectedTurnId":turn,"input":input,"clientUserMessageId":client
                 }}),
             )
             .await?;
-            pending = Some((prompt, images));
+            pending = Some((prompt, images, client));
         }
         let next_command = async {
             if let Some(rx) = questions.as_mut().and_then(|q| q.choice.as_mut()) {
                 tokio::select! {
-                    result=rx=>return Some(result.map(Command::Steer).unwrap_or(Command::Stop)),
+                    result=rx=>return Some(result.map(|s|Command::Steer(s,None)).unwrap_or(Command::Stop)),
                     cmd=commands.recv()=>return cmd,
                 }
             }
@@ -506,7 +580,7 @@ async fn converse(
         let line = tokio::select! {
             _=events.closed()=>return Ok(Event::Stopped),
             command=next_command=>match command{
-                Some(Command::Steer(reply))=>{
+                Some(Command::Steer(reply,mid))=>{
                     if let Some(q)=questions.as_mut(){
                         let field=q.remaining.pop_front().ok_or(PROTOCOL)?;
                         q.answers[field["id"].as_str().ok_or(PROTOCOL)?]=json!({"answers":[reply]});
@@ -514,11 +588,11 @@ async fn converse(
                             send(&mut writer,json!({"id":q.id,"result":{"answers":q.answers}})).await?;
                             questions=None;
                         }else{q.show(events)?;}
-                    }else{queued.push_back((reply,vec![]));}
+                    }else{queued.push_back((reply,vec![],mid));}
                     continue
                 }
-                Some(Command::Images(prompt,images))=>{
-                    queued.push_back((prompt,images));
+                Some(Command::Images(prompt,images,mid))=>{
+                    queued.push_back((prompt,images,mid));
                     continue
                 }
                 Some(Command::Stop)|None=>{
@@ -565,16 +639,17 @@ async fn converse(
             }
             let result = &msg["result"];
             if pending.is_some() && id == steer_id {
-                let (prompt, images) = pending.take().unwrap();
-                if msg.get("error").is_some() {
-                    emit(rejected(prompt, images))?;
-                } else if result["turnId"] == turn {
-                    emit(Event::Steered)?;
-                } else {
-                    emit(Event::Commentary(
-                        "Follow-up delivery unconfirmed. Check before resending.".into(),
-                    ))?;
+                let (prompt, images, client) = pending.take().unwrap();
+                let event = receipts
+                    .remove(&client)
+                    .ok_or(PROTOCOL)?
+                    .acknowledge(&msg, &turn, prompt, images);
+                if let Event::Steered(r) = &event
+                    && r.recorded.is_none()
+                {
+                    receipts.insert(client, r.clone());
                 }
+                emit(event)?;
                 continue;
             }
             if id != next || msg.get("error").is_some() {
@@ -619,21 +694,42 @@ async fn converse(
         if turn.is_empty() || p["threadId"] != sid {
             continue;
         }
+        if let Some(client) = p["item"]["clientId"].as_str()
+            && let Some(receipt) = receipts.get_mut(client)
+            && receipt.observe(method, p, &sid, &turn)
+            && receipt.accepted.is_some()
+        {
+            emit(Event::Steered(receipts.remove(client).unwrap()))?;
+        }
         if method == "turn/completed" && p["turn"]["id"] == turn {
             commands.close();
-            if pending.is_some() {
-                emit(Event::Commentary(
-                    "Turn ended before follow-up acknowledgement. Check before resending.".into(),
-                ))?;
+            if let Some((prompt, images, client)) = pending.take() {
+                // Completion may race a final steer response. Never replay ambiguous input.
+                let mut receipt = receipts.remove(&client).ok_or(PROTOCOL)?;
+                let late = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        let msg: Value = serde_json::from_str(&line).ok()?;
+                        if let Some(method) = msg["method"].as_str() {
+                            receipt.observe(method, &msg["params"], &sid, &turn);
+                        } else if msg["id"] == steer_id {
+                            return Some(msg);
+                        }
+                    }
+                    None
+                })
+                .await
+                .ok()
+                .flatten();
+                emit(receipt.acknowledge(&late.unwrap_or(Value::Null), &turn, prompt, images))?;
             }
             while let Ok(command) = commands.try_recv() {
                 match command {
-                    Command::Steer(s) => queued.push_back((s, vec![])),
-                    Command::Images(s, paths) => queued.push_back((s, paths)),
+                    Command::Steer(s, mid) => queued.push_back((s, vec![], mid)),
+                    Command::Images(s, paths, mid) => queued.push_back((s, paths, mid)),
                     Command::Stop => {}
                 }
             }
-            for (s, paths) in queued {
+            for (s, paths, _) in queued {
                 emit(rejected(s, paths))?;
             }
             return match p["turn"]["status"].as_str() {

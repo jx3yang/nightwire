@@ -504,7 +504,13 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str, cmd: &str) -> Result<S
         _ => anyhow::bail!("Unknown command"),
     }
 }
-type Rows = Vec<(String, String)>;
+struct Entry {
+    id: String,
+    folder: String,
+    title: String,
+    updated: Option<u64>,
+}
+type Rows = Vec<Entry>;
 fn discover(s: &Store, agent: &str, query: &str, max: usize) -> Result<Rows> {
     ensure!(matches!(agent, "codex" | "koji" | "claude"));
     let db = s.db()?;
@@ -529,7 +535,12 @@ fn discover(s: &Store, agent: &str, query: &str, max: usize) -> Result<Rows> {
                 && seen.insert(id.to_owned())
                 && format!("{id} {folder}").to_lowercase().contains(&query)
             {
-                rows.push((id.into(), folder.into()));
+                rows.push(Entry {
+                    id: id.into(),
+                    folder: folder.into(),
+                    title: String::new(),
+                    updated: None,
+                });
             }
         }
         rows.truncate(max);
@@ -551,7 +562,7 @@ fn discover(s: &Store, agent: &str, query: &str, max: usize) -> Result<Rows> {
             }
         }
     }
-    for (_, id, path) in files()? {
+    for (updated, id, path) in files()? {
         if seen.contains(&id) {
             continue;
         }
@@ -573,14 +584,15 @@ fn discover(s: &Store, agent: &str, query: &str, max: usize) -> Result<Rows> {
             continue;
         }
         seen.insert(id.clone());
-        rows.push((
+        rows.push(Entry {
             id,
-            if title.is_empty() {
-                folder.into()
-            } else {
-                format!("{folder} · {title}")
-            },
-        ));
+            folder: folder.into(),
+            title: title.into(),
+            updated: updated
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_secs()),
+        });
         if rows.len() >= max {
             break;
         }
@@ -592,26 +604,49 @@ struct Picker {
     agent: String,
     name: Option<String>,
     rows: Rows,
+    linked: HashMap<String, String>,
 }
 static PICKERS: LazyLock<Mutex<HashMap<String, Picker>>> = LazyLock::new(Mutex::default);
 impl Picker {
     fn page(&self, key: &str, page: usize) -> Result<Value> {
-        let count = self.rows.len().div_ceil(10);
+        let count = self.rows.len().div_ceil(5);
         ensure!(page < count);
         let mut options = vec![];
         let mut lines = vec![];
-        for (sid, label) in self.rows.iter().skip(page * 10).take(10) {
-            lines.push(format!("`{}` · `{sid}`", clip(label, 95).replace('`', "ˋ")));
-            options.push(json!({"label":clip(label,95),"value":sid,"description":sid}));
+        for (index, entry) in self.rows.iter().enumerate().skip(page * 5).take(5) {
+            let n = index % 5 + 1;
+            let sid = &entry.id;
+            let thread = self.linked.get(sid);
+            let status = if let Some(t) = thread {
+                format!(" · <#{t}>")
+            } else if self.agent == "codex" && history::busy(sid) {
+                " · Open in Codex".into()
+            } else {
+                String::new()
+            };
+            let time = entry
+                .updated
+                .map(|t| format!(" · <t:{t}:R>"))
+                .unwrap_or_default();
+            let title = if entry.title.is_empty() {
+                "Untitled"
+            } else {
+                &entry.title
+            };
+            lines.push(format!(
+                "**{n}**  `{}`{time}{status}\n`{}`\n`{sid}`",
+                clip(&entry.folder, 32).replace('`', "ˋ"),
+                clip(title, 60).replace('`', "ˋ")
+            ));
+            let action = if thread.is_some() { "Open" } else { "Resume" };
+            options.push(json!({"type":2,"style":if thread.is_some(){2}else{1},"custom_id":format!("sessions:{key}:pick-{index}"),"label":format!("{action} {n}")}));
         }
-        let mut parts = vec![
-            json!({"type":1,"components":[{"type":3,"custom_id":format!("sessions:{key}:select"),"placeholder":"Resume a session","options":options}]}),
-        ];
+        let mut parts = vec![json!({"type":1,"components":options})];
         if count > 1 {
             parts.push(json!({"type":1,"components":[{"type":2,"style":2,"label":"Previous","custom_id":format!("sessions:{key}:{}",page.saturating_sub(1)),"disabled":page==0},{"type":2,"style":2,"label":"Next","custom_id":format!("sessions:{key}:{}",page+1),"disabled":page+1==count}]}));
         }
         Ok(
-            json!({"content":format!("**{} sessions · {}/{count}**\n{}",card::label(&self.agent),page+1,lines.join("\n")),"components":parts,"allowed_mentions":{"parse":[]}}),
+            json!({"content":format!("**{} · {} saved sessions**  ·  Page {}/{count}\n\n{}\n\nExit the terminal agent before resuming. Choose the matching number below.",card::label(&self.agent),self.rows.len(),page+1,lines.join("\n\n")),"components":parts,"allowed_mentions":{"parse":[]}}),
         )
     }
 }
@@ -676,7 +711,14 @@ pub async fn browser(app: &Arc<App>, v: &Value, tid: &str) -> Result<()> {
         tokio::time::sleep(Duration::from_secs(900)).await;
         PICKERS.lock().unwrap().remove(&cleanup);
     });
+    let linked = app
+        .store
+        .db()?
+        .prepare("SELECT session,id FROM threads WHERE owner=? AND session IS NOT NULL")?
+        .query_map([&app.store.owner], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
     let picker = Picker {
+        linked,
         start: Instant::now(),
         agent,
         name: option(v, "name").as_str().map(String::from),
@@ -711,7 +753,9 @@ pub async fn autocomplete(app: &Arc<App>, v: &Value, tid: &str) -> Result<()> {
     if let Ok(Ok((_, rows))) =
         tokio::time::timeout(Duration::from_millis(1750), load(app, v, true)).await
     {
-        for (sid, label) in rows {
+        for entry in rows {
+            let sid = entry.id;
+            let label = format!("{} {}", entry.folder, entry.title);
             choices
                 .push(json!({"name":format!("{} · {}",clip(&label,80),clip(&sid,12)),"value":sid}));
         }
@@ -735,9 +779,12 @@ pub async fn component(app: &Arc<App>, v: &Value, tid: &str) -> Result<()> {
             .get(key)
             .filter(|p| p.start.elapsed() < Duration::from_secs(900))
         {
-            if action == "select" {
-                let id = v["data"]["values"][0].as_str().context("Missing session")?;
-                ensure!(p.rows.iter().any(|(sid, _)| sid == id));
+            if let Some(index) = action.strip_prefix("pick-") {
+                let id = &p
+                    .rows
+                    .get(index.parse::<usize>()?)
+                    .context("Missing session")?
+                    .id;
                 request = Some(
                     json!({"data":{"options":[{"name":"agent","value":p.agent},{"name":"session","value":id},{"name":"name","value":p.name}]}}),
                 );
@@ -783,17 +830,33 @@ mod tests {
             agent: "codex".into(),
             start: Instant::now(),
             name: None,
-            rows: (0..21)
-                .map(|i| (format!("{i:036}"), "🦆".repeat(80)))
+            linked: HashMap::from([(format!("{:036}", 0), "123".into())]),
+            rows: (0..11)
+                .map(|i| Entry {
+                    id: format!("{i:036}"),
+                    folder: "Projects".into(),
+                    title: "🦆".repeat(80),
+                    updated: Some(100),
+                })
                 .collect(),
         };
         for page in 0..3 {
             let body = picker.page("42", page)?;
             assert!(body["content"].as_str().unwrap().encode_utf16().count() < 2000);
-            let choices = body["components"][0]["components"][0]["options"]
-                .as_array()
-                .unwrap();
-            assert_eq!(choices.len(), if page == 2 { 1 } else { 10 });
+            let choices = body["components"][0]["components"].as_array().unwrap();
+            assert_eq!(choices.len(), if page == 2 { 1 } else { 5 });
+            assert_eq!(
+                choices[0]["label"],
+                if page == 0 { "Open 1" } else { "Resume 1" }
+            );
+            assert_eq!(
+                choices[0]["custom_id"],
+                format!("sessions:42:pick-{}", page * 5)
+            );
+            assert_eq!(
+                body["content"].as_str().unwrap().contains("<#123>"),
+                page == 0
+            );
             let controls = &body["components"][1]["components"];
             assert_ne!(controls[0]["custom_id"], controls[1]["custom_id"]);
             assert_eq!(controls[0]["disabled"], page == 0);

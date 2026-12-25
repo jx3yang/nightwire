@@ -195,7 +195,8 @@ pub async fn offer(
     let mut title = format!("`{}`", path.strip_prefix(root).unwrap_or(path).display());
     let add = |action, label| button(app, tid, root, path, action, label, &v);
     if folder {
-        controls.push(add("explore", "Open folder")?);
+        title = format!("📁 {title}");
+        controls.push(add("explore", "Open in Explorer")?);
     } else {
         let html = among(&ext, "html htm");
         let auto = generated || among(&ext, MEDIA) || (among(&ext, DOCS) && modified >= since);
@@ -213,6 +214,9 @@ pub async fn offer(
             controls.push(add("original", "Open original")?);
         }
         controls.push(add("reveal", "Show in Explorer")?);
+        if !html {
+            title.push_str(" · available for 1 hour");
+        }
         if fits {
             controls.push(add("attach", "Attach file")?);
         } else {

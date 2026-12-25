@@ -3,7 +3,12 @@ use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub async fn report() -> String {
+    #[cfg(not(test))]
     let result = nightwire_agent::limits().await;
+    #[cfg(test)]
+    let result: Result<Value, String> = Ok(
+        serde_json::json!({"rateLimitsByLimitId":{"codex":{"secondary":{"windowDurationMins":10080,"usedPercent":57,"resetsAt":crate::epoch()+302400}}}}),
+    );
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

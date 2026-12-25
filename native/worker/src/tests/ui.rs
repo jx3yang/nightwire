@@ -1,0 +1,588 @@
+//! Capture Discord at the REST boundary, including calls from spawned turn tasks.
+use super::*;
+use std::pin::Pin;
+
+type Script = Box<
+    dyn FnOnce(
+            mpsc::UnboundedReceiver<Command>,
+            UnboundedSender<Event>,
+        ) -> Pin<Box<dyn Future<Output = std::result::Result<(), String>> + Send>>
+        + Send,
+>;
+
+pub struct MockDiscord {
+    guild: String,
+    parent: String,
+    messages: Mutex<Vec<(String, Value)>>,
+    pub script: Mutex<Option<Script>>,
+    fail: Mutex<Option<(&'static str, u16)>>,
+}
+impl MockDiscord {
+    pub fn new(s: &Store) -> Self {
+        Self {
+            guild: s.guild.clone(),
+            parent: s.parent.clone(),
+            messages: Default::default(),
+            script: Default::default(),
+            fail: Default::default(),
+        }
+    }
+    pub fn reply(&self, method: &Method, path: &str, data: &Value) -> Result<Value> {
+        if method == Method::GET {
+            if path == format!("channels/{}", self.parent) {
+                return Ok(
+                    json!({"type":0,"id":self.parent,"guild_id":self.guild,"permission_overwrites":[{"type":0,"id":self.guild,"deny":"1024"}]}),
+                );
+            }
+            assert_eq!(path, "channels/100");
+            return Ok(
+                json!({"type":11,"id":"100","guild_id":self.guild,"parent_id":self.parent,"thread_metadata":{"locked":false}}),
+            );
+        }
+        if let Some(text) = data["content"].as_str() {
+            assert!(!text.trim().is_empty() && text.encode_utf16().count() <= 2000);
+            assert!(data["allowed_mentions"]["parse"] == json!([]) || !text.contains('@'));
+        }
+        if let Some(rows) = data["components"].as_array() {
+            assert!(rows.len() <= 5);
+            for row in rows {
+                let buttons = row["components"].as_array().unwrap();
+                assert!((1..=5).contains(&buttons.len()));
+                for b in buttons {
+                    assert!(b["custom_id"].as_str().unwrap().encode_utf16().count() <= 100);
+                    if let Some(label) = b["label"].as_str() {
+                        assert!(label.encode_utf16().count() <= 80);
+                    }
+                }
+            }
+        }
+        let route = format!("{method} {path}");
+        let mut fault = self.fail.lock().unwrap();
+        if let Some((target, status)) = *fault
+            && route == target
+        {
+            *fault = None;
+            anyhow::bail!("Discord HTTP {status}");
+        }
+        let mut messages = self.messages.lock().unwrap();
+        messages.push((route, data.clone()));
+        if path == format!("channels/{}/threads", self.parent) {
+            return Ok(json!({"id":"100"}));
+        }
+        Ok(json!({"id":messages.len().to_string()}))
+    }
+}
+
+const POST: &str = "POST channels/100/messages";
+const EDIT: &str = "PATCH channels/100/messages/1";
+struct Ui {
+    app: Arc<App>,
+    _dir: tempfile::TempDir,
+}
+impl Ui {
+    fn new(agent: &str, mode: &str, notify: Option<bool>) -> Result<Self> {
+        let (dir, s) = fixture();
+        s.bind_agent(agent, "100", dir.path(), None, (mode, true), notify)?;
+        let mut app = test_app(s, dir.path(), "100", mpsc::unbounded_channel().0);
+        app.live.get_mut().unwrap().clear();
+        app.cards.get_mut().unwrap().clear();
+        Ok(Self {
+            app: Arc::new(app),
+            _dir: dir,
+        })
+    }
+    fn mock(&self) -> &MockDiscord {
+        self.app.api.mock.as_ref().unwrap()
+    }
+    fn posts(&self) -> Vec<(String, Value)> {
+        self.mock().messages.lock().unwrap().clone()
+    }
+    fn script<F: Future<Output = std::result::Result<(), String>> + Send + 'static>(
+        &self,
+        f: impl FnOnce(mpsc::UnboundedReceiver<Command>, UnboundedSender<Event>) -> F + Send + 'static,
+    ) {
+        *self.mock().script.lock().unwrap() = Some(Box::new(move |rx, tx| Box::pin(f(rx, tx))));
+    }
+    fn start(&self) -> Result<()> {
+        self.app.submit("100".into(), "task".into(), None)
+    }
+    async fn until(&self, ready: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !ready() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("Timed out. Transcript: {:?}", self.posts()));
+    }
+    async fn idle(&self) {
+        self.until(|| self.app.live.lock().unwrap().is_empty())
+            .await;
+        assert!(self.app.cards.lock().unwrap().is_empty());
+    }
+    fn interaction(&self) -> Value {
+        let s = &self.app.store;
+        json!({"id":"test","token":"dummy","application_id":"app","guild_id":s.guild,"member":{"user":{"id":s.owner}},"channel_id":"100"})
+    }
+    async fn click(&self, mid: usize, button: usize, owner: bool) -> Result<()> {
+        let mut v = self.interaction();
+        if !owner {
+            v["member"]["user"]["id"] = json!("stranger");
+        }
+        v["type"] = json!(3);
+        v["message"] = json!({"id":mid.to_string()});
+        v["data"] = self.posts()[mid - 1].1["components"][0]["components"][button].clone();
+        self.app.clone().handle("INTERACTION_CREATE", &v).await
+    }
+    async fn slash(&self, name: &str) -> Result<()> {
+        let mut v = self.interaction();
+        v["type"] = json!(2);
+        v["data"] = json!({"name":name});
+        self.app.clone().handle("INTERACTION_CREATE", &v).await
+    }
+    fn state(&self) -> String {
+        self.app
+            .store
+            .db()
+            .unwrap()
+            .query_row("SELECT state FROM activity WHERE tid='100'", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+    }
+}
+#[tokio::test]
+async fn discord_turn_transcript() -> Result<()> {
+    let ui = Ui::new("codex", "ask", Some(true))?;
+    ui.script(|_, tx| async move {
+        tx.send(Event::Commentary("Checking.".into())).unwrap();
+        tx.send(Event::Answer("Done.".into())).unwrap();
+        Ok(())
+    });
+    ui.start()?;
+    ui.until(|| ui.app.waiting("100")).await;
+    let posts = ui.posts();
+    assert_eq!(posts.len(), 3);
+    assert_eq!(posts[0].0, POST);
+    assert_eq!(
+        posts[0].1["components"][0]["components"][0]["custom_id"],
+        "turn:stop"
+    );
+    assert!(
+        posts[1].1["content"]
+            .as_str()
+            .unwrap()
+            .contains("**Waiting for your decision**")
+    );
+    assert_eq!(
+        posts[2].1["allowed_mentions"]["users"],
+        json!([ui.app.store.owner])
+    );
+    ui.click(3, 0, false).await?;
+    assert!(ui.app.waiting("100"));
+    ui.click(3, 0, true).await?;
+    ui.idle().await;
+    let posts = ui.posts();
+    assert_eq!(posts[3].1["type"], 6);
+    assert_eq!(posts[4].0, "PATCH channels/100/messages/3");
+    assert_eq!(posts[4].1["content"], "Selected · Allow once");
+    assert_eq!(posts[4].1["components"], json!([]));
+    assert_eq!(posts[5].0, EDIT);
+    assert_eq!(posts[6].1["content"], "**🔷 Codex · Update**\nChecking.");
+    assert_eq!(posts[7].0, EDIT);
+    assert_eq!(posts[7].1["components"], json!([]));
+    assert!(
+        posts[7].1["content"]
+            .as_str()
+            .unwrap()
+            .contains("🟢 Complete")
+    );
+    assert_eq!(
+        posts[8].1["content"],
+        format!("<@{}> **🔷 Codex**\nDone.", ui.app.store.owner)
+    );
+    assert_eq!(ui.state(), "Done");
+    ui.slash("resend").await?;
+    let posts = ui.posts();
+    assert_eq!(posts[10].1["content"], "**🔷 Codex**\nDone.");
+    assert_eq!(posts[10].1["allowed_mentions"]["users"], json!([]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn deny_and_stop_before_approval_never_dispatch() -> Result<()> {
+    for (mid, index, result) in [
+        (3, 1, "Selected · Deny"),
+        (1, 0, "Closed without approval."),
+    ] {
+        let ui = Ui::new("codex", "ask", None)?;
+        ui.start()?;
+        ui.until(|| ui.app.waiting("100")).await;
+        ui.click(mid, index, true).await?;
+        ui.idle().await;
+        assert_eq!(ui.state(), "Stopped");
+        assert!(
+            ui.posts()
+                .iter()
+                .any(|(_, p)| p["content"] == result && p["components"] == json!([]))
+        );
+        ui.click(3, 0, true).await?;
+        assert_eq!(ui.posts().last().unwrap().1["data"]["flags"], 64);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleted_card_replaced_and_only_current_stop_clears_queue() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    *ui.mock().fail.lock().unwrap() = Some((EDIT, 404));
+    ui.script(|mut rx, tx| async move {
+        tx.send(Event::Progress("Running a command…".into()))
+            .unwrap();
+        assert!(matches!(rx.recv().await, Some(Command::Stop)));
+        tx.send(Event::Stopped).unwrap();
+        Ok(())
+    });
+    ui.start()?;
+    ui.until(|| ui.posts().len() >= 2).await;
+    assert_eq!(ui.posts()[1].0, POST);
+    assert!(
+        ui.posts()[1].1["content"]
+            .as_str()
+            .unwrap()
+            .ends_with("> Running a command…")
+    );
+    ui.app.store.enqueue("100", "later")?;
+    ui.click(1, 0, true).await?;
+    ui.click(2, 0, false).await?;
+    assert_eq!(ui.app.store.pending("100")?, 1);
+    ui.click(2, 0, true).await?;
+    ui.idle().await;
+    assert_eq!(ui.app.store.pending("100")?, 0);
+    assert_eq!(ui.state(), "Stopped");
+    let posts = ui.posts();
+    let (path, body) = posts.last().unwrap();
+    assert_eq!(path, "PATCH channels/100/messages/2");
+    assert!(body["content"].as_str().unwrap().contains("⚪ Stopped"));
+    assert_eq!(body["components"], json!([]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_delivery_recovers_latest_answer_through_slash_resend() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    ui.app.store.save("100", "old")?;
+    let (go, wait) = tokio::sync::oneshot::channel();
+    ui.script(|_, tx| async move {
+        wait.await.unwrap();
+        tx.send(Event::Answer("new".into())).unwrap();
+        Ok(())
+    });
+    ui.start()?;
+    ui.until(|| !ui.posts().is_empty()).await;
+    *ui.mock().fail.lock().unwrap() = Some((POST, 503));
+    go.send(()).unwrap();
+    ui.idle().await;
+    assert!(ui.state().contains("/resend"));
+    assert_eq!(ui.app.store.last("100")?, "new");
+    assert!(
+        ui.posts().last().unwrap().1["content"]
+            .as_str()
+            .unwrap()
+            .contains("/resend")
+    );
+    ui.slash("resend").await?;
+    assert_eq!(ui.state(), "Done");
+    assert!(ui.posts().iter().any(|(route, p)| route == POST
+        && p["content"] == "**🔷 Codex**\nnew"
+        && p["flags"] == 4100));
+    Ok(())
+}
+
+#[tokio::test]
+async fn question_buttons_select_original_label_once() -> Result<()> {
+    let ui = Ui::new("koji", "read", None)?;
+    let long = "🌕".repeat(46);
+    let expected = long.clone();
+    let receipt = format!("Selected · {long}");
+    ui.script(move |_, tx| async move {
+        let (send, recv) = tokio::sync::oneshot::channel();
+        tx.send(Event::Choice(
+            format!("Choose\n1. A\n2. {long}"),
+            vec!["A".into(), long],
+            send,
+        ))
+        .unwrap();
+        assert_eq!(recv.await.unwrap(), expected);
+        tx.send(Event::Answer("Done.".into())).unwrap();
+        Ok(())
+    });
+    ui.start()?;
+    ui.until(|| ui.app.waiting("100")).await;
+    assert_eq!(
+        ui.posts()[2].1["components"][0]["components"][1]["label"],
+        "2"
+    );
+    ui.click(3, 1, true).await?;
+    ui.idle().await;
+    assert!(
+        ui.posts()
+            .iter()
+            .any(|(_, p)| p["content"] == receipt && p["components"] == json!([]))
+    );
+    ui.click(3, 0, true).await?;
+    assert_eq!(ui.posts().last().unwrap().1["data"]["flags"], 64);
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_failure_alerts_only_when_requested() -> Result<()> {
+    for (agent, label, notify) in [
+        ("codex", "🔷 Codex", None),
+        ("claude", "🔶 Claude", Some(false)),
+        ("koji", "🟣 Koji", Some(true)),
+    ] {
+        let ui = Ui::new(agent, "read", notify)?;
+        ui.script(|_, _| async { Err("private error".into()) });
+        ui.start()?;
+        ui.idle().await;
+        let posts = ui.posts();
+        assert_eq!(posts.len(), 3);
+        assert!(
+            posts[1].1["content"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("**{label}**  ·  🔴 Failed"))
+        );
+        assert_eq!(posts[1].1["components"], json!([]));
+        assert_eq!(
+            posts[2].1["content"].as_str().unwrap().starts_with("<@"),
+            notify == Some(true)
+        );
+        assert!(!format!("{posts:?}").contains("private error"));
+        assert_eq!(ui.state(), "Failed");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn followups_edit_only_their_own_silent_reply() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    ui.script(|mut rx, tx| async move {
+        for expected in [131,132] {
+            assert!(matches!(rx.recv().await,Some(Command::Steer(text,Some(mid))) if mid==expected && text=="follow-up"));
+        }
+        for (mid, recorded) in [(131, None), (132, Some(110)), (131, Some(111))] {
+            tx.send(Event::Steered(nightwire_agent::Receipt {
+                client_id: format!("test-{mid}"),
+                message: Some(mid),
+                accepted: Some(100),
+                recorded,
+                sent: Instant::now(),
+            }))
+            .unwrap();
+        }
+        tx.send(Event::Answer("done".into())).unwrap();
+        Ok(())
+    });
+    ui.start()?;
+    for id in ["131", "131", "132"] {
+        let mut msg = ui.interaction();
+        msg["id"] = json!(id);
+        msg["type"] = json!(0);
+        msg["content"] = json!("follow-up");
+        ui.app.clone().handle("MESSAGE_CREATE", &msg).await?;
+    }
+    ui.idle().await;
+    let posts = ui.posts();
+    for (index, mid) in [(1, "131"), (2, "132")] {
+        assert_eq!(posts[index].0, POST);
+        assert_eq!(posts[index].1["message_reference"]["message_id"], mid);
+        assert_eq!(posts[index].1["allowed_mentions"]["replied_user"], false);
+        assert_eq!(posts[index].1["flags"], 4100);
+    }
+    assert_eq!(
+        posts[1].1["content"],
+        "↪ Codex accepted <t:100:T> · Turn entry unconfirmed"
+    );
+    assert_eq!(
+        posts[2].1["content"],
+        "↪ Codex accepted <t:100:T> · Recorded in this turn <t:110:T> · Action unverified"
+    );
+    assert_eq!(posts[3].0, "PATCH channels/100/messages/2");
+    assert_eq!(
+        posts[3].1["content"],
+        "↪ Codex accepted <t:100:T> · Recorded in this turn <t:111:T> · Action unverified"
+    );
+    Ok(())
+}
+#[tokio::test]
+async fn transient_final_edit_does_not_leave_working_card() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    *ui.mock().fail.lock().unwrap() = Some((EDIT, 503));
+    ui.script(|_, tx| async move {
+        tx.send(Event::Answer("done".into())).unwrap();
+        Ok(())
+    });
+    ui.start()?;
+    ui.idle().await;
+    let posts = ui.posts();
+    assert_eq!(posts.len(), 3);
+    assert_eq!(posts[1].0, EDIT);
+    assert_eq!(posts[1].1["components"], json!([]));
+    assert!(posts[1].1["content"].as_str().unwrap().contains("Complete"));
+    Ok(())
+}
+#[tokio::test]
+async fn rich_answer_upload_failure_preserves_tail_and_one_ping() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    *ui.mock().fail.lock().unwrap() = Some(("POST mock-upload", 503));
+    let text = format!(
+        "{}\n\\[x^2\\]\n```mermaid\nflowchart TD\nA-->B\n```\nFinal sentence.",
+        "🌕".repeat(2300)
+    );
+    output::send(&ui.app, "100", &text, true).await?;
+    let posts = ui.posts();
+    assert!(ui.mock().fail.lock().unwrap().is_none());
+    assert_eq!(posts.iter().filter(|(_, v)| v["flags"] == 4).count(), 1);
+    assert!(
+        posts
+            .iter()
+            .any(|(_, v)| v["content"].as_str().is_some_and(|c| c.contains("x^2")))
+    );
+    assert!(
+        posts
+            .iter()
+            .any(|(_, v)| v["name"] == "diagram.png" && v["png"] == true)
+    );
+    assert_eq!(posts.last().unwrap().1["content"], "Final sentence.");
+    Ok(())
+}
+
+#[tokio::test]
+async fn new_thread_introduces_the_task_before_work_starts() -> Result<()> {
+    let (dir, s) = fixture();
+    let mut app = test_app(s, dir.path(), "100", mpsc::unbounded_channel().0);
+    app.live.get_mut().unwrap().clear();
+    app.cards.get_mut().unwrap().clear();
+    let ui = Ui {
+        app: Arc::new(app),
+        _dir: dir,
+    };
+    ui.script(|_, tx| async move {
+        tx.send(Event::Answer("done".into())).unwrap();
+        Ok(())
+    });
+    let mut v = ui.interaction();
+    v["type"] = json!(2);
+    v["channel_id"] = json!(ui.app.store.parent);
+    v["data"] = json!({"name":"ask","options":[{"name":"write","value":false},{"name":"topic","value":"Test topic"},{"name":"prompt","value":"Test task"}]});
+    ui.app.clone().handle("INTERACTION_CREATE", &v).await?;
+    ui.idle().await;
+    let posts = ui.posts();
+    assert_eq!(posts[1].1["name"], "Codex · Projects · Test topic");
+    let messages = posts
+        .iter()
+        .filter(|(path, _)| path == POST)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        messages[0].1["content"],
+        "**Codex · Projects** · Reply to continue. /tune for settings. /help for controls.\n\nTest task"
+    );
+    assert!(
+        messages[1].1["content"]
+            .as_str()
+            .unwrap()
+            .contains("🟡 Working")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn scheduled_notices_are_silent_and_not_duplicated() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let s = &ui.app.store;
+    let db = s.db()?;
+    db.execute_batch("CREATE TABLE thread_keepalive(tid TEXT PRIMARY KEY, enabled INTEGER DEFAULT 1,next_due INTEGER);
+ CREATE TABLE digest(owner TEXT PRIMARY KEY,hour INTEGER,last_day INTEGER);
+ ALTER TABLE schedules ADD COLUMN prompt TEXT;
+ ALTER TABLE schedules ADD COLUMN period INTEGER;")?;
+    db.execute("INSERT INTO digest VALUES(?,0,0)", [&s.owner])?;
+    s.reporting(0, Some(true), false)?;
+    for _ in 0..2 {
+        ui.app.hourly().await?;
+        schedule::tick(&ui.app).await?;
+    }
+    let posts = ui.posts();
+    assert_eq!(posts.len(), 3);
+    assert!(posts.iter().all(|(_, p)| p["flags"] == 4100));
+    let hourly = posts[0].1["content"].as_str().unwrap();
+    for expected in ["Codex · account usage", "43% left", "Pace", "System health"] {
+        assert!(hourly.contains(expected), "{hourly}");
+    }
+    assert_eq!(posts[0].0, format!("POST channels/{}/messages", s.parent));
+    assert!(
+        posts[1].1["content"]
+            .as_str()
+            .unwrap()
+            .contains("past 24 hours")
+    );
+    assert_eq!(posts[2].0, POST);
+    assert!(
+        posts[2].1["content"]
+            .as_str()
+            .unwrap()
+            .contains("/keepalive")
+    );
+    db.execute("UPDATE thread_keepalive SET enabled=0,next_due=0", [])?;
+    schedule::tick(&ui.app).await?;
+    assert_eq!(ui.posts().len(), 3);
+    db.execute(
+        "INSERT INTO schedules VALUES('100',1,1,'scheduled',86400)",
+        [],
+    )?;
+    ui.script(|_, tx| async move {
+        tx.send(Event::Answer("Scheduled result".into())).unwrap();
+        Ok(())
+    });
+    schedule::tick(&ui.app).await?;
+    ui.idle().await;
+    assert_eq!(s.last("100")?, "Scheduled result");
+    Ok(())
+}
+#[tokio::test]
+async fn update_posts_drain_and_rollback_notices_in_a_disposable_profile() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    ui.slash("update").await?;
+    tokio::time::timeout(Duration::from_secs(5), ui.app.shutdown.notified()).await?;
+    let dir = &ui.app.control;
+    let mut request: Value = serde_json::from_slice(&fs::read(dir.join("request.json"))?)?;
+    assert_eq!(request["action"], "update");
+    assert!(
+        ui.posts().last().unwrap().1["content"]
+            .as_str()
+            .unwrap()
+            .contains("Maintenance starting")
+    );
+    for (outcome, status) in [
+        ("success", "complete"),
+        ("failed", "kept the working release"),
+        ("rollback", "previous release restored"),
+    ] {
+        request["outcome"] = json!(outcome);
+        fs::write(dir.join("notice.json"), serde_json::to_vec(&request)?)?;
+        let before = ui.posts().len();
+        ui.app.online().await?;
+        ui.app.online().await?;
+        let posts = ui.posts();
+        assert_eq!(posts.len(), before + 1);
+        assert!(
+            posts[before].1["content"]
+                .as_str()
+                .unwrap()
+                .contains(status)
+        );
+        assert_eq!(posts[before].1["flags"], 4100);
+    }
+    Ok(())
+}

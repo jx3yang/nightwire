@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 pub struct Discord {
+    #[cfg(test)]
+    pub mock: Option<crate::tests::MockDiscord>,
     pub http: Client,
     pub token: String,
 }
@@ -102,10 +104,8 @@ pub fn chunks(input: &str) -> Vec<String> {
 impl Discord {
     pub async fn api(&self, method: Method, path: &str, data: Value) -> Result<Value> {
         #[cfg(test)]
-        if let Ok(response) =
-            crate::tests::MOCK_DISCORD.try_with(|mock| mock.reply(&method, path, &data))
-        {
-            return Ok(response);
+        if let Some(mock) = &self.mock {
+            return mock.reply(&method, path, &data);
         }
         for _ in 0..4 {
             let mut req = self.http.request(

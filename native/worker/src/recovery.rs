@@ -393,7 +393,17 @@ async fn accept(app: &Arc<App>, tid: &str, v: &Value, recovered: bool) -> Result
         app.metric("intake", start);
     }
     let can_keep = images.is_none();
-    if app.submit(tid.to_owned(), prompt.clone(), images).is_err() {
+    if app
+        .submit_inner(
+            tid.to_owned(),
+            prompt.clone(),
+            images,
+            false,
+            false,
+            Some(mid),
+        )
+        .is_err()
+    {
         if !live {
             finish(s, tid, State::Failed)?;
         }

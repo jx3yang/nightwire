@@ -106,10 +106,10 @@ impl App {
         prompt: String,
         images: Option<tempfile::TempDir>,
     ) -> Result<()> {
-        self.submit_inner(tid, prompt, images, false, false)
+        self.submit_inner(tid, prompt, images, false, false, None)
     }
     fn submit_if_idle(self: &Arc<Self>, tid: String, prompt: String) -> Result<()> {
-        self.submit_inner(tid, prompt, None, true, false)
+        self.submit_inner(tid, prompt, None, true, false, None)
     }
     fn submit_inner(
         self: &Arc<Self>,
@@ -118,6 +118,7 @@ impl App {
         images: Option<tempfile::TempDir>,
         scheduled: bool,
         ship: bool,
+        mid: Option<i64>,
     ) -> Result<()> {
         let mut live = self.live.lock().unwrap();
         ensure!(!(scheduled || ship) || !live.contains_key(&tid));
@@ -135,9 +136,9 @@ impl App {
                     .entry(tid.clone())
                     .or_default()
                     .push(dir);
-                Command::Images(prompt, paths)
+                Command::Images(prompt, paths, mid)
             } else {
-                Command::Steer(prompt)
+                Command::Steer(prompt, mid)
             };
             active
                 .send(command)
@@ -279,6 +280,7 @@ impl App {
         let mut pulse = tokio::time::interval(Duration::from_secs(15));
         pulse.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut first_text = true;
+        let mut receipts = HashMap::new();
         loop {
             let event = tokio::select! {
                 event=events.recv()=>match event{Some(event)=>event,None=>break},
@@ -318,7 +320,18 @@ impl App {
                         "**Waiting for your decision**\n{text}\n\nReply in this thread to continue, or use /stop to cancel."
                     )
                 }
-                Event::Steered => "Codex accepted the follow-up.".into(),
+                Event::Steered(receipt) => {
+                    if !receipts.contains_key(&receipt.client_id) {
+                        self.metric("steer", receipt.sent);
+                    }
+                    if card::receipt(self, tid, &receipt, &mut receipts)
+                        .await
+                        .is_err()
+                    {
+                        log_event("Discord follow-up receipt failed");
+                    }
+                    continue;
+                }
                 Event::SteerFailed(prompt) => {
                     self.store.enqueue(tid, &prompt)?;
                     "Follow-up saved. Use /queue resume:True to submit it.".into()
@@ -485,6 +498,7 @@ impl App {
         ensure!(matches!(mode.as_str(), "ask" | "read" | "write"));
         ensure!(agent != "koji" || koji::installed());
         ensure!(agent != "claude" || claude::installed());
+        let title = thread_title(&agent, strategy, &cwd);
         let name = if let Some(name) = option(v, "name").as_str() {
             let name = name.trim();
             ensure!(
@@ -503,17 +517,7 @@ impl App {
             if topic.is_empty() {
                 topic=s.db()?.query_row("SELECT substr('JanFebMarAprMayJunJulAugSepOctNovDec',3*strftime('%m','now')-2,3)||strftime(' %d %H:%M UTC','now')",[],|r|r.get(0))?;
             }
-            let folder = cwd
-                .file_name()
-                .and_then(|f| f.to_str())
-                .unwrap_or("Projects");
-            let title = card::label(&agent).split_once(' ').unwrap().1;
-            let prefix = match strategy {
-                "review" => "Review · ",
-                "compare" => "Compare · ",
-                _ => "",
-            };
-            commands::clip(&format!("{prefix}{title} · {folder} · {topic}"), 100)
+            commands::clip(&format!("{title} · {topic}"), 100)
         };
         let thread = self
             .api
@@ -545,10 +549,25 @@ impl App {
             s.db()?
                 .execute("UPDATE prefs SET strategy=? WHERE tid=?", [strategy, id])?;
         }
+        if agent == "koji" {
+            self.api.send(s,id,"**Koji** uses OpenAI API credits. Thread permissions cover Koji and its workers. Delegation can incur additional charges.",false).await?;
+        }
+        let intro = if session.is_some() {
+            let (req, _) = s.prepare(id, String::new(), true)?;
+            format!(
+                "**{title}** · Saved session connected ({}). Reply to continue. Change access with /permissions or release with /handback.",
+                card::summary(&req, mode == "ask")
+            )
+        } else {
+            format!(
+                "**{title}** · Reply to continue. /tune for settings. /help for controls.\n\n{prompt}"
+            )
+        };
+        self.api.send(s, id, &intro, false).await?;
         if !prompt.is_empty() {
             self.submit(id.to_string(), prompt.into(), None)?;
         }
-        Ok(format!("Connected <#{id}> · {mode}"))
+        Ok(format!("Follow progress and reply in <#{id}>."))
     }
     async fn respond(&self, v: &Value, reply: String) -> Result<()> {
         let hook = format!(
@@ -656,6 +675,19 @@ impl App {
         Ok(())
     }
 }
+fn thread_title(agent: &str, strategy: &str, cwd: &std::path::Path) -> String {
+    let folder = cwd
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or("Projects");
+    let title = card::label(agent).split_once(' ').unwrap().1;
+    let prefix = match strategy {
+        "review" => "Review · ",
+        "compare" => "Compare · ",
+        _ => "",
+    };
+    format!("{prefix}{title} · {folder}")
+}
 static LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 fn log_event(message: &'static str) {
     use std::io::Write;
@@ -682,7 +714,12 @@ async fn connect(config: &std::path::Path, s: &Store) -> Result<Discord> {
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("Nightwire/0.1")
         .build()?;
-    let api = Discord { http, token };
+    let api = Discord {
+        http,
+        token,
+        #[cfg(test)]
+        mock: None,
+    };
     api.check(s, &s.parent).await?;
     Ok(api)
 }

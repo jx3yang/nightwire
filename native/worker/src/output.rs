@@ -9,6 +9,11 @@ async fn upload(app: &App, tid: &str, name: &str, bytes: Vec<u8>) -> Result<()> 
     use reqwest::multipart::{Form, Part};
     app.api.check(&app.store, tid).await?;
     let payload = json!({"flags":4096,"allowed_mentions":{"parse":[]}});
+    #[cfg(test)]
+    if let Some(mock) = &app.api.mock {
+        mock.reply(&Method::POST,"mock-upload",&json!({"name":name,"bytes":bytes.len(),"png":bytes.starts_with(b"\x89PNG"),"payload":payload}))?;
+        return Ok(());
+    }
     let form = Form::new()
         .text("payload_json", payload.to_string())
         .part("files[0]", Part::bytes(bytes).file_name(name.to_string()));

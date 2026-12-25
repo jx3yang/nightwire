@@ -130,7 +130,7 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str, cmd: &str) -> Result<S
                     source.display()
                 );
             }
-            app.submit_inner(tid.into(), prompt, None, false, cmd == "ship")?;
+            app.submit_inner(tid.into(), prompt, None, false, cmd == "ship", None)?;
             Ok("Submitted.".into())
         }
         "avatar" => {
