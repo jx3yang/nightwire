@@ -13,9 +13,16 @@ serde_json="1"
 toml="0.8"
 rusqlite={version="0.32",features=["bundled"]}
 nightwire-agent={path="../agent"}
-windows-sys = {version="0.61",features=["Win32_Foundation","Win32_System_SystemInformation","Win32_System_ProcessStatus","Win32_System_Threading","Win32_System_Power","Win32_System_Diagnostics_ToolHelp","Win32_System_Performance"]}
+windows-sys = {version="0.61",features=["Win32_Foundation","Win32_Storage_FileSystem","Win32_Security_Authorization","Win32_System_SystemInformation","Win32_System_ProcessStatus","Win32_System_Threading","Win32_System_Power","Win32_System_Diagnostics_ToolHelp","Win32_System_Performance","Win32_System_LibraryLoader","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_System_Console","Win32_Security_Cryptography"]}
 
 tempfile="3"
 
 nightwire-jobs={path="../jobs"}
 base64="0.22"
+mermaid-rs-renderer={version="0.3.1",default-features=false}
+mathra={version="1.12.0",default-features=false}
+resvg={version="0.51",default-features=false,features=["text","system-fonts"]}
+regex="1"
+percent-encoding="2"
+getrandom="0.3"
+sha2="0.10"

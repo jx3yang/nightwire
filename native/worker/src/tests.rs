@@ -136,17 +136,30 @@ fn mode_changes_respect_pending_and_scheduled_work() -> Result<()> {
 }
 
 #[tokio::test]
-async fn admin_help_uses_a_disposable_process() -> Result<()> {
+async fn admin_help_and_avatar_are_built_in() -> Result<()> {
     let (_dir, s) = fixture();
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
-    if !root.join(".venv/Scripts/python.exe").is_file() {
-        return Ok(());
-    }
     let response = admin::helper(&s, &s.parent, "help", json!({})).await?;
     assert!(response.contains("/status"));
+    for style in ["nightwire", "aurora", "sunset"] {
+        let image = admin::helper(&s, &s.parent, "avatar", json!({"style":style})).await?;
+        assert!(image.starts_with("iVBORw0KGgo"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn admin_credit_snapshots_are_scoped_and_clearable() -> Result<()> {
+    let (_dir, s) = fixture();
+    s.db()?.execute_batch("CREATE TABLE IF NOT EXISTS api_grants(owner TEXT,guild TEXT,channel TEXT,cents INTEGER,recorded INTEGER,renews TEXT,PRIMARY KEY(owner,guild,channel));")?;
+    let report = admin::helper(
+        &s,
+        &s.parent,
+        "credits",
+        json!({"api_balance":37.42,"renews":"2099-10-22"}),
+    )
+    .await?;
+    assert!(report.contains("$37.42") && report.contains("2099-10-22"));
+    let report = admin::helper(&s, &s.parent, "credits", json!({"clear_api":true})).await?;
+    assert!(report.contains("Credit grants") && !report.contains("$37.42"));
     Ok(())
 }

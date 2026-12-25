@@ -1,96 +1,192 @@
-//! Render complex answers on demand, keeping regular turns in the Rust worker.
+//! Rust-only rich Discord delivery. No secondary gateway or desktop daemon.
+mod files;
+mod format;
+mod preview;
 use super::*;
-use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use rusqlite::params;
 
-fn rich(text: &str) -> bool {
-    text.encode_utf16().count() > 1900
-        || [
-            "|",
-            "\\[",
-            "\\(",
-            "$",
-            "](",
-            ":codex-file-citation",
-            "📄",
-            "📁",
-            "```",
-            "~~~",
-            "flowchart ",
-        ]
-        .iter()
-        .any(|s| text.contains(s))
+async fn upload(app: &App, tid: &str, name: &str, bytes: Vec<u8>) -> Result<()> {
+    use reqwest::multipart::{Form, Part};
+    app.api.check(&app.store, tid).await?;
+    let payload = json!({"flags":4096,"allowed_mentions":{"parse":[]}});
+    let form = Form::new()
+        .text("payload_json", payload.to_string())
+        .part("files[0]", Part::bytes(bytes).file_name(name.to_string()));
+    let response = app
+        .api
+        .http
+        .post(format!(
+            "https://discord.com/api/v10/channels/{tid}/messages"
+        ))
+        .header("Authorization", format!("Bot {}", app.api.token))
+        .multipart(form)
+        .send()
+        .await?;
+    ensure!(response.status().is_success(), "Upload failed");
+    Ok(())
 }
 
-async fn deliver(app: &App, tid: &str, mut input: Value) -> Result<String> {
-    app.api.check(&app.store, tid).await?;
-    input["tid"] = json!(tid);
-    input["profile"] = json!(app.store.file.parent().context("profile")?);
-    let release = koji::release()?;
-    let mut cmd = tokio::process::Command::new(release.join(".venv/Scripts/python.exe"));
-    koji::clean(cmd.as_std_mut())?;
-    let mut child = cmd.current_dir(release)
-        .args(["-I", "-B", "-X", "utf8", "-c",
-           "import os,sys;sys.path.insert(0,os.getcwd());from nightwire.native_output import asyncio, main;asyncio.run(main())"])
-        .creation_flags(0x08000000)
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-        .kill_on_drop(true).spawn()?;
-    child
-        .stdin
-        .take()
-        .context("renderer input")?
-        .write_all(&serde_json::to_vec(&input)?)
-        .await?;
-    let mut lines = BufReader::new(child.stdout.take().context("renderer output")?).lines();
-    let mut posted = false;
-    while let Some(line) = lines.next_line().await? {
-        if line == "posted" {
-            posted = true;
+fn context(app: &App, tid: &str) -> Result<(PathBuf, u64, Vec<PathBuf>)> {
+    let (cwd,sid,since):(String,Option<String>,u64)=app.store.db()?.query_row(
+ "SELECT t.cwd,CASE WHEN t.agent='codex' THEN t.session END,coalesce(a.updated,unixepoch()) FROM threads t LEFT JOIN activity a ON t.id=a.tid WHERE t.id=? AND t.owner=?",params![tid,app.store.owner],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    let mut generated = vec![];
+    let mut since = since;
+    let mut until = epoch() as u64;
+    if let Some(id) = sid.filter(|s| history::valid(s))
+        && let Ok(home) = history::home()
+    {
+        // Restrict replay to the original answer, even after later terminal turns.
+        let db = app.store.db()?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS native_windows(tid TEXT PRIMARY KEY,sid TEXT,start INTEGER,finish INTEGER)")?;
+        if app.live.lock().unwrap().contains_key(tid) {
+            db.execute(
+                "INSERT OR REPLACE INTO native_windows VALUES(?,?,?,?)",
+                params![tid, id, since, until],
+            )?;
+        } else if let Ok(window) = db.query_row(
+            "SELECT start,finish FROM native_windows WHERE tid=? AND sid=?",
+            params![tid, id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ) {
+            (since, until) = window;
+        } else {
+            return Ok((cwd.into(), since, generated));
         }
-        if line == "ok" || line.starts_with("ok ") {
-            // Only a loopback HTML preview can outlive the delivery.
-            tokio::spawn(async move {
-                let _ = child.wait().await;
-            });
-            return Ok(line.trim_start_matches("ok").trim().to_owned());
+        let dir = home.join("generated_images").join(id);
+        if files::regular(&dir, true)
+            && let Ok(entries) = fs::read_dir(dir)
+        {
+            for item in entries.flatten() {
+                let p = item.path();
+                if uploads::image(&p)
+                    && files::regular(&p, false)
+                    && (since..=until).contains(
+                        &item
+                            .metadata()?
+                            .modified()?
+                            .duration_since(std::time::UNIX_EPOCH)?
+                            .as_secs(),
+                    )
+                {
+                    generated.push(p);
+                }
+            }
         }
     }
-    ensure!(!posted, "Partial answer delivery");
-    anyhow::bail!("Renderer unavailable")
+    Ok((cwd.into(), since, generated))
+}
+
+fn prose(text: &str, root: &std::path::Path, paths: &mut Vec<PathBuf>) -> String {
+    let mut out = String::new();
+    let mut normal = String::new();
+    let mut fence = None;
+    let flush = |normal: &mut String, out: &mut String, paths: &mut Vec<PathBuf>| {
+        if normal.is_empty() {
+            return;
+        }
+        out.push_str(&format::tables(&files::links(root, normal, paths)));
+        if normal.ends_with('\n') {
+            out.push('\n');
+        }
+        normal.clear();
+    };
+    for line in text.split_inclusive('\n') {
+        let start = line.trim_start();
+        if let Some(old) = fence {
+            out.push_str(line);
+            if start.starts_with(old) {
+                fence = None;
+            }
+        } else if let Some(marker) = ["```", "~~~"].into_iter().find(|m| start.starts_with(m)) {
+            flush(&mut normal, &mut out, paths);
+            fence = Some(marker);
+            out.push_str(line);
+        } else {
+            normal.push_str(line);
+        }
+    }
+    flush(&mut normal, &mut out, paths);
+    out
 }
 
 pub async fn send(app: &App, tid: &str, text: &str, ping: bool) -> Result<()> {
-    let generated = || -> Result<bool> {
-        let session: Option<String> = app.store.db()?.query_row(
-            "SELECT session FROM threads WHERE id=? AND owner=? AND agent='codex'",
-            rusqlite::params![tid, app.store.owner],
-            |r| r.get(0),
-        )?;
-        let home = PathBuf::from(env::var_os("USERPROFILE").context("home")?);
-        Ok(session.is_some_and(|id| {
-            id.len() == 36
-                && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
-                && home.join(".codex/generated_images").join(id).is_dir()
-        }))
+    let Ok((root, since, generated)) = context(app, tid) else {
+        return app.api.send(&app.store, tid, text, ping).await;
     };
-    if rich(text) || generated().unwrap_or(false) {
-        match deliver(app, tid, json!({"text":text,"ping":ping})).await {
-            Ok(_) => return Ok(()),
-            Err(error) if error.to_string() == "Partial answer delivery" => {
-                return app
-                    .api
-                    .send(
-                        &app.store,
-                        tid,
-                        "Delivery interrupted. Use /resend to repeat the full answer.",
-                        false,
-                    )
-                    .await;
+    let mut paths = vec![];
+    let mut notify = ping;
+    if text.encode_utf16().count() > 50000 {
+        let preview = text.chars().take(750).collect::<String>();
+        app.api.send(&app.store, tid, &preview, notify).await?;
+
+        if upload(app, tid, "nightwire-answer.md", text.as_bytes().to_vec())
+            .await
+            .is_err()
+        {
+            app.api.send(&app.store, tid, text, false).await?;
+        }
+        let _ = prose(text, &root, &mut paths);
+    } else {
+        for fragment in format::sections(text) {
+            match fragment {
+                format::Fragment::Text(body) => {
+                    let body = prose(&body, &root, &mut paths);
+                    if !body.trim().is_empty() {
+                        app.api.send(&app.store, tid, body.trim(), notify).await?;
+                        notify = false;
+                    }
+                }
+                format::Fragment::Image { source, diagram } => {
+                    let label = if diagram { "diagram" } else { "equation" };
+                    let input = source.clone();
+                    let image =
+                        tokio::task::spawn_blocking(move || format::png(&input, diagram)).await;
+                    if notify {
+                        app.api
+                            .send(
+                                &app.store,
+                                tid,
+                                if diagram { "Diagram" } else { "Equation" },
+                                true,
+                            )
+                            .await?;
+                        notify = false;
+                    }
+                    if let Ok(Ok(data)) = image
+                        && upload(app, tid, &format!("{label}.png"), data)
+                            .await
+                            .is_ok()
+                    {
+                        continue;
+                    }
+                    let lang = if diagram { "mermaid" } else { "latex" };
+                    app.api
+                        .send(&app.store, tid, &format!("```{lang}\n{source}\n```"), false)
+                        .await?;
+                }
             }
-            Err(_) => crate::log_event("Rich delivery unavailable. Sending text."),
         }
     }
-    app.api.send(&app.store, tid, text, ping).await
+    let mut failed = false;
+    for path in generated.iter().chain(paths.iter()) {
+        if files::offer(app, tid, &root, path, since, generated.contains(path))
+            .await
+            .is_err()
+        {
+            failed = true;
+        }
+    }
+    if failed {
+        app.api
+            .send(
+                &app.store,
+                tid,
+                "Some files could not be delivered. Check Attach Files and try /resend.",
+                false,
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 pub async fn component(app: &App, v: &Value, tid: &str) -> Result<()> {
@@ -108,32 +204,68 @@ pub async fn component(app: &App, v: &Value, tid: &str) -> Result<()> {
             json!({"type":5,"data":{"flags":64}}),
         )
         .await?;
-    let result = deliver(app, tid, json!({"key":key}))
+    let result = files::click(app, tid, key)
         .await
         .unwrap_or_else(|_| "File changed or unavailable. Use /resend for fresh buttons.".into());
     app.respond(v, result).await
 }
 
+// For migrated threads without a native_answers row, reconstruct prior messages
+// only from this bot's own Discord history.
 pub async fn replay(app: &App, tid: &str) -> Result<()> {
-    deliver(app, tid, json!({"replay":true,"ping":false})).await?;
-    Ok(())
+    app.api.check(&app.store, tid).await?;
+    app.store.agent(tid)?;
+    let me = app.api.api(Method::GET, "users/@me", Value::Null).await?;
+    let mut before = String::new();
+    let mut parts = vec![];
+    loop {
+        let data = app
+            .api
+            .api(
+                Method::GET,
+                &format!("channels/{tid}/messages?limit=100{before}"),
+                Value::Null,
+            )
+            .await?;
+        let rows = data.as_array().context("history")?;
+        for row in rows {
+            let text = field(row, "content")?;
+            if row["author"]["id"] != me["id"] || !row["webhook_id"].is_null() || text.is_empty() {
+                parts.clear();
+                continue;
+            }
+            let prefix = format!("<@{}> ", app.store.owner);
+            let body = text.strip_prefix(&prefix).unwrap_or(text);
+            if let Some((head, answer)) = body.split_once('\n')
+                && head.starts_with("**")
+                && head.ends_with("**")
+                && ["Codex", "Koji", "Claude"]
+                    .iter()
+                    .any(|agent| head.contains(agent))
+            {
+                parts.push(answer.to_owned());
+                parts.reverse();
+                return send(app, tid, &parts.concat(), false).await;
+            }
+            if row["flags"].as_u64().unwrap_or(0) & 4096 != 0 {
+                parts.clear();
+            } else {
+                parts.push(text.to_owned());
+            }
+        }
+        if rows.len() < 100 {
+            anyhow::bail!("No previous answer");
+        }
+        before = format!("&before={}", field(rows.last().unwrap(), "id")?);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn rich_routing() {
-        assert!(!rich("Done."));
-        for sample in [
-            "|a|b|",
-            "\\[a\\]",
-            "```mermaid",
-            "[open](test.html)",
-            ":codex-file-citation",
-        ] {
-            assert!(rich(sample));
-        }
-        assert!(rich(&"😀".repeat(960)));
+    fn preserve_fenced_tables() {
+        let text = "```md\nA|B\n--|--\n1|2\n```\n";
+        assert_eq!(prose(text, std::path::Path::new("."), &mut vec![]), text);
     }
 }

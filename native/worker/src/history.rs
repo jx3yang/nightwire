@@ -45,7 +45,7 @@ pub(crate) fn regular(path: &Path, directory: bool) -> bool {
     }
 }
 
-fn workspace(raw: &str) -> Option<PathBuf> {
+pub(crate) fn workspace(raw: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     let raw = raw.strip_prefix(r"\\?\").unwrap_or(raw);
     let path = Path::new(raw);

@@ -146,7 +146,7 @@ impl App {
             if env::var_os("NIGHTWIRE_NATIVE_SUPERVISOR").is_some() {
                 "Rust"
             } else {
-                "Python"
+                "standalone"
             }
         );
         if tid == self.store.parent

@@ -1,0 +1,318 @@
+use super::*;
+use regex::Regex;
+use rusqlite::params;
+use std::{
+    os::windows::{ffi::OsStrExt, fs::MetadataExt},
+    path::{Component, Path, Prefix},
+    sync::LazyLock,
+};
+
+const MEDIA: &str = "mp3 wav ogg opus m4a aac flac mp4 mov webm mkv png jpg jpeg gif webp avif";
+const DOCS: &str = "pdf docx xlsx pptx csv";
+fn among(ext: &str, set: &str) -> bool {
+    set.split_whitespace().any(|v| v == ext)
+}
+pub fn extension(path: &Path) -> String {
+    path.extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+}
+fn local(path: &Path) -> bool {
+    path.is_absolute()
+        && matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
+        && path.components().skip(1).all(|p| match p {
+            Component::Normal(name) => {
+                let s = name.to_string_lossy();
+                !s.ends_with([' ', '.'])
+                    && !s.contains([':', '*', '?', '"', '<', '>', '|'])
+                    && !s.chars().any(char::is_control)
+                    && !matches!(
+                        s.split('.')
+                            .next()
+                            .unwrap_or("")
+                            .to_ascii_uppercase()
+                            .as_str(),
+                        "CON" | "AUX" | "PRN" | "NUL" | "CONIN$" | "CONOUT$"
+                    )
+            }
+            Component::RootDir => true,
+            _ => false,
+        })
+}
+pub fn regular(path: &Path, dir: bool) -> bool {
+    local(path)
+        && path
+            .ancestors()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .all(|p| history::regular(p, true))
+        && history::regular(path, dir)
+}
+fn home() -> PathBuf {
+    PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default())
+}
+fn allowed(root: &Path, path: &Path, folder: bool) -> bool {
+    if !local(path) {
+        return false;
+    }
+    if path.starts_with(r"C:\Projects") {
+        return true;
+    }
+    if folder {
+        return path.starts_with(home());
+    }
+    let ext = extension(path);
+    path.strip_prefix(root)
+        .is_ok_and(|p| p.iter().all(|s| !s.to_string_lossy().starts_with('.')))
+        && (among(&ext, MEDIA) || among(&ext, DOCS) || among(&ext, "html htm txt md zip"))
+}
+fn resolve(root: &Path, value: &str) -> Option<PathBuf> {
+    let raw = value.trim().trim_matches(['<', '>']);
+    let raw = raw
+        .strip_prefix("sandbox:")
+        .or_else(|| raw.strip_prefix("file:///"))
+        .unwrap_or(raw);
+    let decoded = percent_encoding::percent_decode_str(raw.split('#').next()?)
+        .decode_utf8()
+        .ok()?;
+    let raw = if decoded.starts_with('/') && decoded.as_bytes().get(2) == Some(&b':') {
+        &decoded[1..]
+    } else {
+        &decoded
+    };
+    let p = if let Some(name) = raw.strip_prefix("~/") {
+        home().join(name)
+    } else {
+        let p = Path::new(raw);
+        if p.has_root() && !p.is_absolute() {
+            return None;
+        }
+        root.join(p)
+    };
+    local(&p).then_some(p)
+}
+pub fn links(root: &Path, text: &str, paths: &mut Vec<PathBuf>) -> String {
+    static LINK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"📄 `([^`\n]+)`|📁 `([^`\n]+)`|`[^`\n]*`|:codex-file-citation\{\s*path="([^"\n]+)"\s+purpose="output"\s*\}|!?\[([^\[\]\n]*)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)"#).unwrap()
+    });
+    LINK.replace_all(text, |c: &regex::Captures| {
+        let target = [1, 2, 3, 5].iter().find_map(|i| c.get(*i));
+        if let Some(p) = target.and_then(|m| resolve(root, m.as_str())) {
+            let dir = allowed(root, &p, true) && regular(&p, true);
+            if dir || (allowed(root, &p, false) && regular(&p, false)) {
+                if !paths.contains(&p) {
+                    paths.push(p.clone());
+                }
+                let label = c
+                    .get(4)
+                    .map(|m| m.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("");
+                return format!(
+                    "{label} {} `{}`",
+                    if dir { "📁" } else { "📄" },
+                    p.display()
+                )
+                .trim()
+                .to_owned();
+            }
+        }
+        c[0].to_owned()
+    })
+    .into_owned()
+}
+
+pub fn token() -> Result<String> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let mut data = [0; 24];
+    getrandom::fill(&mut data).map_err(|_| anyhow::anyhow!("random source unavailable"))?;
+    Ok(URL_SAFE_NO_PAD.encode(data))
+}
+fn version(path: &Path, folder: bool) -> Result<(String, u64, u64)> {
+    ensure!(regular(path, folder));
+    let m = path.metadata()?;
+    Ok((
+        format!("{}-{}-{}", m.len(), m.creation_time(), m.last_write_time()),
+        m.len(),
+        m.modified()?
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs(),
+    ))
+}
+async fn upload(app: &App, tid: &str, p: &Path, expected: &str) -> Result<()> {
+    let bytes = tokio::fs::read(p).await?;
+    ensure!(version(p, false)?.0 == expected);
+    super::upload(
+        app,
+        tid,
+        &p.file_name().context("filename")?.to_string_lossy(),
+        bytes,
+    )
+    .await
+}
+fn button(
+    app: &App,
+    tid: &str,
+    root: &Path,
+    path: &Path,
+    action: &str,
+    label: &str,
+    ver: &str,
+) -> Result<Value> {
+    let db = app.store.db()?;
+    db.execute_batch("CREATE TABLE IF NOT EXISTS native_buttons(id TEXT PRIMARY KEY,tid TEXT,action TEXT,root TEXT,path TEXT,version TEXT,expires INTEGER);
+ DELETE FROM native_buttons WHERE expires<=unixepoch();")?;
+    let key = format!("nwfile:{}", token()?);
+    db.execute(
+        "INSERT INTO native_buttons VALUES (?,?,?,?,?,?,unixepoch()+3600)",
+        params![
+            key,
+            tid,
+            action,
+            root.to_string_lossy(),
+            path.to_string_lossy(),
+            ver
+        ],
+    )?;
+    Ok(json!({"type":2,"custom_id":key,"style":1,"label":label}))
+}
+pub async fn offer(
+    app: &App,
+    tid: &str,
+    root: &Path,
+    path: &Path,
+    since: u64,
+    generated: bool,
+) -> Result<()> {
+    let folder = regular(path, true);
+    ensure!(generated || allowed(root, path, folder));
+    let (v, size, modified) = version(path, folder)?;
+    let ext = extension(path);
+    let mut controls = vec![];
+    let mut title = format!("`{}`", path.strip_prefix(root).unwrap_or(path).display());
+    let add = |action, label| button(app, tid, root, path, action, label, &v);
+    if folder {
+        controls.push(add("explore", "Open folder")?);
+    } else {
+        let html = among(&ext, "html htm");
+        let auto = generated || among(&ext, MEDIA) || (among(&ext, DOCS) && modified >= since);
+        let fits = size > 0 && size < 25 * 1024 * 1024 - 65536;
+        if auto && fits && upload(app, tid, path, &v).await.is_ok() {
+            return Ok(());
+        }
+        if generated {
+            anyhow::bail!("Generated image unavailable");
+        }
+        if html && let Ok(link) = preview::link(app, tid, root, path).await {
+            title = format!("[Quick preview]({link}) · {title}");
+        }
+        if html || among(&ext, DOCS) || among(&ext, MEDIA) || among(&ext, "txt md markdown") {
+            controls.push(add("original", "Open original")?);
+        }
+        controls.push(add("reveal", "Show in Explorer")?);
+        if fits {
+            controls.push(add("attach", "Attach file")?);
+        } else {
+            title.push_str(" · File too large or empty");
+        }
+    }
+    app.api.check(&app.store, tid).await?;
+    app.api.api(Method::POST,&format!("channels/{tid}/messages"),json!({"content":title,"flags":4100,"allowed_mentions":{"parse":[]},"components":[{"type":1,"components":controls}]})).await?;
+    Ok(())
+}
+
+fn launch(path: &Path, action: &str) -> Result<()> {
+    if action == "reveal" {
+        let explorer =
+            PathBuf::from(env::var_os("SystemRoot").context("windows")?).join("explorer.exe");
+        let mut child = std::process::Command::new(explorer)
+            .arg("/select,")
+            .arg(path)
+            .spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        return Ok(());
+    }
+    let ext = extension(path);
+    ensure!(
+        action == "explore"
+            || (action == "original"
+                && (among(&ext, MEDIA)
+                    || among(&ext, DOCS)
+                    || among(&ext, "txt md markdown html htm")))
+    );
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: path is a checked local document or directory, UTF-16 terminated.
+    let code = unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if code as isize == 31 && among(&ext, "md markdown txt") {
+        let mut child = std::process::Command::new(
+            PathBuf::from(env::var_os("SystemRoot").context("windows")?)
+                .join("System32/notepad.exe"),
+        )
+        .arg(path)
+        .spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        return Ok(());
+    }
+    ensure!(code as isize > 32);
+    Ok(())
+}
+pub async fn click(app: &App, tid: &str, key: &str) -> Result<String> {
+    app.api.check(&app.store, tid).await?;
+    let (action,path,root,expected):(String,String,String,String)=app.store.db()?.query_row("SELECT b.action,b.path,b.root,b.version FROM native_buttons b JOIN threads t ON b.tid=t.id WHERE b.id=? AND b.tid=? AND t.owner=? AND b.root=t.cwd AND b.expires>unixepoch()",params![key,tid,app.store.owner],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+    let path = PathBuf::from(path);
+    let folder = action == "explore";
+    ensure!(allowed(Path::new(&root), &path, folder) && version(&path, folder)?.0 == expected);
+    if action == "attach" {
+        upload(app, tid, &path, &expected).await?;
+        return Ok("Attached.".into());
+    }
+    tokio::task::spawn_blocking(move || launch(&path, &action)).await??;
+    Ok("Opened on your desktop.".into())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn links_and_citations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let file = dir.join("test (1).wav");
+        fs::write(&file, b"data").unwrap();
+        let mut paths = vec![];
+        let text = links(
+            dir,
+            &format!(
+                r#"[audio](<{}>) :codex-file-citation{{path="{}" purpose="output"}} `[skip](secret)`"#,
+                file.display(),
+                file.display()
+            ),
+            &mut paths,
+        );
+        assert!(text.contains("📄"));
+        assert_eq!(paths, vec![file]);
+        for invalid in [
+            r"..\secret",
+            r"\\localhost\secret",
+            r"C:\x:stream",
+            r"https://example.com",
+        ] {
+            assert!(resolve(dir, invalid).is_none());
+        }
+    }
+}

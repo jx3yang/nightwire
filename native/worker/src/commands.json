@@ -1,0 +1,968 @@
+[
+  {
+    "name": "ask",
+    "description": "Start a conversation in a new thread.",
+    "type": 1,
+    "options": [
+      {
+        "type": 3,
+        "name": "prompt",
+        "description": "…",
+        "required": true
+      },
+      {
+        "type": 3,
+        "name": "agent",
+        "description": "Defaults to Codex. Koji uses paid API credits.",
+        "required": false,
+        "choices": [
+          {
+            "name": "claude",
+            "value": "claude"
+          },
+          {
+            "name": "codex",
+            "value": "codex"
+          },
+          {
+            "name": "koji",
+            "value": "koji"
+          }
+        ]
+      },
+      {
+        "type": 3,
+        "name": "topic",
+        "description": "…",
+        "required": false
+      },
+      {
+        "type": 5,
+        "name": "notify",
+        "description": "Defaults to final answers. True adds failures and decisions. False mutes mentions.",
+        "required": false
+      },
+      {
+        "type": 5,
+        "name": "write",
+        "description": "True permits automatic edits with host access by default. False forces read-only.",
+        "required": false
+      },
+      {
+        "type": 3,
+        "name": "name",
+        "description": "Exact name for a new thread. Overrides the generated title.",
+        "required": false,
+        "min_length": 1,
+        "max_length": 100
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "swarm",
+    "description": "Compare independent answers or have one agent review the other.",
+    "type": 1,
+    "options": [
+      {
+        "type": 3,
+        "name": "lead",
+        "description": "…",
+        "required": true,
+        "choices": [
+          {
+            "name": "claude",
+            "value": "claude"
+          },
+          {
+            "name": "codex",
+            "value": "codex"
+          },
+          {
+            "name": "koji",
+            "value": "koji"
+          }
+        ]
+      },
+      {
+        "type": 3,
+        "name": "strategy",
+        "description": "…",
+        "required": true,
+        "choices": [
+          {
+            "name": "compare",
+            "value": "compare"
+          },
+          {
+            "name": "review",
+            "value": "review"
+          }
+        ]
+      },
+      {
+        "type": 3,
+        "name": "prompt",
+        "description": "…",
+        "required": true
+      },
+      {
+        "type": 3,
+        "name": "topic",
+        "description": "…",
+        "required": false
+      },
+      {
+        "type": 5,
+        "name": "notify",
+        "description": "Defaults to final answers. True adds failures and decisions. False mutes mentions.",
+        "required": false
+      },
+      {
+        "type": 3,
+        "name": "name",
+        "description": "Exact name for a new thread. Overrides the generated title.",
+        "required": false,
+        "min_length": 1,
+        "max_length": 100
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "resume",
+    "description": "Connect a saved session. Close the terminal agent first.",
+    "type": 1,
+    "options": [
+      {
+        "type": 3,
+        "name": "session",
+        "description": "Paste a local UUID or 32-character Koji ID, or choose from recent sessions",
+        "required": true,
+        "autocomplete": true
+      },
+      {
+        "type": 3,
+        "name": "agent",
+        "description": "Optional provider filter",
+        "required": false,
+        "choices": [
+          {
+            "name": "claude",
+            "value": "claude"
+          },
+          {
+            "name": "codex",
+            "value": "codex"
+          },
+          {
+            "name": "koji",
+            "value": "koji"
+          }
+        ]
+      },
+      {
+        "type": 5,
+        "name": "write",
+        "description": "Use True for automatic edits or False for read-only. Omit to keep the existing mode.",
+        "required": false
+      },
+      {
+        "type": 3,
+        "name": "name",
+        "description": "Exact name for a new thread. Overrides the generated title.",
+        "required": false,
+        "min_length": 1,
+        "max_length": 100
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "permissions",
+    "description": "Check or change edits in this thread while keeping the session and history.",
+    "type": 1,
+    "options": [
+      {
+        "type": 3,
+        "name": "mode",
+        "description": "Agents write automatically, ask prompts each turn, read disables edits. Omit to check.",
+        "required": false,
+        "choices": [
+          {
+            "name": "read",
+            "value": "read"
+          },
+          {
+            "name": "ask",
+            "value": "ask"
+          },
+          {
+            "name": "write",
+            "value": "write"
+          }
+        ]
+      },
+      {
+        "type": 3,
+        "name": "scope",
+        "description": "Agents share defaults for new chats and idle writable threads without overrides.",
+        "required": false,
+        "choices": [
+          {
+            "name": "thread",
+            "value": "thread"
+          },
+          {
+            "name": "codex-default",
+            "value": "codex-default"
+          }
+        ]
+      },
+      {
+        "type": 5,
+        "name": "network",
+        "description": "With codex-default, allow internet access for writable agent turns.",
+        "required": false
+      },
+      {
+        "type": 5,
+        "name": "windows",
+        "description": "WSL only. Enable the Windows PowerShell bridge.",
+        "required": false
+      },
+      {
+        "type": 5,
+        "name": "full_host",
+        "description": "Allow unrestricted user access on writable turns with network access.",
+        "required": false
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "sessions",
+    "description": "Browse and resume your saved sessions privately.",
+    "type": 1,
+    "options": [
+      {
+        "type": 3,
+        "name": "agent",
+        "description": "Defaults to Codex",
+        "required": false,
+        "choices": [
+          {
+            "name": "claude",
+            "value": "claude"
+          },
+          {
+            "name": "codex",
+            "value": "codex"
+          },
+          {
+            "name": "koji",
+            "value": "koji"
+          }
+        ]
+      },
+      {
+        "type": 3,
+        "name": "query",
+        "description": "Search by saved title, folder or part of a session ID",
+        "required": false
+      },
+      {
+        "type": 3,
+        "name": "name",
+        "description": "Exact name for a new thread. Overrides the generated title.",
+        "required": false,
+        "min_length": 1,
+        "max_length": 100
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "handback",
+    "description": "Release a saved session and get the local resume command.",
+    "type": 1,
+    "options": [],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "switch",
+    "description": "Change lead agent in this thread with a handoff brief.",
+    "type": 1,
+    "options": [
+      {
+        "type": 3,
+        "name": "agent",
+        "description": "…",
+        "required": true,
+        "choices": [
+          {
+            "name": "claude",
+            "value": "claude"
+          },
+          {
+            "name": "codex",
+            "value": "codex"
+          },
+          {
+            "name": "koji",
+            "value": "koji"
+          }
+        ]
+      },
+      {
+        "type": 3,
+        "name": "brief",
+        "description": "…",
+        "required": true
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "tune",
+    "description": "Change model, effort, persona or notification settings for this thread.",
+    "type": 1,
+    "options": [
+      {
+        "type": 3,
+        "name": "model",
+        "description": "…",
+        "required": false
+      },
+      {
+        "type": 3,
+        "name": "effort",
+        "description": "…",
+        "required": false,
+        "choices": [
+          {
+            "name": "default",
+            "value": "default"
+          },
+          {
+            "name": "none",
+            "value": "none"
+          },
+          {
+            "name": "minimal",
+            "value": "minimal"
+          },
+          {
+            "name": "low",
+            "value": "low"
+          },
+          {
+            "name": "medium",
+            "value": "medium"
+          },
+          {
+            "name": "high",
+            "value": "high"
+          },
+          {
+            "name": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "name": "max",
+            "value": "max"
+          },
+          {
+            "name": "ultracode",
+            "value": "ultracode"
+          }
+        ]
+      },
+      {
+        "type": 3,
+        "name": "persona",
+        "description": "…",
+        "required": false,
+        "choices": [
+          {
+            "name": "default",
+            "value": "default"
+          },
+          {
+            "name": "architect",
+            "value": "architect"
+          },
+          {
+            "name": "reviewer",
+            "value": "reviewer"
+          },
+          {
+            "name": "tester",
+            "value": "tester"
+          },
+          {
+            "name": "debugger",
+            "value": "debugger"
+          },
+          {
+            "name": "performance",
+            "value": "performance"
+          }
+        ]
+      },
+      {
+        "type": 5,
+        "name": "notify",
+        "description": "True mentions you on completion, failure and decisions. False mutes mentions.",
+        "required": false
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "keepalive",
+    "description": "Check or toggle silent daily reminders to keep this thread visible.",
+    "type": 1,
+    "options": [
+      {
+        "type": 5,
+        "name": "enabled",
+        "description": "…",
+        "required": false
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "board",
+    "description": "See active and recent tasks or only those needing attention.",
+    "type": 1,
+    "options": [
+      {
+        "type": 5,
+        "name": "inbox",
+        "description": "…",
+        "required": false
+      },
+      {
+        "type": 4,
+        "name": "page",
+        "description": "…",
+        "required": false,
+        "min_value": 1
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "digest",
+    "description": "Show the last 24 hours. Optionally set a daily UTC posting hour or -1 to disable.",
+    "type": 1,
+    "options": [
+      {
+        "type": 4,
+        "name": "hour",
+        "description": "…",
+        "required": false,
+        "min_value": -1,
+        "max_value": 23
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "schedule",
+    "description": "Set or replace this read-only thread’s schedule. Stores the prompt locally.",
+    "type": 1,
+    "options": [
+      {
+        "type": 3,
+        "name": "prompt",
+        "description": "…",
+        "required": true
+      },
+      {
+        "type": 4,
+        "name": "minutes",
+        "description": "…",
+        "required": true,
+        "min_value": 1,
+        "max_value": 525600
+      },
+      {
+        "type": 3,
+        "name": "repeat",
+        "description": "…",
+        "required": false,
+        "choices": [
+          {
+            "name": "once",
+            "value": "once"
+          },
+          {
+            "name": "daily",
+            "value": "daily"
+          },
+          {
+            "name": "weekly",
+            "value": "weekly"
+          }
+        ]
+      },
+      {
+        "type": 4,
+        "name": "runs",
+        "description": "…",
+        "required": false,
+        "min_value": 1
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "unschedule",
+    "description": "Cancel future scheduled turns in this thread.",
+    "type": 1,
+    "options": [],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "queue",
+    "description": "Inspect pending replies or queue a separate turn without steering current work.",
+    "type": 1,
+    "options": [
+      {
+        "type": 4,
+        "name": "drop",
+        "description": "…",
+        "required": false,
+        "min_value": 1
+      },
+      {
+        "type": 5,
+        "name": "resume",
+        "description": "…",
+        "required": false
+      },
+      {
+        "type": 3,
+        "name": "prompt",
+        "description": "Run this as a separate turn after current work, or immediately if idle.",
+        "required": false
+      },
+      {
+        "type": 4,
+        "name": "page",
+        "description": "…",
+        "required": false,
+        "min_value": 1
+      },
+      {
+        "type": 5,
+        "name": "flush",
+        "description": "Send all pending replies into the live Codex turn in order, or resume if idle.",
+        "required": false
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "redirect",
+    "description": "Stop this turn, discard queued messages and send a replacement prompt.",
+    "type": 1,
+    "options": [
+      {
+        "type": 3,
+        "name": "prompt",
+        "description": "…",
+        "required": true
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "diff",
+    "description": "Show Git branch and changed files without using a model.",
+    "type": 1,
+    "options": [],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "resend",
+    "description": "Resend the last answer and linked files without running an agent.",
+    "type": 1,
+    "options": [],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "status",
+    "description": "Show this conversation’s current state.",
+    "type": 1,
+    "options": [],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "context",
+    "description": "Inspect this thread’s context or browse linked sessions from the private parent.",
+    "type": 1,
+    "options": [
+      {
+        "type": 4,
+        "name": "page",
+        "description": "…",
+        "required": false,
+        "min_value": 1
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "usage",
+    "description": "Check Codex limits and API grant, or configure hourly reports.",
+    "type": 1,
+    "options": [
+      {
+        "type": 5,
+        "name": "hourly",
+        "description": "Enable or disable hourly usage and health posts. Omit to keep your setting.",
+        "required": false
+      },
+      {
+        "type": 10,
+        "name": "api_balance",
+        "description": "Remaining promotional API balance in USD from Credit grants. Pair with renews.",
+        "required": false
+      },
+      {
+        "type": 3,
+        "name": "renews",
+        "description": "Expected renewal date from billing, YYYY-MM-DD. Pair with api_balance.",
+        "required": false
+      },
+      {
+        "type": 5,
+        "name": "clear_api",
+        "description": "Remove the saved API grant and renewal date.",
+        "required": false
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "stop",
+    "description": "Cancel active and queued requests in this thread.",
+    "type": 1,
+    "options": [],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "close",
+    "description": "End this session, cancel scheduled work and archive the thread.",
+    "type": 1,
+    "options": [],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "reset",
+    "description": "Start fresh and clear the schedule, staged files and any undelivered answer.",
+    "type": 1,
+    "options": [],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "health",
+    "description": "Show system resources, latency, releases, uptime, recovery and queue depth.",
+    "type": 1,
+    "options": [
+      {
+        "type": 4,
+        "name": "hours",
+        "description": "Latency and peak memory window in hours (1 to 24).",
+        "required": false,
+        "min_value": 1,
+        "max_value": 24
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "recover",
+    "description": "Check all linked threads for missed replies and retry unavailable queues.",
+    "type": 1,
+    "options": [],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "gpu",
+    "description": "Test CUDA inside the ordinary Codex shell.",
+    "type": 1,
+    "options": [],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "awake",
+    "description": "Prevent idle sleep only while agents work. Omit enabled to check status.",
+    "type": 1,
+    "options": [
+      {
+        "type": 5,
+        "name": "enabled",
+        "description": "…",
+        "required": false
+      },
+      {
+        "type": 5,
+        "name": "test",
+        "description": "Briefly request and release a sleep block to verify this host.",
+        "required": false
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "restart",
+    "description": "Restart the current release after active turns finish.",
+    "type": 1,
+    "options": [
+      {
+        "type": 5,
+        "name": "force",
+        "description": "Interrupt active turns now. Already completed edits remain.",
+        "required": false
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "update",
+    "description": "Wait for active turns, test a snapshot and deploy it with automatic rollback.",
+    "type": 1,
+    "options": [
+      {
+        "type": 3,
+        "name": "source",
+        "description": "github fetches origin/main. local deploys the checkout including uncommitted edits.",
+        "required": false,
+        "choices": [
+          {
+            "name": "github",
+            "value": "github"
+          },
+          {
+            "name": "local",
+            "value": "local"
+          }
+        ]
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "rollback",
+    "description": "Return to the previous healthy release after active turns finish.",
+    "type": 1,
+    "options": [],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "ship",
+    "description": "Request a Nightwire edit and deploy the local checkout after the answer and tests.",
+    "type": 1,
+    "options": [
+      {
+        "type": 3,
+        "name": "prompt",
+        "description": "…",
+        "required": true
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "avatar",
+    "description": "Preview or change the Nightwire bot avatar across all servers.",
+    "type": 1,
+    "options": [
+      {
+        "type": 3,
+        "name": "style",
+        "description": "Choose a built-in icon. An uploaded image overrides this choice.",
+        "required": false,
+        "choices": [
+          {
+            "name": "nightwire",
+            "value": "nightwire"
+          },
+          {
+            "name": "aurora",
+            "value": "aurora"
+          },
+          {
+            "name": "sunset",
+            "value": "sunset"
+          }
+        ]
+      },
+      {
+        "type": 11,
+        "name": "image",
+        "description": "Optional square PNG or JPEG up to 4 MiB. This becomes public if applied.",
+        "required": false
+      },
+      {
+        "type": 5,
+        "name": "apply",
+        "description": "False previews privately. True changes the bot profile everywhere.",
+        "required": false
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
+    "name": "help",
+    "description": "Browse Nightwire commands and examples privately.",
+    "type": 1,
+    "options": [
+      {
+        "type": 3,
+        "name": "topic",
+        "description": "Search by command or keyword, such as status, effort, queue or audio.",
+        "required": false,
+        "autocomplete": true
+      }
+    ],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  }
+]

@@ -3,7 +3,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::Path,
-    process::Stdio,
     sync::LazyLock,
 };
 fn role(name: &str) -> Result<&'static str> {
@@ -222,36 +221,7 @@ fn release_session(
         "Fresh session. Schedule, staged files and saved answer cleared. Thread history remains visible.".into()
     })
 }
-// Only Koji and Claude use the compatibility reader (including DPAPI decryption).
-fn other(args: &[&str]) -> Result<Value> {
-    let root = koji::release()?;
-    let mut cmd = std::process::Command::new(root.join(".venv/Scripts/python.exe"));
-    koji::clean(&mut cmd)?;
-    cmd.current_dir(root)
-        .args([
-            "-I",
-            "-B",
-            "-X",
-            "utf8",
-            "-c",
-            r#"import sys,json,os
-sys.path.insert(0,os.getcwd())
-if len(sys.argv)==2:
-    from nightwire.history import _scan
-    print(json.dumps([[s.id,s.cwd.name] for s in _scan(sys.argv[1],None,None)]))
-else:
-    from nightwire.usage import context_line
-    print(json.dumps(context_line(*sys.argv[1:])))"#,
-        ])
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let job = nightwire_jobs::Job::new()?;
-    let out = job.spawn(&mut cmd)?.wait_with_output()?;
-    ensure!(out.status.success());
-    Ok(serde_json::from_slice(&out.stdout)?)
-}
+use crate::providers::other;
 fn files() -> Result<Vec<(std::time::SystemTime, String, PathBuf)>> {
     let mut dirs = vec![history::home()?.join("sessions")];
     for length in [4, 2, 2] {

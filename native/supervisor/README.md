@@ -1,35 +1,29 @@
 # Windows supervisor
 
-The native supervisor replaces the resident Python watchdog, supervisor and worker job wrapper. It runs either a native executable or an existing Python release. It does not install itself or change the scheduled task. Run these checks from the repository root with Rust stable, MSVC build tools and a Python virtual environment.
+Nightwire uses a Windows logon task, a Rust supervisor and an independent Rust Discord worker. The supervisor locks the profile and places its worker in a kill-on-close Windows Job Object. A second supervisor cannot operate on the same profile. If the supervisor terminates, Windows closes that worker tree. Task Scheduler handles recovery of the supervisor itself.
+
+## Installation
+
+Use the main Windows installer for normal deployment. The low-level command below requires an existing private profile and a stopped service. The package directory must contain `nightwire.exe`, `nightwire-supervisor.exe` and `nightwire/koji_bridge.py`. The Koji bridge is copied as data. Building, verifying, installing and supervising a release require no Python runtime.
 
 ~~~powershell
-cargo build --manifest-path native/Cargo.toml --locked --release -p nightwire-supervisor
-cargo test --manifest-path native/Cargo.toml --locked -p nightwire-supervisor
-.\.venv\Scripts\python.exe native\supervisor\tests\bridge.py
-~~~
-
-The native test compiles a temporary stand-in worker. It exercises an offline exit, a crash, startup, restart and cooperative shutdown. The bridge tests create disposable releases and verify build rejection, rejection of a damaged native executable, direct native launch, rollback to a Python release and notice acknowledgement. These tests run without a bot token.
-
-## Invocation
-
-Use a separate private configuration directory and bot for trials. A live worker connects to Discord. The following example assumes the native worker is already built and the trial configuration has been provisioned.
-
-~~~powershell
+$cfg = Join-Path $env:LOCALAPPDATA 'Nightwire\config.toml'
 $source = (Get-Location).Path
-$cfg = Join-Path $env:LOCALAPPDATA 'NightwireTrial\config.toml'
-.\native\target\release\nightwire-supervisor.exe --source $source --config $cfg --worker .\native\target\release\nightwire.exe
+& $launcher --source $source --config $cfg --install $package
 ~~~
 
-The supervisor holds the same exclusive runtime/supervisor.lock used by the Python supervisor. To stop a trial from a second shell, create the runtime/stop marker under its configuration directory. It requests a graceful worker shutdown, allows 15 seconds for cleanup, then drops the Windows Job Object. The next supervisor launch removes the marker. Windows also terminates the worker tree if the supervisor dies. Restarting the supervisor process itself requires an external policy such as Task Scheduler's restart-on-failure setting.
+The launcher should be outside the Cargo target directory. Installation writes a verified release into the private profile and atomically updates `runtime/state.json`. When migrating from an older installation, the original state is saved in `runtime/state.before-native.json`. The first native rollback target is an independent copy of the installed baseline if there was no previous native release. The supervisor passes the old release identity to the first worker for inbox continuity.
 
-The worker receives --config PATH, NIGHTWIRE_SOURCE, NIGHTWIRE_RELEASE and a unique NIGHTWIRE_CONTROL directory. It signals ready, waits for accepted after three seconds of probation and observes stop. A missing ready signal times out after 90 seconds. Offline exit 76 retries with exponential delays capped at 60 seconds. Other failures consume a five-crash budget. Accepted exit 75 requires a valid request.json with an allowed action and positive Discord IDs. Events use epoch seconds in runtime/supervisor-native.log, rotated at 5 MiB with one backup. Raw child output is discarded.
+## Updates
 
-## Compatibility and limits
+The scheduled task runs the same supervisor command without `--install`. A local update copies the working tree’s native build inputs and Koji bridge into a temporary directory. A GitHub update validates the official origin, checks that release inputs are clean, fetches main, and rejects non-fast-forward history against local HEAD and the previous tracking ref. It reads Git objects without replacing checkout files. Both paths build and test the locked workspace, reuse the checkout’s Cargo cache, recheck source bytes, and publish only the worker, supervisor, bridge and SHA-256 manifest. The fixed launcher forwards to the verified supervisor from the current release at the next service start if the binary changed.
 
-Native executable mode uses runtime/native-state.json. It supports restart handoff. Automatic builds, upgrades and rollback of the Rust binaries are not implemented. Replace those executables while stopped.
+For a standalone rehearsal pass `--stage local` or `--stage remote` instead of `--install`, using a disposable config path. This stages a release without changing the active release pointer or connecting to Discord. A remote rehearsal updates the tracking ref. The log is `runtime/supervisor-native.log` beside that config.
 
-Omitting --worker selects an existing profile with runtime/state.json, runtime/launcher and runtime/releases. This mode keeps the existing restart, update, local and rollback control protocol. For local or GitHub updates the supervisor invokes the frozen Python release builder once from the checkout virtual environment. During that build the worker stays offline. Candidate startup failure restores the recorded current release. The Rust supervisor preserves the legacy history field but does not prune old releases. For releases containing native_boot.py or native_build.py, the supervisor starts a short-lived Python process from the release to check the configuration, file permissions and worker hash. A missing or invalid worker fails startup. After verification exits, the supervisor launches nightwire.exe directly from the release directory with the original control and release variables. No Python process waits for this worker. Rollback to an older Python-only release uses that release?s original Python entry point. Each worker handles its own Discord notices.
+## Recovery
 
-## Local benchmark
+The worker signals ready and waits for three seconds of probation before accepting work. A candidate that fails startup returns to the previous release. Startup has a 90-second deadline. Offline exits retry with backoff while repeated crashes can activate the previous release. The worker requests restart, update or rollback by writing an approved action and returning exit code 75. The supervisor accepts no paths or commands from the request.
 
-Two short Windows runs used an optimized supervisor and a temporary compiled worker waiting for stop. Ten samples at 250 ms intervals after acceptance gave median supervisor private committed memory of 0.68-0.71 MiB and working set of 4.80-5.10 MiB. These figures exclude the worker and console hosts. The second run also showed a console host for the supervisor using 1.15 MiB private and 6.91 MiB resident. This measures idle supervision only.
+The runtime stop marker signals cooperative shutdown. The supervisor waits up to 15 seconds before closing the job. `--worker EXE` is for disposable standalone tests only and omits update support.
+
+Run the supervisor tests from the checkout with `cargo test --manifest-path native/Cargo.toml --locked --release -p nightwire-supervisor`. They cover profile locking, activation, rollback, migration, corrupted releases, Git snapshots, a miniature Cargo deployment and lifecycle recovery with a stub worker.

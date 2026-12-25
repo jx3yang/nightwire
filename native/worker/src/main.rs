@@ -4,9 +4,12 @@ mod commands;
 mod koji;
 mod maintenance;
 mod output;
+mod providers;
 mod queue;
 mod recovery;
 mod schedule;
+mod service;
+mod setup;
 mod workflow;
 use std::sync::atomic::{AtomicBool, Ordering};
 mod discord;
@@ -310,7 +313,7 @@ impl App {
                 if env::var_os("NIGHTWIRE_NATIVE_SUPERVISOR").is_some() {
                     "Rust"
                 } else {
-                    "Python"
+                    "standalone"
                 },
                 self.release(),
                 self.health(option(v, "hours").as_u64().unwrap_or(1).clamp(1, 24) as u32)?
@@ -551,7 +554,7 @@ fn epoch() -> i64 {
         .as_secs() as i64
 }
 async fn connect(config: &std::path::Path, s: &Store) -> Result<Discord> {
-    let token = fs::read_to_string(config.with_file_name("token"))?
+    let token = admin::private_read(&config.with_file_name("token"))?
         .trim()
         .to_owned();
     let http = reqwest::Client::builder()
@@ -654,25 +657,8 @@ async fn serve(config: PathBuf) -> Result<()> {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
                 recovery::activate(&app.store)?;
-                if env::var_os("NIGHTWIRE_NATIVE_SUPERVISOR").is_none()
-                    && env::var_os("NIGHTWIRE_TRIAL").is_some()
-                    && let Ok(data) = fs::read(control.join("notice.json"))
-                    && let Ok(notice) = serde_json::from_slice::<Value>(&data)
-                    && matches!(notice["action"].as_str(), Some("local" | "update"))
-                    && notice["outcome"] == "success"
-                    && let Ok(source) = env::var("NIGHTWIRE_SOURCE")
-                    && admin::helper(
-                        &app.store,
-                        &app.store.parent,
-                        "transfer",
-                        json!({"source":source}),
-                    )
-                    .await
-                    .as_deref()
-                    .ok()
-                        == Some("ready")
-                {
-                    return Ok(());
+                if let Some(runtime) = control.parent() {
+                    let _ = fs::write(runtime.join("native-online"), app.release());
                 }
                 log_event("Gateway ready");
                 sample.reset_immediately();
@@ -739,6 +725,20 @@ async fn serve(config: PathBuf) -> Result<()> {
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
     let args: Vec<_> = env::args_os().collect();
+    if args.len() == 2 {
+        if let Err(e) = service::run(&args[1].to_string_lossy()).await {
+            eprintln!(
+                "Nightwire command failed: {}",
+                if e.is::<reqwest::Error>() {
+                    "Discord connection failed".into()
+                } else {
+                    e.to_string()
+                }
+            );
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.len() != 3 {
         eprintln!(
             "Usage: nightwire --check CONFIG, --preflight CONFIG or supervised --config CONFIG"

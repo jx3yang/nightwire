@@ -1,5 +1,6 @@
 //! Resident Windows supervisor. A worker and all its tools share one kill-on-close job.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
+mod releases;
 use nightwire_jobs::Job;
 use serde_json::{Value, json};
 use std::{
@@ -81,13 +82,31 @@ struct Exit {
     uptime: Duration,
 }
 
+enum Action {
+    Run,
+    Install(PathBuf),
+    Stage(&'static str),
+}
 impl App {
-    fn parse() -> io::Result<Self> {
+    fn parse() -> io::Result<(Self, Action)> {
+        let mut action = Action::Run;
         let (mut config, mut source, mut worker) = (None, None, None);
         let mut args = env::args_os().skip(1);
         while let Some(flag) = args.next() {
-            let path = std::path::absolute(args.next().ok_or_else(invalid)?)?;
+            let value = args.next().ok_or_else(invalid)?;
+            if flag == "--stage" && matches!(action, Action::Run) {
+                action = Action::Stage(match value.to_str() {
+                    Some("local") => "local",
+                    Some("remote") => "remote",
+                    _ => return Err(invalid()),
+                });
+                continue;
+            }
+            let path = std::path::absolute(value)?;
             match flag.to_str() {
+                Some("--install") if path.is_dir() && matches!(action, Action::Run) => {
+                    action = Action::Install(path)
+                }
                 Some("--config") if path.is_file() => config = Some(path),
                 Some("--source") if path.is_dir() => source = Some(path),
                 Some("--worker") if path.is_file() => worker = Some(path),
@@ -96,12 +115,15 @@ impl App {
         }
         let config = config.ok_or_else(invalid)?;
         let runtime = config.parent().ok_or_else(invalid)?.join("runtime");
-        Ok(Self {
-            config,
-            runtime,
-            source: source.ok_or_else(invalid)?,
-            worker,
-        })
+        Ok((
+            Self {
+                config,
+                runtime,
+                source: source.ok_or_else(invalid)?,
+                worker,
+            },
+            action,
+        ))
     }
 
     fn log(&self, message: &str) {
@@ -134,21 +156,6 @@ impl App {
         Ok(())
     }
 
-    fn release(&self, name: &Value) -> io::Result<PathBuf> {
-        let name = name.as_str().ok_or_else(invalid)?;
-        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
-            return Err(invalid());
-        }
-        let root = self.runtime.join("releases").join(name);
-        if fs::symlink_metadata(&root)?.file_attributes() & 0x400 != 0
-            || !root.join("nightwire/__main__.py").is_file()
-            || !root.join(".venv/Scripts/python.exe").is_file()
-        {
-            return Err(invalid());
-        }
-        Ok(root)
-    }
-
     fn stopped(&self) -> bool {
         self.runtime.join("stop").exists()
     }
@@ -158,122 +165,6 @@ impl App {
         while !self.stopped() && start.elapsed() < Duration::from_secs(seconds) {
             sleep(POLL);
         }
-    }
-
-    // Keep the tested, frozen snapshot builder out of the resident process.
-    fn build(&self, mode: &str) -> io::Result<Value> {
-        let launcher = self.runtime.join("launcher");
-        let scratch = Builder::new().prefix("build-").tempdir_in(&self.runtime)?;
-        let result = scratch.path().join("target.json");
-        let mut cmd = command(&self.source.join(".venv/Scripts/python.exe"), &launcher);
-        cmd.args([
-            "-I",
-            "-B",
-            "-X",
-            "utf8",
-            "-c",
-            r#"
-import sys, json
-from pathlib import Path
-sys.path.insert(0, str(Path.cwd()))
-from releases import build
-target = build(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])
-Path(sys.argv[4]).write_text(json.dumps(target.name))
-"#,
-        ])
-        .arg(&self.source)
-        .arg(self.runtime.join("releases"))
-        .arg(mode)
-        .arg(&result);
-        let job = Job::new()?;
-        let mut child = job.spawn(&mut cmd)?;
-        loop {
-            if let Some(status) = child.try_wait()? {
-                if !status.success() {
-                    return Err(Error::other("build failed"));
-                }
-                let target = read(&result)?;
-                self.release(&target)?;
-                return Ok(target);
-            }
-            if self.stopped() {
-                return Err(ErrorKind::Interrupted.into());
-            }
-            sleep(POLL);
-        }
-    }
-
-    // A staged release with a native manifest must pass the same package and
-    // profile checks as the legacy handoff. Verification runs in the release's
-    // venv, exits before gateway startup, and never provides a free-form command.
-    fn release_command(&self, root: &Path, control: &Path) -> io::Result<Command> {
-        let python = root.join(".venv/Scripts/python.exe");
-        if root.join("nightwire/native_boot.py").try_exists()?
-            || root.join("nightwire/native_build.py").try_exists()?
-        {
-            let mut preflight = command(&python, root);
-            let result = control.join("worker.json");
-            preflight
-                .args([
-                    "-I",
-                    "-B",
-                    "-X",
-                    "utf8",
-                    "-c",
-                    r#"
-import json, sys
-from pathlib import Path
-release = Path.cwd()
-sys.path.insert(0, str(release))
-from nightwire import config, private, native_boot
-from nightwire.native_build import BINARY_SHA256, SOURCE_SHA256
-source = Path(sys.argv[1]).resolve(strict=True)
-profile = Path(sys.argv[2])
-config.load(profile)
-for name in ('token', 'sessions.sqlite'):
-    if not private.is_private(profile.with_name(name)):
-        raise ValueError('Unsafe or missing local state.')
-worker = native_boot.select_worker(source, release, SOURCE_SHA256, BINARY_SHA256)
-if worker is None or worker != release / 'nightwire.exe':
-    raise ValueError('Missing native worker.')
-Path(sys.argv[3]).write_text(json.dumps(worker.name))
-"#,
-                ])
-                .arg(&self.source)
-                .arg(&self.config)
-                .arg(&result);
-            let job = Job::new()?;
-            let mut child = job.spawn(&mut preflight)?;
-            let start = Instant::now();
-            loop {
-                if self.stopped() {
-                    return Err(ErrorKind::Interrupted.into());
-                }
-                if let Some(status) = child.try_wait()? {
-                    if !status.success() || read(&result)? != "nightwire.exe" {
-                        return Err(Error::other("Native worker verification failed"));
-                    }
-                    break;
-                }
-                if start.elapsed() >= STARTUP {
-                    return Err(ErrorKind::TimedOut.into());
-                }
-                sleep(POLL);
-            }
-            let worker = root.join("nightwire.exe");
-            let meta = fs::symlink_metadata(&worker)?;
-            if !meta.is_file() || meta.file_attributes() & 0x400 != 0 {
-                return Err(invalid());
-            }
-            self.log("Verified native worker");
-            return Ok(command(&worker, root));
-        }
-        let mut cmd = command(&python, root);
-        cmd.args(["-m", "nightwire", "run"])
-            .env("PYTHONUTF8", "1")
-            .env("PYTHONNOUSERSITE", "1")
-            .env("PYTHONDONTWRITEBYTECODE", "1");
-        Ok(cmd)
     }
 
     fn boot(&self, state: &mut Value, target: &Value, notice: &Value) -> io::Result<Exit> {
@@ -288,7 +179,10 @@ Path(sys.argv[3]).write_text(json.dumps(worker.name))
             command(worker, &self.source)
         } else {
             let root = self.release(target)?;
-            let mut cmd = self.release_command(&root, control)?;
+            let mut cmd = command(&root.join("nightwire.exe"), &root);
+            if let Some(prior) = state["migrated_from"].as_str() {
+                cmd.env("NIGHTWIRE_MIGRATED_FROM", prior);
+            }
             if let Some(prior) = state[if trial { "current" } else { "previous" }].as_str() {
                 cmd.env("NIGHTWIRE_PREVIOUS", prior);
             }
@@ -352,6 +246,7 @@ Path(sys.argv[3]).write_text(json.dumps(worker.name))
                             state["current"] = target.clone();
                         }
                         state["pending"] = notice.clone();
+                        state.as_object_mut().unwrap().remove("migrated_from");
                         self.save(state)?;
                         File::create(control.join("accepted"))?;
                         self.log("Worker accepted");
@@ -414,30 +309,7 @@ Path(sys.argv[3]).write_text(json.dumps(worker.name))
         if fs::symlink_metadata(&self.runtime)?.file_attributes() & 0x400 != 0 {
             return Err(invalid());
         }
-        let _lock = match lock(&self.runtime) {
-            Ok(lock) => lock,
-            Err(err) => {
-                let Ok(nonce) = fs::read_to_string(self.runtime.join("transfer.request")) else {
-                    return Err(err);
-                };
-                if nonce.len() != 32 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
-                    return Err(err);
-                }
-                let state = read(&self.state_path())?;
-                self.release(&state["current"])?;
-                fs::write(self.runtime.join("transfer.ack"), nonce)?;
-                let start = Instant::now();
-                loop {
-                    if start.elapsed() > Duration::from_secs(60) {
-                        return Err(err);
-                    }
-                    sleep(POLL);
-                    if let Ok(guard) = lock(&self.runtime) {
-                        break guard;
-                    }
-                }
-            }
-        };
+        let _lock = lock(&self.runtime)?;
         if self.stopped() {
             fs::remove_file(self.runtime.join("stop"))?;
         }
@@ -521,9 +393,14 @@ Path(sys.argv[3]).write_text(json.dumps(worker.name))
 }
 
 fn main() {
-    if let Err(e) = App::parse().and_then(|app| app.run()) {
+    if let Err(e) = App::parse().and_then(|(app, action)| match action {
+        Action::Install(dir) => app.install(&dir),
+        Action::Stage(mode) => app.stage(mode),
+        Action::Run if app.delegate()? => Ok(()),
+        Action::Run => app.run(),
+    }) {
         eprintln!(
-            "Supervisor failed ({:?}). Check --source DIR --config PATH [--worker EXE] and the runtime lock.",
+            "Supervisor failed ({:?}). Check --source DIR --config PATH [--worker EXE | --install DIR | --stage local/remote] and the runtime lock.",
             e.kind()
         );
         std::process::exit(1);

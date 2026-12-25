@@ -1,30 +1,33 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use std::io::Write;
-use std::process::Stdio;
+
+mod credits;
+mod help;
+mod permissions;
+mod private;
+mod tools;
+pub use private::private_read;
 
 pub async fn helper(s: &Store, tid: &str, cmd: &str, opts: Value) -> Result<String> {
-    let data = json!({"config":s.file.with_file_name("config.toml"),"tid":tid,"command":cmd,"options":opts});
-    tokio::task::spawn_blocking(move || {
-        let dir = koji::release()?;
-        let mut c = std::process::Command::new(dir.join(".venv/Scripts/python.exe"));
-        koji::clean(&mut c)?;
-        c.current_dir(dir)
-            .args(["-B", "-X", "utf8", "-m", "nightwire.native_admin"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let job = nightwire_jobs::Job::new()?;
-        let mut p = job.spawn(&mut c)?;
-        p.stdin
-            .take()
-            .context("stdin")?
-            .write_all(&serde_json::to_vec(&data)?)?;
-        let out = p.wait_with_output()?;
-        ensure!(out.status.success());
-        Ok(serde_json::from_slice(&out.stdout)?)
-    })
-    .await?
+    match cmd {
+        "help" | "topics" => Ok(help::render(
+            opts["topic"].as_str().unwrap_or(""),
+            cmd == "topics",
+        )),
+        "credits" => credits::line(s, &opts).await,
+        "gpu" => Ok(tokio::task::spawn_blocking(tools::cuda).await?),
+        "diff" => tools::diff(s, tid).await,
+        "voice" => tools::voice(s, field(&opts, "file")?.into()).await,
+        "avatar" => Ok(
+            STANDARD.encode(match opts["style"].as_str().unwrap_or("nightwire") {
+                "nightwire" => include_bytes!("admin/nightwire.png").as_slice(),
+                "aurora" => include_bytes!("admin/aurora.png").as_slice(),
+                "sunset" => include_bytes!("admin/sunset.png").as_slice(),
+                _ => anyhow::bail!("Unknown avatar"),
+            }),
+        ),
+        _ => anyhow::bail!("Unknown admin action"),
+    }
 }
 pub fn options(v: &Value) -> Value {
     let mut opts = json!({});
@@ -56,11 +59,39 @@ pub async fn stop(app: &App, tid: &str) -> Result<bool> {
 }
 pub async fn close(app: &App, tid: &str) -> Result<String> {
     stop(app, tid).await?;
-    let result = helper(&app.store, tid, "close", json!({})).await?;
-    app.store
-        .db()?
-        .execute("DELETE FROM native_answers WHERE tid=?", [tid])?;
-    Ok(result)
+
+    let mut db = app.store.db()?;
+    let tx = db.transaction()?;
+    ensure!(
+        tx.execute(
+            "DELETE FROM threads WHERE id=? AND owner=?",
+            rusqlite::params![tid, app.store.owner]
+        )? == 1
+    );
+    for table in [
+        "backlog",
+        "schedules",
+        "peers",
+        "prefs",
+        "activity",
+        "events",
+        "interactive_threads",
+        "read_only_threads",
+        "codex_modes",
+        "windows_access",
+        "codex_full_host",
+        "thread_keepalive",
+        "staged_files",
+        "undelivered",
+        "discord_cursor",
+        "discord_receipts",
+        "native_answers",
+        "native_queue",
+    ] {
+        tx.execute(&format!("DELETE FROM {table} WHERE tid=?"), [tid])?;
+    }
+    tx.commit()?;
+    Ok("Session ended. Local history preserved.".into())
 }
 pub async fn handle(app: &Arc<App>, v: &Value, tid: &str, cmd: &str) -> Result<String> {
     let opts = options(v);
@@ -143,8 +174,8 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str, cmd: &str) -> Result<S
         }
         "permissions" => {
             ensure!(tid != s.parent || opts["scope"] == "codex-default");
-            ensure!(!app.live.lock().unwrap().contains_key(tid) || opts["mode"].is_null());
-            helper(s, tid, cmd, opts).await
+            ensure!(!app.draining.load(Ordering::Acquire));
+            permissions::configure(s, tid, &opts, &app.live.lock().unwrap())
         }
         _ => helper(s, tid, cmd, opts).await,
     }

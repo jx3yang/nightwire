@@ -38,11 +38,7 @@ pub(crate) fn release() -> Result<PathBuf> {
     ]
     .into_iter()
     .flatten()
-    .find(|p| {
-        p.is_absolute()
-            && p.join(".venv/Scripts/python.exe").is_file()
-            && p.join("nightwire/koji_bridge.py").is_file()
-    })
+    .find(|p| p.is_absolute() && p.join("nightwire/koji_bridge.py").is_file())
     .context("Nightwire release missing")
 }
 
@@ -65,24 +61,9 @@ pub(crate) fn clean(cmd: &mut std::process::Command) -> Result<()> {
     Ok(())
 }
 
-// Reuse the release's metadata validation, including DPAPI decryption and cwd hash.
-pub(super) fn lookup(sid: &str, agent: &str) -> Result<PathBuf> {
-    let root = release()?;
-    let mut cmd = std::process::Command::new(root.join(".venv/Scripts/python.exe"));
-    clean(&mut cmd)?;
-    cmd.current_dir(&root).args(["-I","-B","-X","utf8","-c",
- "import os,sys;sys.path.insert(0,os.getcwd());from nightwire.history import _locate;print(_locate(sys.argv[1],sys.argv[2]).cwd)",sid,agent])
- .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let job = Job::new()?;
-    let output = job.spawn(&mut cmd)?.wait_with_output()?;
-    ensure!(output.status.success());
-    let cwd = PathBuf::from(std::str::from_utf8(&output.stdout)?.trim_end_matches(['\r', '\n']));
-    ensure!(cwd.is_absolute() && cwd.is_dir());
-    Ok(cwd)
-}
 pub fn locate(sid: &str) -> Result<PathBuf> {
     ensure!(valid(sid));
-    lookup(sid, "koji")
+    crate::providers::locate(sid, "koji")
 }
 
 fn sandbox() -> Result<Value> {
@@ -239,7 +220,13 @@ async fn converse(
 ) -> Result<()> {
     ensure!(installed() && req.session.as_deref().is_none_or(valid));
     let root = release()?;
-    let mut cmd = Process::new(root.join(".venv/Scripts/python.exe"));
+    let mut cmd = Process::new(
+        paths()
+            .iter()
+            .map(|d| d.join("python.exe"))
+            .find(|p| p.is_file())
+            .context("Koji needs Python")?,
+    );
     cmd.args(["-I", "-B", "-S", "-X", "utf8"])
         .arg(root.join("nightwire/koji_bridge.py"))
         .arg(CHECKOUT);

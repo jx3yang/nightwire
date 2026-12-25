@@ -32,17 +32,15 @@ fn release_validation_and_atomic_pending_state() {
         source: dir.into(),
         config: dir.join("config.toml"),
     };
-    let previous = dir.join("releases/old");
-    for f in [".venv/Scripts/python.exe", "nightwire/__main__.py"] {
-        let path = previous.join(f);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, "").unwrap();
-    }
-    let mut state = json!({"current":"new","previous":"old","history":{}});
+    package(dir);
+    let previous = app
+        .publish("old", dir, &dir.join("nightwire/koji_bridge.py"))
+        .unwrap();
+    let mut state = json!({"current":"new","previous":previous,"history":{}});
     let (name, notice) = app
         .prepare(&mut state, json!({"action":"rollback"}))
         .unwrap();
-    assert_eq!(name, "old");
+    assert_eq!(name, previous);
     assert_eq!(notice["outcome"], "success");
     let on_disk = read(&app.state_path()).unwrap();
     assert_eq!(on_disk["current"], "new");
@@ -79,4 +77,81 @@ fn native_lifecycle() {
     assert!(app.runtime.join("finished").exists());
     assert!(read(&app.state_path()).unwrap()["pending"].is_null());
     assert!(!dir.join("runtime/state.json").exists());
+}
+fn package(dir: &Path) {
+    fs::create_dir_all(dir.join("nightwire")).unwrap();
+    for f in [
+        "nightwire.exe",
+        "nightwire-supervisor.exe",
+        "nightwire/koji_bridge.py",
+    ] {
+        fs::write(dir.join(f), f).unwrap();
+    }
+}
+
+#[test]
+fn install_legacy_and_reject_changed_binary() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let app = App {
+        source: dir.into(),
+        config: dir.join("config.toml"),
+        runtime: dir.join("runtime"),
+        worker: None,
+    };
+    package(dir);
+    fs::create_dir(&app.runtime)?;
+    let old = json!({"current":"legacy","previous":null});
+    app.save(&old)?;
+    app.install(dir)?;
+    let state = read(&app.state_path())?;
+    assert_eq!(read(&app.runtime.join("state.before-native.json"))?, old);
+    assert_eq!(state["migrated_from"], "legacy");
+    assert_ne!(state["current"], state["previous"]);
+    let root = app.release(&state["current"])?;
+    fs::write(root.join("nightwire.exe"), "damaged")?;
+    assert!(app.release(&state["current"]).is_err());
+    app.release(&state["previous"])?;
+    Ok(())
+}
+
+#[test]
+fn build_uses_a_locked_snapshot_and_keeps_failed_tests_out_of_releases() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let app = App {
+        source: dir.into(),
+        config: dir.join("config.toml"),
+        runtime: dir.join("runtime"),
+        worker: None,
+    };
+    fs::create_dir(&app.runtime)?;
+    fs::create_dir(dir.join("nightwire"))?;
+    fs::write(dir.join("nightwire/koji_bridge.py"), b"fixture")?;
+    let native = dir.join("native");
+    fs::create_dir_all(native.join("worker/src"))?;
+    fs::write(
+        native.join("Cargo.toml"),
+        "[workspace]\nmembers=['worker']\nresolver='3'\n",
+    )?;
+    fs::write(
+        native.join("Cargo.lock"),
+        "version = 4\n[[package]]\nname='fixture'\nversion='1.0.0'\n",
+    )?;
+    fs::write(
+        native.join("worker/Cargo.toml"),
+        "[package]\nname='fixture'\nversion='1.0.0'\nedition='2024'\n[[bin]]\nname='nightwire'\npath='src/a.rs'\n[[bin]]\nname='nightwire-supervisor'\npath='src/b.rs'\n",
+    )?;
+    fs::write(native.join("worker/src/a.rs"), "fn main(){}")?;
+    fs::write(native.join("worker/src/b.rs"), "fn main(){}")?;
+    let name = app.build("local")?;
+    app.release(&name)?;
+    fs::write(
+        native.join("worker/src/a.rs"),
+        "fn main(){} #[test] fn regression(){panic!()}",
+    )?;
+    assert!(app.build("local").is_err());
+    assert_eq!(fs::read_dir(app.runtime.join("releases"))?.count(), 1);
+    app.release(&name)?;
+    Ok(())
 }

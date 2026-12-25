@@ -68,6 +68,7 @@ pub fn activate(s: &Store) -> Result<()> {
     } else {
         Some(release.clone())
     };
+    let prior = std::env::var("NIGHTWIRE_MIGRATED_FROM").ok().or(prior);
     activate_at(s, &release, prior.as_deref(), boundary)
 }
 

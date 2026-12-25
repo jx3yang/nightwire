@@ -1,5 +1,5 @@
 //! One non-interactive Claude Code stream-json turn. Follow-ups stay in the queue.
-use crate::koji::{Pipe, lookup, paths};
+use crate::koji::{Pipe, paths};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use nightwire_agent::{Access, Command, Event, Request};
@@ -29,7 +29,7 @@ fn valid(sid: &str) -> bool {
 }
 pub fn locate(sid: &str) -> Result<PathBuf> {
     ensure!(valid(sid));
-    lookup(sid, "claude")
+    crate::providers::locate(sid, "claude")
 }
 
 fn args(req: &Request) -> Result<Vec<String>> {
