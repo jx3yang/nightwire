@@ -34,7 +34,11 @@ class Steering:
         self.manager = manager
         self.tid = tid
         self.send = send
+        # The initial prompt stays durable while Discord posts the working card.
+        # It belongs to this turn, never to the queue of later instructions.
+        self.starting = manager.head(tid)
         self.eligible = {}
+        self.waiting_ids = {}
         self.receipts = {}
         self.images = ExitStack()
         self.proc = None
@@ -62,11 +66,27 @@ class Steering:
 
     def offer(self, seq, mid):
         # A forced separate turn, staged batch or recovered message forms a queue boundary.
-        if self.manager.pending_count(self.tid) != len(self.eligible) + 1:
+        reserved = int(self.starting is not None and self.manager.head(self.tid) == self.starting)
+        if self.manager.pending_count(self.tid) != reserved + len(self.eligible) + 1:
             return False
         self.eligible[seq] = mid
         self.pump()
         return not self.disabled
+
+    def flush(self):
+        """Explicitly convert waiting separate turns into ordered live requests."""
+        waiting = [seq for seq in self.manager.queues[self.tid] if seq != self.starting]
+        if not waiting:
+            return "One follow-up is awaiting Codex confirmation." if self.pending else "No pending replies."
+        for seq in waiting:
+            self.eligible.setdefault(seq, self.waiting_ids.pop(seq, None))
+        self.pump()
+        if self.disabled:
+            return "Live delivery failed. Check /queue for remaining replies."
+        status = "Waiting for your decision." if self.paused else (
+            "Waiting for Codex to connect." if self.proc is None else "Sending in order."
+        )
+        return f"Live delivery requested ({len(waiting)}). {status} Watch for Codex receipts."
 
     def pump(self):
         """Claim only the FIFO head, synchronously, before handing it to the CLI."""

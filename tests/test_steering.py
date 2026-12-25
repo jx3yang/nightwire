@@ -441,6 +441,52 @@ done()
         self.assertEqual(self.lines("starts"), ["initial"])
         self.assertIn("did not confirm", str(self.card.await_args_list))
 
+    async def test_followups_during_working_card_delivery(self):
+        from nightwire.manager import deliver
+
+        async def delayed_card(send, method, *args):
+            if method == "start":
+                await self.reply("during card")
+            await deliver(send, method, *args)
+
+        with patch("nightwire.manager.deliver", delayed_card):
+            await self.start("""
+for _ in range(2):
+    out(id=steer(),result=dict(turnId='turn'))
+wait('finish')
+done()
+""")
+            await self.reply("after card")
+            self.assertLessEqual(self.m.pending_count(4), 1)
+            await self.wait(lambda: (self.root / "received").exists() and len(self.lines("received")) == 2)
+            await self.finish()
+        self.assertEqual(self.lines("received"), ["during card", "after card"])
+        self.assertEqual(self.lines("starts"), ["initial"])
+
+    async def test_flush_waits_for_decision_then_steers_in_order(self):
+        await self.start("""
+for _ in range(2):
+    out(id=steer(),result=dict(turnId='turn'))
+wait('finish')
+done()
+""")
+        interaction = SimpleNamespace(
+            guild_id=1, user=self.owner, channel=self.thread, response=AsyncMock(),
+            edit_original_response=AsyncMock(),
+        )
+        command = self.client.tree.get_command("queue", guild=self.client.guild_scope)
+        await command.callback(interaction, prompt="separate")
+        await self.reply("second")
+        self.m.live[4].paused = True
+        await command.callback(interaction, flush=True)
+        self.assertEqual(self.m.pending_count(4), 2)
+        self.m.live[4].resume()
+        await command.callback(interaction, flush=True)
+        await self.wait(lambda: (self.root / "received").exists() and len(self.lines("received")) == 2)
+        await self.finish()
+        self.assertEqual(self.lines("received"), ["separate", "second"])
+        self.assertEqual(self.lines("starts"), ["initial"])
+
     async def test_explicit_queue_preserves_turn_boundary(self):
         await self.start("wait('finish')\ndone()")
         interaction = SimpleNamespace(

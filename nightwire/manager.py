@@ -498,9 +498,45 @@ class Manager(Backlog):
             else:
                 reason = "An earlier reply needs a separate turn"
             log.info("Queued follow-up (%s)", reason)
-            await send(f"Queued follow-up {count + 1} · {reason}. Use /queue to inspect.")
+            hint = "Use /queue to inspect."
+            if live and not live.disabled:
+                if live.starting is not None:
+                    count -= 1
+                live.waiting_ids[seq] = mid
+                hint = "Use /queue flush:True to send all waiting replies to this turn."
+            await send(f"Queued follow-up {count + 1} · {reason}. {hint}")
         else:
             self._spawn(thread_id, row)
+
+    def flush_queue(self, tid):
+        self._validate(tid)
+        task = self.tasks.get(tid)
+        if self.closed or self.draining or (task and task.cancelling()):
+            raise UserError("Wait for the stop or restart to finish. Pending replies are unchanged.")
+        if not task:
+            return self.resume_queue(tid)
+        live = self.live.get(tid)
+        if not live or live.disabled or tid not in self.queues or tid in self.terminating:
+            raise UserError("No live Codex turn available. Pending replies are unchanged.")
+        return live.flush()
+
+    def _spawn(self, tid, row):
+        super()._spawn(tid, row)
+        # A second Discord message can arrive before the drain task starts.
+        self._open_live(tid, row, self.prefs(tid))
+
+    def _open_live(self, tid, row, prefs):
+        if row["agent"] == "codex" and prefs["strategy"] == "solo" and self.config.codex_steering:
+            seq = self.head(tid)
+            live = self.live.get(tid)
+            if live and live.starting == seq:
+                return
+            live = self.live[tid] = Steering(self, tid, self.queues[tid][seq])
+            # Do not add instructions before the owner sees the write prompt.
+            live.paused = bool(
+                row["writable"] and prefs["persona"] not in ("reviewer", "architect")
+                and self.permission_mode(row) == "ask"
+            )
 
     def _cleanup(self, thread_id, task):
         if self.tasks.get(thread_id) is task:
@@ -707,14 +743,7 @@ class Manager(Backlog):
                 mode = self.access_label(row) if writable else "read-only"
                 if hasattr(type(send), "identity"):
                     send.identity(row["agent"], prefs["strategy"], row["cwd"])
-                if (
-                    row["agent"] == "codex"
-                    and prefs["strategy"] == "solo"
-                    and self.config.codex_steering
-                ):
-                    self.live[tid] = Steering(self, tid, send)
-                    # Do not add instructions before the owner sees the write prompt.
-                    self.live[tid].paused = bool(writable and self.permission_mode(row) == "ask")
+                self._open_live(tid, row, prefs)
                 try:
                     await deliver(
                         send,
@@ -732,6 +761,8 @@ class Manager(Backlog):
                     await deliver(send, "stop")
                     continue
                 prompt, send = self._take(tid)
+                if tid in self.live:
+                    self.live[tid].starting = None
                 in_flight = True
                 session, answer = await self._turn(row, prompt, session, send)
                 self.live.pop(tid, None)

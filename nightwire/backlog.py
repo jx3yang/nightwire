@@ -259,6 +259,7 @@ class Backlog(State):
         self.queues.get(tid, {}).pop(row[0], None)
         if tid in self.live:
             self.live[tid].eligible.pop(row[0], None)
+            self.live[tid].waiting_ids.pop(row[0], None)
         if tid not in self.tasks and not self.pending_count(tid):
             self.queues.pop(tid, None)
             self.record(tid, "Idle")

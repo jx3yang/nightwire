@@ -151,6 +151,7 @@ In a solo Codex thread, send text or up to 10 files together while work is runni
 Live steering is enabled by default for solo Codex. To disable it, set `codex_steering = false` at the top of config.toml and restart.
 
 - Use `/queue prompt:Run the full test suite afterwards` to request a separate turn. It starts immediately if idle.
+- Use `/queue flush:True` to send **all** waiting replies, including separate turns, into the current solo Codex turn in order. It waits for any pending decision. Watch for acceptance receipts. If idle, it resumes the queue as normal turns. It never repeats a claimed prompt.
 - Use `/redirect` to cancel and replace active work. This clears pending replies.
 - Text and files sent while a decision is open wait in the queue. Once you answer the questions and approve any requested edits, Nightwire sends those replies to the continuing Codex turn in order. Text never counts as approval. If you decline writes, check `/queue` for held replies.
 - Staged `!send` batches containing non-image files, recovered messages, replies during maintenance, Claude turns and multi-agent workflows use the queue. Subsequent messages respect an existing queue boundary.

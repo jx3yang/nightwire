@@ -641,7 +641,8 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         description="Inspect pending replies or queue a separate turn without steering current work.",
     )
     @app_commands.describe(
-        prompt="Run this as a separate turn after current work, or immediately if idle."
+        prompt="Run this as a separate turn after current work, or immediately if idle.",
+        flush="Send all pending replies into the live Codex turn in order, or resume if idle.",
     )
     async def queue(
         interaction: discord.Interaction,
@@ -649,10 +650,16 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         resume: bool = False,
         prompt: str | None = None,
         page: app_commands.Range[int, 1, None] = 1,
+        flush: bool = False,
     ):
         if await begin(interaction):
             tid = interaction.channel.id
             manager._thread(tid)
+            if flush:
+                if prompt is not None or drop is not None or resume:
+                    raise UserError("Use flush on its own.")
+                await interaction.edit_original_response(content=manager.flush_queue(tid))
+                return
             if prompt is not None:
                 if drop is not None or resume:
                     raise UserError("Choose only one of prompt, drop or resume.")
