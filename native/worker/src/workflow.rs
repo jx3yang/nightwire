@@ -8,9 +8,22 @@ type Turn = std::result::Result<(), String>;
 pub type Decisions = Mutex<HashMap<String, (String, oneshot::Sender<bool>)>>;
 pub async fn approve(app: &App, tid: &str, req: &Request, rx: &mut Input) -> Result<bool> {
     app.api.check(&app.store, tid).await?;
+    let preview = req.prompt.chars().take(500).collect::<String>();
+    app.api.send(&app.store,tid,&format!("**Waiting for your decision**\n{}\nAllow the agent to run commands and edit this workspace for this turn?\n\nTask preview · {preview}",card::summary(req,true)),false).await?;
+    let alert = app.store.alerts(tid)?;
+    let prefix = if alert {
+        format!("<@{}> ", app.store.owner)
+    } else {
+        String::new()
+    };
+    let users = if alert {
+        vec![&app.store.owner]
+    } else {
+        vec![]
+    };
     let msg=app.api.api(Method::POST,&format!("channels/{tid}/messages"),json!({
- "content":format!("Allow {:?} for this turn in `{}`?\n{}",req.access,req.cwd.display(),req.prompt.chars().take(500).collect::<String>()),
- "allowed_mentions":{"parse":[]},
+ "content":format!("{prefix}Choose below to continue, or use /stop to cancel."),
+ "allowed_mentions":{"parse":[],"users":users},
  "components":[{"type":1,"components":[{"type":2,"custom_id":"approve","label":"Allow once","style":1},{"type":2,"custom_id":"deny","label":"Deny","style":4}]}]
  })).await?;
     let id = field(&msg, "id")?.to_owned();
@@ -22,14 +35,14 @@ pub async fn approve(app: &App, tid: &str, req: &Request, rx: &mut Input) -> Res
     let mut pending = vec![];
     let allowed = loop {
         tokio::select! {
-        r=&mut answer=>break r.unwrap_or(false),
+        r=&mut answer=>break r.ok(),
         cmd=rx.recv()=>match cmd{
         Some(Command::Steer(text))=>{let db=app.store.db()?;
         db.execute("INSERT INTO native_queue(tid,owner,prompt) VALUES(?,?,?)",rusqlite::params![tid,app.store.owner,text])?;
         pending.push(db.last_insert_rowid());drop(db);
         let _=app.api.send(&app.store,tid,"Follow-up saved. I’ll forward it if you approve.",false).await;}
         Some(Command::Images(..))=>app.api.send(&app.store,tid,"Please resend the attachment after the decision.",false).await?,
-        _=>break false
+        _=>break None
         }
         }
     };
@@ -39,9 +52,10 @@ pub async fn approve(app: &App, tid: &str, req: &Request, rx: &mut Input) -> Res
         .api(
             Method::PATCH,
             &format!("channels/{tid}/messages/{id}"),
-            json!({"content":if allowed{"Allowed once."}else{"Cancelled."},"components":[]}),
+            json!({"content":match allowed {Some(true)=>"Selected · Allow once",Some(false)=>"Selected · Deny",None=>"Closed without approval."},"components":[]}),
         )
         .await;
+    let allowed = allowed.unwrap_or(false);
     if allowed {
         let db = app.store.db()?;
         let live = app.live.lock().unwrap();
@@ -106,6 +120,9 @@ async fn collect(
         while let Some(event) = events.recv().await {
             match event {
                 Event::Session(id) if peer => sid = Some(id),
+                Event::Commentary(text) if peer => {
+                    let _ = tx.send(Event::PeerCommentary(agent.into(), text));
+                }
                 Event::Answer(body) => answer = Some(body),
                 Event::Stopped => {}
                 e => {
@@ -201,4 +218,131 @@ pub fn launch(
             }
         }
     }))
+}
+
+pub type Choices = Mutex<HashMap<String, (String, usize, oneshot::Sender<usize>)>>;
+
+fn buttons(options: &[String]) -> Vec<Value> {
+    let numbered = options
+        .iter()
+        .any(|s| s.trim().is_empty() || s.contains(['\r', '\n']) || s.encode_utf16().count() > 80);
+    options.chunks(5).enumerate().map(|(row,group)|{
+        let controls=group.iter().enumerate().map(|(col,option)|{
+            let n=row*5+col;
+            let label=if numbered{(n+1).to_string()}else{option.clone()};
+            json!({"type":2,"style":if option=="Deny"{4}else{1},"custom_id":format!("choice:{n}"),"label":label})
+        }).collect::<Vec<_>>();
+        json!({"type":1,"components":controls})
+    }).collect()
+}
+
+pub async fn choice(
+    app: &Arc<App>,
+    tid: &str,
+    question: &str,
+    options: Vec<String>,
+    mut answer: oneshot::Sender<String>,
+) -> Result<()> {
+    if answer.is_closed() {
+        return Ok(());
+    }
+    ensure!((1..=25).contains(&options.len()));
+    app.api
+        .send(
+            &app.store,
+            tid,
+            &format!("**Waiting for your decision**\n{question}"),
+            false,
+        )
+        .await?;
+    let alert = app.store.alerts(tid)?;
+    let prefix = if alert {
+        format!("<@{}> ", app.store.owner)
+    } else {
+        String::new()
+    };
+    let users = if alert {
+        vec![&app.store.owner]
+    } else {
+        vec![]
+    };
+    let msg = app
+        .api
+        .api(
+            Method::POST,
+            &format!("channels/{tid}/messages"),
+            json!({
+                "content":format!("{prefix}Choose below to continue, or use /stop to cancel."),
+                "allowed_mentions":{"parse":[],"users":users},"components":buttons(&options)
+            }),
+        )
+        .await?;
+    let mid = field(&msg, "id")?.to_owned();
+    let (tx, rx) = oneshot::channel();
+    app.choices
+        .lock()
+        .unwrap()
+        .insert(mid.clone(), (tid.into(), options.len(), tx));
+    let app = app.clone();
+    let tid = tid.to_owned();
+    tokio::spawn(async move {
+        let selected = tokio::select! {
+            _=answer.closed()=>None,
+            index=rx=>index.ok().and_then(|i|options.get(i)),
+        };
+        app.choices.lock().unwrap().remove(&mid);
+        let content = match selected {
+            Some(value) if answer.send(value.clone()).is_ok() => {
+                format!("Selected · {}", value.chars().take(500).collect::<String>())
+            }
+            _ => "Decision closed.".into(),
+        };
+        let _ = app
+            .api
+            .api(
+                Method::PATCH,
+                &format!("channels/{tid}/messages/{mid}"),
+                json!({"content":content,"components":[],"allowed_mentions":{"parse":[]}}),
+            )
+            .await;
+    });
+    Ok(())
+}
+
+pub async fn select(app: &App, tid: &str, v: &Value, index: usize) -> Result<()> {
+    let mid = field(&v["message"], "id")?;
+    app.api.check(&app.store, tid).await?;
+    let ok = {
+        let mut choices = app.choices.lock().unwrap();
+        choices
+            .get(mid)
+            .is_some_and(|(thread, n, _)| thread == tid && index < *n)
+            && choices.remove(mid).unwrap().2.send(index).is_ok()
+    };
+    let body = if ok {
+        json!({"type":6})
+    } else {
+        json!({"type":4,"data":{"flags":64,"content":"This decision has expired."}})
+    };
+    app.api
+        .api(
+            Method::POST,
+            &format!(
+                "interactions/{}/{}/callback",
+                field(v, "id")?,
+                field(v, "token")?
+            ),
+            body,
+        )
+        .await?;
+    Ok(())
+}
+#[test]
+fn decision_rows_fit_discord() {
+    let mut labels = vec!["Option".into(); 25];
+    labels[3] = "🌕".repeat(41);
+    let rows = buttons(&labels);
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[4]["components"][4]["label"], "25");
+    assert_eq!(rows[4]["components"][4]["custom_id"], "choice:24");
 }

@@ -2,7 +2,20 @@
 
 Start with what the owner sees on a phone. For each action, check what arrived, what the agent received, and how the owner can recover without another paid turn. Use a temporary database, mock Discord and scripted agents for the checks below.
 
-## Findings and regression checks
+## Rust regression checks
+
+Use `cargo test --manifest-path native/Cargo.toml --workspace --locked --release`. The last Python reference is commit `d139999`. Compare Discord posts, edits, components and mentions whenever a handler changes. Matching slash command names alone misses changes to the conversation.
+
+| Flow | What to verify | Automated checks |
+| --- | --- | --- |
+| Turn lifecycle | One editable status message, active Stop button, activity, elapsed time, final state and retired controls | `python_turn_card`, `discord_turn_transcript` |
+| Approval and notifications | Approval prompt, decision receipt, silent updates, one completion mention by default and silent replay | `discord_turn_transcript`, `notification_modes_match_legacy_profiles` |
+| Questions and queue | A long choice uses numbered buttons, the inbox shows pending work, stale Stop cannot affect a new turn | `decision_rows_fit_discord`, `inbox_shows_decisions_and_pending_replies`, `stop_card_is_scoped_to_current_message_and_queue` |
+| Long replies and recovery | Code fences reopen, ordinary links stay together, updates never become replay answers | `markdown_across_messages`, `replay_ignores_updates_and_cards` |
+
+The transcript fixture captures Discord API calls in memory. It cannot check how a specific Discord client lays out a message, delivers a push notification or handles a missing server permission.
+
+## Historical findings and Python test references
 
 | Situation | What went wrong | Expected experience | Tests |
 | --- | --- | --- | --- |
@@ -18,7 +31,7 @@ Start with what the owner sees on a phone. For each action, check what arrived, 
 
 ## Cases that still need judgment
 
-- A hard crash before the delivery error handler runs can still lose the final reply. A durable outbox for every completed result would write successful answers to disk too. The current retry stores only the latest failed delivery per thread. Recover it before another completed turn, reset, switch, handback or close.
+- The Rust worker saves the latest answer before delivery. If delivery fails, check `/status` or `/board inbox:True` and use `/resend` before another completed turn replaces it. A hard crash before the save can still lose the answer.
 - A timeout after partial delivery leaves uncertainty about which messages Discord accepted. A resend repeats the entire answer. Check for missing sections before retrying. Automatic reruns could repeat expensive or destructive work.
 - A pre-update formula truncated to its attachment description cannot be fully recovered from Discord. Generated images must still exist locally and match the latest saved Codex turn. Never attach the newest file merely because it is recent.
 - Discord thread names and CLI session titles can differ. Searching a custom Discord name in the local session browser may miss the conversation. A useful next step is a separate search of linked threads that opens the existing conversation.

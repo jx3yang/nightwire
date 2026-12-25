@@ -187,9 +187,18 @@ impl Pipe {
         }
     }
     pub async fn ask(&mut self, question: String) -> Result<Option<String>> {
-        self.emit(Event::Question(question))?;
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        self.emit(Event::Choice(
+            question,
+            vec!["Allow once".into(), "Deny".into()],
+            tx,
+        ))?;
         loop {
-            match self.commands.recv().await {
+            let command = tokio::select! {
+                reply=&mut rx=>return Ok(reply.ok()),
+                command=self.commands.recv()=>command,
+            };
+            match command {
                 Some(Command::Steer(input)) => return Ok(Some(input)),
                 Some(Command::Images(..)) => self.unsupported()?,
                 _ => {

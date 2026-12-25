@@ -182,6 +182,7 @@ pub fn finish(s: &Store, tid: &str, outcome: State) -> Result<()> {
     let tx = db.transaction()?;
     let state = match outcome {
         State::Complete => "Done",
+        State::Unconfirmed => "Completed · delivery unconfirmed · use /resend",
         State::Stopped => "Stopped",
         State::Failed => "Failed",
         State::Working => anyhow::bail!("turn still running"),

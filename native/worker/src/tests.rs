@@ -19,7 +19,8 @@ fn fixture() -> (tempfile::TempDir, Store) {
  CREATE TABLE discord_cursor(tid TEXT PRIMARY KEY,guild TEXT,channel TEXT,last_id INTEGER);
  CREATE TABLE discord_receipts(tid TEXT,mid INTEGER,PRIMARY KEY(tid,mid));
  CREATE TABLE backlog(tid TEXT);
- CREATE TABLE schedules(tid TEXT);
+ CREATE TABLE schedules(tid TEXT,due INTEGER,remaining INTEGER);
+ CREATE TABLE activity(tid TEXT PRIMARY KEY,state TEXT,updated INTEGER);
  CREATE TABLE peers(session TEXT);
  CREATE TABLE native_answers(tid TEXT PRIMARY KEY,owner TEXT,answer TEXT);
  ").unwrap();
@@ -125,7 +126,8 @@ fn mode_changes_respect_pending_and_scheduled_work() -> Result<()> {
     let (dir, s) = fixture();
     s.bind_agent("codex", "99", dir.path(), None, ("read", true), true)?;
     assert!(s.mode("99", Some("ask")).is_err());
-    s.db()?.execute("INSERT INTO schedules VALUES('99')", [])?;
+    s.db()?
+        .execute("INSERT INTO schedules(tid) VALUES('99')", [])?;
     assert!(s.mode("99", Some("write")).is_err());
     assert_eq!(s.mode("99", None)?, "read");
     s.db()?.execute("DELETE FROM schedules", [])?;
@@ -172,10 +174,23 @@ fn stop_card_is_scoped_to_current_message_and_queue() -> Result<()> {
     s.enqueue(tid, "later")?;
     s.enqueue("101", "other thread")?;
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let app = App {
-        control: dir.path().into(),
+    let app = test_app(s, dir.path(), tid, tx);
+    assert!(!admin::request_stop(&app, tid, Some("old"))?);
+    assert!(rx.try_recv().is_err());
+    assert_eq!(app.store.queued(tid)?, 1);
+    assert!(admin::request_stop(&app, tid, Some("current"))?);
+    assert!(matches!(rx.try_recv(), Ok(Command::Stop)));
+    assert_eq!(app.store.queued(tid)?, 0);
+    assert_eq!(app.store.queued("101")?, 1);
+    Ok(())
+}
+
+fn test_app(s: Store, dir: &std::path::Path, tid: &str, tx: UnboundedSender<Command>) -> App {
+    App {
+        control: dir.into(),
         recovery: Default::default(),
         decisions: Default::default(),
+        choices: Default::default(),
         draining: AtomicBool::new(false),
         shutdown: tokio::sync::Notify::new(),
         api: Discord {
@@ -187,13 +202,136 @@ fn stop_card_is_scoped_to_current_message_and_queue() -> Result<()> {
         cards: Mutex::new(HashMap::from([(tid.into(), "current".into())])),
         live: Mutex::new(HashMap::from([(tid.into(), tx)])),
         images: Default::default(),
+    }
+}
+
+tokio::task_local! { pub static MOCK_DISCORD: MockDiscord; }
+pub struct MockDiscord {
+    guild: String,
+    parent: String,
+    messages: Mutex<Vec<(String, Value)>>,
+}
+impl MockDiscord {
+    pub fn reply(&self, method: &Method, path: &str, data: &Value) -> Value {
+        if method == Method::GET {
+            if path == format!("channels/{}", self.parent) {
+                return json!({"type":0,"id":self.parent,"guild_id":self.guild,"permission_overwrites":[{"type":0,"id":self.guild,"deny":"1024"}]});
+            }
+            assert_eq!(path, "channels/100");
+            return json!({"type":11,"id":"100","guild_id":self.guild,"parent_id":self.parent});
+        }
+        let mut messages = self.messages.lock().unwrap();
+        messages.push((format!("{method} {path}"), data.clone()));
+        json!({"id":messages.len().to_string()})
+    }
+}
+
+#[tokio::test]
+async fn discord_turn_transcript() -> Result<()> {
+    let (dir, s) = fixture();
+    let tid = "100";
+    s.bind_agent("codex", tid, dir.path(), None, ("ask", true), Some(true))?;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mock = MockDiscord {
+        guild: s.guild.clone(),
+        parent: s.parent.clone(),
+        messages: Default::default(),
     };
-    assert!(!admin::request_stop(&app, tid, Some("old"))?);
-    assert!(rx.try_recv().is_err());
-    assert_eq!(app.store.queued(tid)?, 1);
-    assert!(admin::request_stop(&app, tid, Some("current"))?);
-    assert!(matches!(rx.try_recv(), Ok(Command::Stop)));
-    assert_eq!(app.store.queued(tid)?, 0);
-    assert_eq!(app.store.queued("101")?, 1);
+    let app = test_app(s, dir.path(), tid, tx);
+    MOCK_DISCORD
+        .scope(mock, async {
+            let (req, ping) = app.store.prepare(tid, "task".into(), true)?;
+            let mut card = Card::new("codex", "solo", &req, true);
+            card.render(&app, tid, State::Working, "Waiting for your decision")
+                .await?;
+            let click = async {
+                tokio::task::yield_now().await;
+                let (mid, tx) = app.decisions.lock().unwrap().remove(tid).unwrap();
+                assert_eq!(mid, "3");
+                tx.send(true).unwrap();
+            };
+            let (allowed, ()) = tokio::join!(workflow::approve(&app, tid, &req, &mut rx), click);
+            assert!(allowed?);
+            card.progress(&app, tid, "Reading files…").await;
+            app.api
+                .send(
+                    &app.store,
+                    tid,
+                    &output::commentary("codex", "Checking."),
+                    false,
+                )
+                .await?;
+            card.finish(&app, tid, State::Complete).await;
+            output::send(&app, tid, "Done.", ping).await?;
+            output::send(&app, tid, "Done.", false).await?;
+            MOCK_DISCORD.with(|mock| {
+                let posts = mock.messages.lock().unwrap();
+                assert_eq!(posts.len(), 9);
+                assert_eq!(posts[0].0, "POST channels/100/messages");
+                assert_eq!(
+                    posts[0].1["components"][0]["components"][0]["custom_id"],
+                    "turn:stop"
+                );
+                assert!(
+                    posts[1].1["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("**Waiting for your decision**")
+                );
+                assert_eq!(
+                    posts[2].1["allowed_mentions"]["users"],
+                    json!([app.store.owner])
+                );
+                assert_eq!(posts[3].0, "PATCH channels/100/messages/3");
+                assert_eq!(posts[3].1["content"], "Selected · Allow once");
+                assert_eq!(posts[4].0, "PATCH channels/100/messages/1");
+                assert_eq!(posts[5].1["content"], "**🔷 Codex · Update**\nChecking.");
+                assert_eq!(posts[6].0, posts[4].0);
+                assert_eq!(posts[6].1["components"], json!([]));
+                assert_eq!(
+                    posts[7].1["content"],
+                    format!("<@{}> **🔷 Codex**\nDone.", app.store.owner)
+                );
+                assert_eq!(posts[8].1["content"], "**🔷 Codex**\nDone.");
+                assert_eq!(posts[8].1["allowed_mentions"]["users"], json!([]));
+            });
+            Ok(())
+        })
+        .await
+}
+
+#[test]
+fn notification_modes_match_legacy_profiles() -> Result<()> {
+    let (dir, s) = fixture();
+    for (tid, setting, completion, alerts) in [
+        ("101", None, true, false),
+        ("102", Some(true), true, true),
+        ("103", Some(false), false, false),
+    ] {
+        s.bind_agent("codex", tid, dir.path(), None, ("read", true), setting)?;
+        assert_eq!(s.request(tid, String::new())?.1, completion);
+        assert_eq!(s.alerts(tid)?, alerts);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn inbox_shows_decisions_and_pending_replies() -> Result<()> {
+    let (dir, s) = fixture();
+    s.bind_agent("codex", "100", dir.path(), None, ("ask", true), None)?;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let app = Arc::new(test_app(s, dir.path(), "100", tx));
+    let request = json!({"data":{"options":[{"name":"inbox","value":true}]}});
+    let board = || commands::handle(&app, &request, &app.store.parent, "board");
+    assert!(!board().await?.contains("<#100>"));
+    let (select, _answer) = tokio::sync::oneshot::channel();
+    app.choices
+        .lock()
+        .unwrap()
+        .insert("msg".into(), ("100".into(), 2, select));
+    assert!(board().await?.contains("Needs input"));
+    app.choices.lock().unwrap().clear();
+    app.store.enqueue("100", "next")?;
+    assert!(board().await?.contains("1 queued"));
     Ok(())
 }

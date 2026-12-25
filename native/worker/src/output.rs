@@ -109,6 +109,14 @@ fn prose(text: &str, root: &std::path::Path, paths: &mut Vec<PathBuf>) -> String
     out
 }
 
+pub fn commentary(agent: &str, text: &str) -> String {
+    format!(
+        "**{} · Update**\n{}",
+        card::label(agent),
+        format::tables(text)
+    )
+}
+
 pub async fn send(app: &App, tid: &str, text: &str, ping: bool) -> Result<()> {
     let mut heading = if card::strategy(&app.store, tid)? == "solo" {
         format!("**{}**\n", card::label(&app.store.agent(tid)?))
@@ -240,6 +248,21 @@ pub async fn component(app: &App, v: &Value, tid: &str) -> Result<()> {
 
 // For migrated threads without a native_answers row, reconstruct prior messages
 // only from this bot's own Discord history.
+fn answer_header(head: &str) -> bool {
+    ["codex", "koji", "claude"].iter().any(|agent| {
+        let label = card::label(agent);
+        head == format!("**{label}**")
+            || head == format!("**{}**", label.split_once(' ').unwrap().1)
+    })
+}
+#[test]
+fn replay_ignores_updates_and_cards() {
+    assert!(answer_header("**🔷 Codex**"));
+    assert!(answer_header("**Claude**"));
+    assert!(!answer_header("**🔷 Codex · Update**"));
+    assert!(!answer_header("**Codex · account usage**"));
+    assert!(!answer_header("**🟣 Koji** · 🟢 Complete"));
+}
 pub async fn replay(app: &App, tid: &str) -> Result<()> {
     app.api.check(&app.store, tid).await?;
     app.store.agent(tid)?;
@@ -265,11 +288,7 @@ pub async fn replay(app: &App, tid: &str) -> Result<()> {
             let prefix = format!("<@{}> ", app.store.owner);
             let body = text.strip_prefix(&prefix).unwrap_or(text);
             if let Some((head, answer)) = body.split_once('\n')
-                && head.starts_with("**")
-                && head.ends_with("**")
-                && ["Codex", "Koji", "Claude"]
-                    .iter()
-                    .any(|agent| head.contains(agent))
+                && answer_header(head)
             {
                 parts.push(answer.to_owned());
                 parts.reverse();

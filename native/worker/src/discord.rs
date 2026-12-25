@@ -25,33 +25,88 @@ fn private(channel: &Value, guild: &str, parent: &str) -> bool {
                 })
             })
 }
-pub fn chunks(input: &str) -> Vec<&str> {
-    let mut rest = input;
+pub fn chunks(input: &str) -> Vec<String> {
+    use std::sync::LazyLock;
+    static FENCE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?m)^ {0,3}```[a-zA-Z0-9_+.#-]{0,48}[ \t]*\r?$").unwrap()
+    });
+    static LINK: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"^\[[^\]\n]+\]\([^\n)]*\)").unwrap());
     let mut parts = vec![];
+    let mut rest = input;
+    let mut fence = String::new();
     while !rest.is_empty() {
-        let mut length = 0;
-        let mut end = 0;
-        let mut newline = 0;
+        let prefix = if fence.is_empty() {
+            String::new()
+        } else {
+            format!("{fence}\n")
+        };
+        let budget = 1996 - prefix.encode_utf16().count();
+        let mut units = 0;
+        let (mut end, mut newline, mut space) = (0, 0, 0);
         for (i, c) in rest.char_indices() {
-            length += c.len_utf16();
-            if length > 1950 {
+            units += c.len_utf16();
+            if units > budget {
                 break;
             }
             end = i + c.len_utf8();
-            if c == '\n' {
-                newline = end;
+            if units >= budget / 2 {
+                if c == '\n' {
+                    newline = end;
+                }
+                if c == ' ' {
+                    space = end;
+                }
             }
         }
-        if end < rest.len() && newline > end / 2 {
-            end = newline;
+        if end < rest.len() {
+            if newline > 0 {
+                end = newline;
+            } else if fence.is_empty() {
+                if space > 0 {
+                    end = space;
+                }
+                if let Some(i) = rest[..end].rfind('[')
+                    && i > 0
+                    && let Some(link) = LINK.find(&rest[i..])
+                    && i + link.end() > end
+                    && link.as_str().encode_utf16().count() <= 1996
+                {
+                    end = i;
+                }
+            }
         }
-        parts.push(&rest[..end]);
+        let body = &rest[..end];
+        for m in FENCE.find_iter(body) {
+            if m.start() != 0
+                || input[..input.len() - rest.len()].ends_with('\n')
+                || rest.len() == input.len()
+            {
+                if fence.is_empty() {
+                    fence = m.as_str().trim().to_owned();
+                } else {
+                    fence.clear();
+                }
+            }
+        }
+        if !body.trim().is_empty() {
+            parts.push(format!(
+                "{prefix}{body}{}",
+                if fence.is_empty() { "" } else { "\n```" }
+            ));
+        }
         rest = &rest[end..];
     }
     parts
 }
 impl Discord {
     pub async fn api(&self, method: Method, path: &str, data: Value) -> Result<Value> {
+        #[cfg(test)]
+        if let Ok(response) =
+            crate::tests::MOCK_DISCORD.try_with(|mock| mock.reply(&method, path, &data))
+        {
+            return Ok(response);
+        }
         for _ in 0..4 {
             let mut req = self.http.request(
                 method.clone(),
@@ -130,10 +185,25 @@ mod tests {
         assert!(!private(&channel, "1", "2"));
     }
     #[test]
+    fn markdown_across_messages() {
+        let code = format!("```rust\n{}\n```", "🌕".repeat(3200));
+        let parts = chunks(&code);
+        assert!(parts.len() > 2);
+        assert!(parts.iter().all(|p| p.starts_with("```rust\n")
+            && p.ends_with("\n```")
+            && p.encode_utf16().count() <= 2000));
+        assert_eq!(parts.concat().matches('🌕').count(), 3200);
+        let link = "[open this report](https://example.org/reports/test)";
+        let long = format!("{} {link}", "x".repeat(1970));
+        let parts = chunks(&long);
+        assert_eq!(parts[1], link);
+        assert_eq!(parts.concat(), long);
+    }
+    #[test]
     fn unicode() {
         let text = "🌕a\n".repeat(2400);
         let parts = chunks(&text);
-        assert!(parts.iter().all(|p| p.encode_utf16().count() <= 1950));
+        assert!(parts.iter().all(|p| p.encode_utf16().count() <= 2000));
         assert_eq!(parts.concat(), text);
     }
 }

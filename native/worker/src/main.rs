@@ -42,6 +42,7 @@ use twilight_gateway::{Intents, Message, Shard, ShardId};
 
 struct App {
     decisions: workflow::Decisions,
+    choices: workflow::Choices,
     draining: AtomicBool,
     control: PathBuf,
     shutdown: tokio::sync::Notify,
@@ -76,6 +77,15 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 impl App {
+    fn waiting(&self, tid: &str) -> bool {
+        self.decisions.lock().unwrap().contains_key(tid)
+            || self
+                .choices
+                .lock()
+                .unwrap()
+                .values()
+                .any(|(id, _, _)| id == tid)
+    }
     fn metric(&self, key: &str, start: Instant) {
         if let Ok(db) = self.store.db() {
             health::record(&db, key, start.elapsed());
@@ -157,28 +167,49 @@ impl App {
             req.images.retain(|p| uploads::image(p));
             req.images.sort();
         }
-        let mut card = Card::new(&agent, &card::strategy(&self.store, &tid)?, &req, approval);
+        let strategy = card::strategy(&self.store, &tid)?;
+        if strategy == "compare" {
+            req.access = nightwire_agent::Access::ReadOnly;
+        }
+        let approval = approval && req.access != nightwire_agent::Access::ReadOnly;
+        let mut card = Card::new(&agent, &strategy, &req, approval);
         let (tx, rx) = mpsc::unbounded_channel();
         recovery::starting(&self.store, &tid)?;
         live.insert(tid.clone(), tx);
         let app = self.clone();
         tokio::spawn(async move {
             let mut rx = rx;
-            let result = if approval
-                && !workflow::approve(&app, &tid, &req, &mut rx)
-                    .await
-                    .unwrap_or(false)
-            {
-                Ok(false)
-            } else {
+            let result = async {
+                let dispatch = Instant::now();
+                card.render(
+                    &app,
+                    &tid,
+                    State::Working,
+                    if approval {
+                        "Waiting for your decision"
+                    } else {
+                        ""
+                    },
+                )
+                .await?;
+                app.metric("dispatch", dispatch);
+                if approval {
+                    if !workflow::approve(&app, &tid, &req, &mut rx).await? {
+                        card.finish(&app, &tid, State::Stopped).await;
+                        return Ok(false);
+                    }
+                    card.touch();
+                    card.progress(&app, &tid, "Starting the agent…").await;
+                }
                 app.execute(&tid, &agent, req, rx, ping, &mut card).await
-            };
+            }
+            .await;
             if card.state == State::Working {
                 card.finish(&app, &tid, State::Failed).await;
             }
             drop(images);
             let outcome = if card.state == State::Complete && !matches!(result, Ok(true)) {
-                State::Failed
+                State::Unconfirmed
             } else {
                 card.state
             };
@@ -232,7 +263,7 @@ impl App {
         Ok(())
     }
     async fn execute(
-        &self,
+        self: &Arc<Self>,
         tid: &str,
         agent: &str,
         req: nightwire_agent::Request,
@@ -240,9 +271,6 @@ impl App {
         ping: bool,
         card: &mut Card,
     ) -> Result<bool> {
-        let dispatch = Instant::now();
-        card.render(self, tid, State::Working, "").await?;
-        self.metric("dispatch", dispatch);
         let _awake = schedule::working(self)?;
         let start = Instant::now();
         let (tx, mut events) = mpsc::unbounded_channel();
@@ -273,8 +301,23 @@ impl App {
                     card.progress(self, tid, &text).await;
                     continue;
                 }
-                Event::Commentary(text) => format!("**{} · Update**\n{text}", card::label(agent)),
-                Event::Question(text) => text,
+                Event::Commentary(text) => output::commentary(agent, &text),
+                Event::PeerCommentary(peer, text) => output::commentary(&peer, &text),
+                Event::Choice(question, options, answer) => {
+                    if workflow::choice(self, tid, &question, options, answer)
+                        .await
+                        .is_err()
+                    {
+                        log_event("Discord choice delivery failed");
+                    }
+                    continue;
+                }
+                Event::Question(text) => {
+                    notify = self.store.alerts(tid).unwrap_or(false);
+                    format!(
+                        "**Waiting for your decision**\n{text}\n\nReply in this thread to continue, or use /stop to cancel."
+                    )
+                }
                 Event::Steered => "Codex accepted the follow-up.".into(),
                 Event::SteerFailed(prompt) => {
                     self.store.enqueue(tid, &prompt)?;
@@ -299,6 +342,9 @@ impl App {
             };
             if delivery_result.is_err() {
                 log_event("Discord delivery failed");
+                if final_answer {
+                    let _=self.api.send(&self.store,tid,"The answer was saved, but delivery was interrupted. Use /resend to recover it without running the agent again.",false).await;
+                }
             } else if final_answer {
                 delivered = true;
                 self.metric("delivery", delivery);
@@ -311,7 +357,7 @@ impl App {
                     &self.store,
                     tid,
                     "Agent failed. Check the CLI, session and access settings.",
-                    false,
+                    self.store.alerts(tid).unwrap_or(false),
                 )
                 .await?;
         }
@@ -353,8 +399,15 @@ impl App {
             "queue" if tid != s.parent => queue::handle(self, v, tid).await,
             "ask" | "resume" | "swarm" if tid == s.parent => self.launch(v, cmd).await,
             "stop" => {
-                admin::stop(self, tid).await?;
-                Ok("Stopped. Queue cleared.".into())
+                let pending = s.pending(tid)?;
+                let stopped = admin::stop(self, tid).await?;
+                Ok(match (stopped, pending > 0) {
+                    (false, false) => "Already idle.",
+                    (false, true) => "Cleared pending replies.",
+                    (true, false) => "Stopped.",
+                    (true, true) => "Stopped. Queue cleared.",
+                }
+                .into())
             }
             "resend" => {
                 if let Ok(answer) = s.last(tid) {
@@ -362,6 +415,7 @@ impl App {
                 } else {
                     output::replay(self, tid).await?;
                 }
+                s.db()?.execute("UPDATE activity SET state='Done',updated=unixepoch() WHERE tid=? AND state='Completed · delivery unconfirmed · use /resend'",[tid])?;
                 Ok("Reposted the last answer.".into())
             }
             _ => Ok("Use /help to check the command and channel.".into()),
@@ -431,12 +485,36 @@ impl App {
         ensure!(matches!(mode.as_str(), "ask" | "read" | "write"));
         ensure!(agent != "koji" || koji::installed());
         ensure!(agent != "claude" || claude::installed());
-        let default_name = format!("{agent} · Projects");
-        let name = option(v, "name")
-            .as_str()
-            .or(option(v, "topic").as_str())
-            .unwrap_or(&default_name);
-        ensure!(!name.trim().is_empty() && name.encode_utf16().count() <= 100);
+        let name = if let Some(name) = option(v, "name").as_str() {
+            let name = name.trim();
+            ensure!(
+                !name.is_empty()
+                    && name.encode_utf16().count() <= 100
+                    && !name.contains(['\r', '\n'])
+            );
+            name.to_owned()
+        } else {
+            let mut topic = option(v, "topic")
+                .as_str()
+                .unwrap_or("")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if topic.is_empty() {
+                topic=s.db()?.query_row("SELECT substr('JanFebMarAprMayJunJulAugSepOctNovDec',3*strftime('%m','now')-2,3)||strftime(' %d %H:%M UTC','now')",[],|r|r.get(0))?;
+            }
+            let folder = cwd
+                .file_name()
+                .and_then(|f| f.to_str())
+                .unwrap_or("Projects");
+            let title = card::label(&agent).split_once(' ').unwrap().1;
+            let prefix = match strategy {
+                "review" => "Review · ",
+                "compare" => "Compare · ",
+                _ => "",
+            };
+            commands::clip(&format!("{prefix}{title} · {folder} · {topic}"), 100)
+        };
         let thread = self
             .api
             .api(
@@ -447,13 +525,21 @@ impl App {
             .await?;
         let id = field(&thread, "id")?;
         self.api.check(s, id).await?;
+        let _ = self
+            .api
+            .api(
+                Method::PUT,
+                &format!("channels/{id}/thread-members/{}", s.owner),
+                Value::Null,
+            )
+            .await;
         s.bind_agent(
             &agent,
             id,
             &cwd,
             session.as_deref(),
             (&mode, explicit.is_some()),
-            option(v, "notify").as_bool().unwrap_or(true),
+            option(v, "notify").as_bool(),
         )?;
         if strategy != "solo" {
             s.db()?
@@ -465,17 +551,30 @@ impl App {
         Ok(format!("Connected <#{id}> · {mode}"))
     }
     async fn respond(&self, v: &Value, reply: String) -> Result<()> {
-        self.api
-            .api(
-                Method::PATCH,
-                &format!(
-                    "webhooks/{}/{}/messages/@original",
-                    field(v, "application_id")?,
-                    field(v, "token")?
-                ),
-                json!({"content":reply,"allowed_mentions":{"parse":[]}}),
-            )
-            .await?;
+        let hook = format!(
+            "webhooks/{}/{}",
+            field(v, "application_id")?,
+            field(v, "token")?
+        );
+        for (i, part) in discord::chunks(&reply).into_iter().enumerate() {
+            if i == 0 {
+                self.api
+                    .api(
+                        Method::PATCH,
+                        &format!("{hook}/messages/@original"),
+                        json!({"content":part,"allowed_mentions":{"parse":[]}}),
+                    )
+                    .await?;
+            } else {
+                self.api
+                    .api(
+                        Method::POST,
+                        &hook,
+                        json!({"content":part,"flags":64,"allowed_mentions":{"parse":[]}}),
+                    )
+                    .await?;
+            }
+        }
         Ok(())
     }
     async fn handle(self: Arc<Self>, kind: &str, v: &Value) -> Result<()> {
@@ -487,6 +586,9 @@ impl App {
         let tid = field(v, "channel_id")?;
         if kind == "INTERACTION_CREATE" && v["type"] == 3 {
             let id = field(&v["data"], "custom_id")?;
+            if let Some(index) = id.strip_prefix("choice:") {
+                return workflow::select(self.as_ref(), tid, v, index.parse()?).await;
+            }
             if id == "turn:stop" {
                 return card::stop(&self, v, tid).await;
             }
@@ -621,6 +723,7 @@ async fn serve(config: PathBuf) -> Result<()> {
         control: control.clone(),
         recovery: recovery::Recovery::default(),
         decisions: Default::default(),
+        choices: Default::default(),
         draining: AtomicBool::new(false),
         shutdown: tokio::sync::Notify::new(),
         api,

@@ -64,6 +64,13 @@ impl Store {
             )
             .optional()?)
     }
+    pub fn alerts(&self, tid: &str) -> Result<bool> {
+        Ok(self
+            .db()?
+            .query_row("SELECT notify IS 1 FROM prefs WHERE tid=?", [tid], |r| {
+                r.get(0)
+            })?)
+    }
     pub fn bind_agent(
         &self,
         agent: &str,
@@ -71,7 +78,7 @@ impl Store {
         cwd: &Path,
         session: Option<&str>,
         access: (&str, bool),
-        notify: bool,
+        notify: impl Into<Option<bool>>,
     ) -> Result<()> {
         let (mode, explicit) = access;
         ensure!(matches!(agent, "codex" | "koji" | "claude"));
@@ -82,7 +89,7 @@ impl Store {
         binding: (&str, &str, &Path, Option<&str>),
         mode: &str,
         explicit: bool,
-        notify: bool,
+        notify: impl Into<Option<bool>>,
     ) -> Result<()> {
         let (agent, tid, cwd, session) = binding;
         let mut db = self.db()?;
@@ -94,7 +101,14 @@ impl Store {
         tx.execute("INSERT INTO threads(id,owner,agent,project,cwd,writable,session) VALUES(?,?,?,?,?,?,?)",params![tid,self.owner,agent,cwd.file_name().unwrap_or_default().to_string_lossy(),cwd.to_string_lossy(),mode!="read",session])?;
         tx.execute(
             "INSERT INTO prefs(tid,notify) VALUES(?,?)",
-            params![tid, notify.then_some(0)],
+            params![
+                tid,
+                match notify.into() {
+                    None => Some(0),
+                    Some(true) => Some(1),
+                    Some(false) => None,
+                }
+            ],
         )?;
         tx.execute(
             "INSERT INTO codex_modes VALUES(?,?,?)",
@@ -191,6 +205,14 @@ impl Store {
     #[cfg(test)]
     pub fn take(&self, tid: &str) -> Result<Option<String>> {
         Ok(self.db()?.query_row("DELETE FROM native_queue WHERE seq=(SELECT min(seq) FROM native_queue WHERE tid=? AND owner=?) RETURNING prompt",params![tid,self.owner],|r|r.get(0)).optional()?)
+    }
+    pub fn pending(&self, tid: &str) -> Result<usize> {
+        Ok(self.queued(tid)?
+            + self
+                .db()?
+                .query_row("SELECT count(*) FROM backlog WHERE tid=?", [tid], |r| {
+                    r.get::<_, usize>(0)
+                })?)
     }
     pub fn queued(&self, tid: &str) -> Result<usize> {
         Ok(self.db()?.query_row(

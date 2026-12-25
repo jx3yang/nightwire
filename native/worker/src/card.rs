@@ -16,7 +16,7 @@ pub fn strategy(s: &Store, tid: &str) -> Result<String> {
         })?)
 }
 
-fn summary(req: &Request, approval: bool) -> String {
+pub fn summary(req: &Request, approval: bool) -> String {
     let folder = req
         .cwd
         .file_name()
@@ -40,6 +40,7 @@ fn summary(req: &Request, approval: bool) -> String {
 pub enum State {
     Working,
     Complete,
+    Unconfirmed,
     Stopped,
     Failed,
 }
@@ -52,7 +53,7 @@ fn payload(title: &str, summary: &str, state: State, seconds: u64, activity: &st
     };
     let status = match state {
         State::Working => "🟡 Working",
-        State::Complete => "🟢 Complete",
+        State::Complete | State::Unconfirmed => "🟢 Complete",
         State::Stopped => "⚪ Stopped",
         State::Failed => "🔴 Failed",
     };
@@ -114,7 +115,9 @@ impl Card {
     }
     pub async fn quiet(&mut self, app: &App, tid: &str) {
         let secs = self.active.elapsed().as_secs();
-        if secs >= 90 {
+        if app.waiting(tid) {
+            self.progress(app, tid, "Waiting for your decision").await;
+        } else if secs >= 90 {
             self.progress(app,tid,&format!("No new agent activity reported for {}m {}s. Waiting for the agent. Use /stop to cancel.",secs/60,secs%60)).await;
         }
     }

@@ -128,6 +128,17 @@ async fn resume_steer_question_and_final_message() {
             read(&mut lines).await["result"]["answers"]["field"]["answers"][0],
             "answer"
         );
+        send(&mut reply,json!({"id":"q2","method":"item/tool/requestUserInput","params":{"threadId":SID,"turnId":"t","questions":[{"id":"field","question":"Pick","options":[{"label":"A","description":"First"},{"label":"B"}]}]}})).await.unwrap();
+        let Some(Event::Choice(question, labels, choice)) = received.recv().await else {
+            panic!("missing buttons")
+        };
+        assert_eq!(question, "Pick\n1. A — First\n2. B");
+        assert_eq!(labels, ["A", "B"]);
+        choice.send(labels[1].clone()).unwrap();
+        assert_eq!(
+            read(&mut lines).await["result"]["answers"]["field"]["answers"][0],
+            "B"
+        );
         for (tid, phase, body) in [
             ("unrelated", "commentary", "ignore"),
             ("t", "commentary", "progress"),

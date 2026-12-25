@@ -41,7 +41,9 @@ pub enum Event {
     Session(String),
     Progress(String),
     Commentary(String),
+    PeerCommentary(String, String),
     Question(String),
+    Choice(String, Vec<String>, tokio::sync::oneshot::Sender<String>),
     /// Confirmed by Codex for this turn ID. No claim about model use.
     Steered,
     /// Definitely unsent or rejected input. Ambiguous delivery must never be replayed.
@@ -377,21 +379,33 @@ struct Questions {
     id: Value,
     remaining: VecDeque<Value>,
     answers: Value,
+    choice: Option<tokio::sync::oneshot::Receiver<String>>,
 }
 
 impl Questions {
-    fn show(&self, events: &Events) -> Result<()> {
+    fn show(&mut self, events: &Events) -> Result<()> {
         let q = self.remaining.front().ok_or(PROTOCOL)?;
         let mut question = q["question"].as_str().ok_or(PROTOCOL)?.to_owned();
+        let mut labels = Vec::new();
         if let Some(options) = q["options"].as_array() {
-            for option in options {
-                question.push_str("\n- ");
-                question.push_str(option["label"].as_str().ok_or(PROTOCOL)?);
+            for (i, option) in options.iter().enumerate() {
+                let label = option["label"].as_str().ok_or(PROTOCOL)?;
+                labels.push(label.to_string());
+                question.push_str(&format!("\n{}. {label}", i + 1));
+                if let Some(detail) = option["description"].as_str().filter(|d| !d.is_empty()) {
+                    question.push_str(&format!(" — {detail}"));
+                }
             }
         }
-        events
-            .send(Event::Question(question))
-            .map_err(|_| LOST.into())
+        let event = if (1..=25).contains(&labels.len()) {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            self.choice = Some(rx);
+            Event::Choice(question, labels, tx)
+        } else {
+            self.choice = None;
+            Event::Question(question)
+        };
+        events.send(event).map_err(|_| LOST.into())
     }
 }
 
@@ -480,9 +494,18 @@ async fn converse(
             .await?;
             pending = Some((prompt, images));
         }
+        let next_command = async {
+            if let Some(rx) = questions.as_mut().and_then(|q| q.choice.as_mut()) {
+                tokio::select! {
+                    result=rx=>return Some(result.map(Command::Steer).unwrap_or(Command::Stop)),
+                    cmd=commands.recv()=>return cmd,
+                }
+            }
+            commands.recv().await
+        };
         let line = tokio::select! {
             _=events.closed()=>return Ok(Event::Stopped),
-            command=commands.recv()=>match command{
+            command=next_command=>match command{
                 Some(Command::Steer(reply))=>{
                     if let Some(q)=questions.as_mut(){
                         let field=q.remaining.pop_front().ok_or(PROTOCOL)?;
@@ -527,7 +550,8 @@ async fn converse(
                             && p["threadId"] == sid
                             && p["turnId"] == turn =>
                     {
-                        let q = Questions {
+                        let mut q = Questions {
+                            choice: None,
                             id: id.clone(),
                             remaining: p["questions"].as_array().ok_or(PROTOCOL)?.clone().into(),
                             answers: json!({}),

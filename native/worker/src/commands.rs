@@ -71,13 +71,33 @@ fn tune(db: &Connection, v: &Value, tid: &str, agent: &str) -> Result<String> {
     ensure!(db.execute("UPDATE prefs SET model=nullif(coalesce(?1,model),'default'),effort=nullif(coalesce(?2,effort),'default'),persona=coalesce(?3,persona),notify=CASE WHEN ?4 IS NULL THEN notify WHEN ?4 THEN 1 ELSE NULL END WHERE tid=?5",params![model,effort,name,notify,tid])?==1);
     settings(db, tid)
 }
-fn board(s: &Store, v: &Value) -> Result<String> {
+fn board(app: &App, v: &Value) -> Result<String> {
+    let s = &app.store;
     let db = s.db()?;
     let inbox = option(v, "inbox") == true;
     let page = page_number(v);
-    let mut rows=db.prepare("SELECT t.id,t.agent,t.cwd,coalesce(a.state,'Idle'),a.updated,s.due,s.remaining FROM threads t LEFT JOIN activity a ON a.tid=t.id LEFT JOIN schedules s ON s.tid=t.id WHERE t.owner=? AND (NOT ? OR a.state IN ('Needs input','Failed','Interrupted by restart','Queue held','Completed · delivery unconfirmed · use /resend') OR EXISTS(SELECT 1 FROM native_queue n WHERE n.tid=t.id)) ORDER BY CASE a.state WHEN 'Needs input' THEN 0 WHEN 'Running' THEN 1 WHEN 'Queued' THEN 2 ELSE 3 END,a.updated DESC,t.id")?;
+    let mut rows=db.prepare("SELECT t.id,t.agent,t.cwd,coalesce(a.state,'Idle'),a.updated,s.due,s.remaining,(SELECT count(*) FROM native_queue n WHERE n.tid=t.id)+(SELECT count(*) FROM backlog b WHERE b.tid=t.id) FROM threads t LEFT JOIN activity a ON a.tid=t.id LEFT JOIN schedules s ON s.tid=t.id WHERE t.owner=? ORDER BY CASE a.state WHEN 'Needs input' THEN 0 WHEN 'Running' THEN 1 WHEN 'Queued' THEN 2 ELSE 3 END,a.updated DESC,t.id")?;
     let lines = rows
-        .query_map(params![s.owner, inbox], |r| {
+        .query_map(params![s.owner], |r| {
+            let tid: String = r.get(0)?;
+            let state: String = if app.waiting(&tid) {
+                "Needs input".into()
+            } else {
+                r.get(3)?
+            };
+            if inbox
+                && !matches!(
+                    state.as_str(),
+                    "Needs input"
+                        | "Failed"
+                        | "Interrupted by restart"
+                        | "Queue held"
+                        | "Completed · delivery unconfirmed · use /resend"
+                )
+                && r.get::<_, usize>(7)? == 0
+            {
+                return Ok(None);
+            }
             let path = PathBuf::from(r.get::<_, String>(2)?);
             let folder = clip(
                 path.file_name()
@@ -94,14 +114,21 @@ fn board(s: &Store, v: &Value) -> Result<String> {
             } else {
                 String::new()
             };
-            Ok(format!(
-                "<#{}> · {} / {folder} · {}{stamp}{next}",
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(3)?
-            ))
+            let pending: usize = r.get(7)?;
+            let queued = if pending > 0 {
+                format!(" · {pending} queued")
+            } else {
+                String::new()
+            };
+            Ok(Some(format!(
+                "<#{tid}> · {} / {folder} · {state}{queued}{stamp}{next}",
+                card::label(&r.get::<_, String>(1)?)
+            )))
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
     let pages = lines.len().div_ceil(10).max(1);
     let mut body = lines
         .into_iter()
@@ -122,7 +149,7 @@ fn board(s: &Store, v: &Value) -> Result<String> {
         clip(&body, 1900)
     ))
 }
-fn clip(raw: &str, n: usize) -> String {
+pub fn clip(raw: &str, n: usize) -> String {
     let mut used = 0;
     raw.chars()
         .take_while(|c| {
@@ -389,7 +416,7 @@ fn inspect(s: &Store, tid: &str, page: usize) -> Result<String> {
 pub async fn handle(app: &Arc<App>, v: &Value, tid: &str, cmd: &str) -> Result<String> {
     let s = &app.store;
     match cmd {
-        "board" => return board(s, v),
+        "board" => return board(app, v),
         "status" | "context" => {
             let a = app.clone();
             let id = tid.to_owned();
@@ -399,23 +426,41 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str, cmd: &str) -> Result<S
             if cmd == "context" {
                 return Ok(context);
             }
-            let access = if let Ok((mut req, _)) = s.request(tid, String::new()) {
+            let approval = s.mode(tid, None)? == "ask";
+            let scope = if let Ok((mut req, _)) = s.prepare(tid, String::new(), approval) {
                 persona(s, tid, &mut req)?;
-                format!("{:?}", req.access)
+                if card::strategy(s, tid)? == "compare" {
+                    req.access = nightwire_agent::Access::ReadOnly;
+                }
+                card::summary(&req, approval)
             } else {
                 s.mode(tid, None)?
             };
-            return Ok(format!(
-                "{} · {} · {} · {}\n{}",
-                s.agent(tid)?,
-                if app.live.lock().unwrap().contains_key(tid) {
-                    "working"
+            let db = s.db()?;
+            let (state, age): (String, u64) = db
+                .query_row(
+                    "SELECT state,max(0,unixepoch()-updated) FROM activity WHERE tid=?",
+                    [tid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?
+                .unwrap_or(("Idle".into(), 0));
+            let status = if app.live.lock().unwrap().contains_key(tid) {
+                if app.waiting(tid) {
+                    "Waiting for your decision".into()
                 } else {
-                    "idle"
-                },
-                access,
-                settings(&s.db()?, tid)?,
-                context
+                    format!("Running for {age}s")
+                }
+            } else if state == "Idle" {
+                state
+            } else {
+                format!("Idle · {state}")
+            };
+            return Ok(format!(
+                "**{}** · {scope} · {status} · {} queued\n{}\n{context}",
+                card::label(&s.agent(tid)?),
+                s.pending(tid)?,
+                settings(&db, tid)?
             ));
         }
         _ => {}
@@ -566,7 +611,7 @@ impl Picker {
             parts.push(json!({"type":1,"components":[{"type":2,"style":2,"label":"Previous","custom_id":format!("sessions:{key}:{}",page.saturating_sub(1)),"disabled":page==0},{"type":2,"style":2,"label":"Next","custom_id":format!("sessions:{key}:{}",page+1),"disabled":page+1==count}]}));
         }
         Ok(
-            json!({"content":format!("**{} sessions · {}/{count}**\n{}",self.agent,page+1,lines.join("\n")),"components":parts,"allowed_mentions":{"parse":[]}}),
+            json!({"content":format!("**{} sessions · {}/{count}**\n{}",card::label(&self.agent),page+1,lines.join("\n")),"components":parts,"allowed_mentions":{"parse":[]}}),
         )
     }
 }
