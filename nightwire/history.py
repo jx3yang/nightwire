@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -74,10 +75,8 @@ def codex_busy(agent, sid):
 
 def _paths(agent: str, cwd: Path | None, target: str | None):
     if agent == "koji":
-        if os.name == "nt":
-            return  # Koji requires a POSIX host.
         root = Path(os.getenv("XDG_STATE_HOME") or Path.home() / ".local/state") / "koji-code"
-        folder = hashlib.sha256(os.fsencode(cwd)).hexdigest() if cwd else "*"
+        folder = hashlib.sha256(os.fsencode(cwd.resolve())).hexdigest() if cwd else "*"
         pattern = f"{folder}/{target or '*'}.json"
     elif agent == "codex":
         root = Path.home() / ".codex" / "sessions"
@@ -97,8 +96,9 @@ def _paths(agent: str, cwd: Path | None, target: str | None):
             if path.resolve(strict=True) != path or not path.is_file():
                 continue
             if agent == "koji" and any(
-                info.st_uid != os.getuid() or info.st_mode & 0o077
-                for info in (path.parent.stat(), path.stat())
+                (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                if os.name == "nt" else (info.st_uid != os.getuid() or info.st_mode & 0o077)
+                for info in (path.parent.lstat(), path.lstat())
             ):
                 continue
             yield path
@@ -113,24 +113,41 @@ class SavedSession:
     cwd: Path
 
 
+def koji_data(path, *, header=False):
+    if os.name != "nt":
+        with path.open("rb") as stream:
+            return stream.read(32768 if header else -1)
+    import pywintypes
+    import win32crypt
+    from .private import open_read
+
+    # Koji encrypts the entire JSON checkpoint with current-user DPAPI.
+    with open_read(path, private=False) as stream:
+        try:
+            data = win32crypt.CryptUnprotectData(stream.read(), None, None, None, 1)[1]
+        except pywintypes.error as exc:
+            raise ValueError("Unavailable Koji checkpoint") from exc
+    return data[:32768] if header else data
+
+
 def _directory(path: Path, agent: str, sid: str) -> Path | None:
     # Read only a bounded header. Never forward transcript contents to Discord.
-    with path.open("rb") as f:
-        if agent == "koji":
-            # Session.save writes metadata before the potentially very large history.
-            header, separator, _ = f.read(32768).partition(b', "history":')
-            if not separator:
-                return None
-            meta = json.loads(header + b"}")
-            if meta.get("version") != 1 or not isinstance(meta.get("cwd"), str):
-                return None
-            cwd = Path(meta["cwd"])
-            if (
-                cwd.is_absolute()
-                and hashlib.sha256(os.fsencode(cwd)).hexdigest() == path.parent.name
-            ):
-                return cwd
+    if agent == "koji":
+        # Session.save writes metadata before the potentially very large history.
+        header, separator, _ = koji_data(path, header=True).partition(b', "history":')
+        if not separator:
             return None
+        meta = json.loads(header + b"}")
+        if meta.get("version") != 1 or not isinstance(meta.get("cwd"), str):
+            return None
+        cwd = Path(meta["cwd"])
+        if (
+            cwd.is_absolute()
+            and hashlib.sha256(os.fsencode(cwd)).hexdigest() == path.parent.name
+        ):
+            return cwd
+        return None
+    with path.open("rb") as f:
         for _ in range(64):
             line = f.readline(1024 * 1024)
             if not line or len(line) >= 1024 * 1024 or f.tell() > 2 * 1024 * 1024:
@@ -262,6 +279,8 @@ def handback(agent: str, session_id: str) -> str:
     if agent not in ("codex", "claude", "koji") or not _valid(session_id, agent):
         raise ValueError("No valid session to hand back.")
     if agent == "koji":
+        if os.name == "nt":
+            return rf"C:\Projects\koji-code\koji-code.cmd resume {session_id}"
         return f"~/Projects/koji-code/koji-code resume {session_id}"
     prefix = "codex resume" if agent == "codex" else "claude --resume"
     return f"{prefix} {session_id}"

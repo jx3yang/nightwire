@@ -85,7 +85,7 @@ In an idle **read-only thread**, `/schedule minutes:60 repeat:daily runs:7 promp
         "koji-code cook agent swarm bash",
         """Use `/ask agent:koji prompt:Check my tests`. Koji and its workers share Codex write and network defaults. Check `/permissions scope:codex-default` or use `write:False` for read-only inspection. Koji and delegation use **paid OpenAI API credits**.
 
-Koji uses native Bash by default and `codex sandbox` for restricted turns. Ask mode prompts once per writable turn. Saved Koji sessions with `--ask` still require individual approvals. Try `!agent Find the bug`, `!swarm Review the repo` or `!cook Optimize the parser` as plain messages. Follow-ups queue.
+Koji uses Git Bash on Windows and native Bash elsewhere by default and `codex sandbox` for restricted turns. Ask mode prompts once per writable turn. Saved Koji sessions with `--ask` still require individual approvals. Try `!agent Find the bug`, `!zerg Review the repo` or `!cook Optimize the parser` as plain messages. Follow-ups queue.
 
 Use `/sessions agent:koji`, `/resume session:<32-character ID>`, `/context` and `/handback`. Exit the terminal Koji client before resuming.""",
     ),

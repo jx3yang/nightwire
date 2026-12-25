@@ -9,7 +9,7 @@ This tracks the terminal-parity audit at `0ed658d`. Priorities are proposals. Ch
 - [ ] Honor CLI settings for apps, hooks and plugins where compatible with the selected permissions. Explain conflicts before starting work.
 - [ ] Replace the 128-character model-name filter and fixed effort list with CLI discovery and validation.
 - [ ] Handle CLI protocol records over 8 MiB without losing the turn. Test a large image event.
-- [ ] Support native Windows Koji sessions. Verify session continuity and file delivery without a Linux dependency.
+- [x] Support native Windows Koji sessions. Verify session continuity and file delivery without a Linux dependency.
 - [ ] Separate stopping the current turn from clearing queued messages. Preserve pending replies by default or expose both actions explicitly.
 - [ ] Recover a stalled Discord connection during active work without killing a healthy agent. Test laptop sleep, lost Wi-Fi, missed messages, duplicate delivery and final-answer retrieval.
 - [ ] Detect a frozen supervisor independently of exit status. Test the watchdog's 5, 15 and 60 second retries, five-minute reset, exhausted retries and deliberate stops. Evaluate longer backoff for persistent outages.

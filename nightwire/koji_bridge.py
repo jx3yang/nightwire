@@ -2,6 +2,7 @@
 
 import base64
 import json
+import os
 import shlex
 import sys
 import tempfile
@@ -13,7 +14,7 @@ def send(kind, **fields):
 
 
 def main():
-    checkout = Path.home() / "Projects/koji-code"
+    checkout = Path(sys.argv[1])
     if not (checkout / "koji/agent.py").is_file():
         send("error", reason="missing")
         return
@@ -26,6 +27,14 @@ def main():
     from koji.shell import Shell
 
     request = json.loads(input())
+    bash = "/bin/bash"
+    if os.name == "nt":
+        from koji.shell import bash_path
+
+        bash = bash_path()
+        if not bash:
+            send("error", reason="bash")
+            return
     try:
         key = load_key()
     except (OSError, ValueError):
@@ -44,23 +53,25 @@ def main():
             return json.loads(input())
         policy = (
             f"sandbox_workspace_write={{network_access={network}, "
-            f"writable_roots=[{json.dumps(str(shell.scratch))}], "
+            f"writable_roots=[{json.dumps(shell.scratch.as_posix())}], "
             "exclude_tmpdir_env_var=true, exclude_slash_tmp=true}"
         )
         args = [
-            "codex",
-            "sandbox",
+            *(request["sandbox"] or ["codex", "sandbox"]),
             "-c",
             f'sandbox_mode="{mode}"',
             "-c",
             policy,
             "--",
-            "/bin/bash",
+            bash,
             "--noprofile",
             "--norc",
             "-c",
             command,
         ]
+        if os.name == "nt":
+            # Git Bash must not translate the inner command or TOML as paths.
+            args = ["env", "MSYS2_ARG_CONV_EXCL=*", *args]
         return original_run(shell, "exec " + shlex.join(args))
 
     if not request["full_host"]:
@@ -81,6 +92,10 @@ def main():
     if request["model"]:
         api.model = request["model"]
     cwd = Path.cwd()
+    if os.name == "nt" and request["session"]:
+        if not (Session.folder(cwd) / (request["session"] + ".json")).is_file():
+            send("error", reason="session")
+            return
     session = Session(cwd, key, session_id=request["session"])
     pending = []
     strict = False
@@ -104,8 +119,11 @@ def main():
         explicit = None
         if not request["images"]:
             command, _, task = prompt.partition(" ")
-            if command in ("!agent", "!swarm", "!cook") and task.strip():
-                explicit = MODES[command[1:]]
+            name = command.removeprefix("!")
+            if name in ("swarm", "zerg") and name not in MODES:
+                name = "zerg" if "zerg" in MODES else "swarm"
+            if command.startswith("!") and name in MODES and task.strip():
+                explicit = MODES[name]
                 prompt = task.strip()
         if request["images"]:
             prompt = [{"type": "input_text", "text": prompt}]

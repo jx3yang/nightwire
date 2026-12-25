@@ -103,7 +103,7 @@ def context_line(agent, sid, cwd, detail=True):
             if agent == "koji":
                 if path.stat().st_size > 16 * 1024 * 1024:
                     return "Koji · Checkpoint too large for usage inspection."
-                data = json.loads(path.read_bytes()).get("usage", {})
+                data = json.loads(history.koji_data(path)).get("usage", {})
                 incoming, outgoing = data.get("input_tokens"), data.get("output_tokens")
                 if _count(incoming) and _count(outgoing):
                     return f"Koji · API session total · {incoming:,} input · {outgoing:,} output tokens"

@@ -14,19 +14,6 @@ from nightwire.runners import RunnerError
 SID = "ac" * 16
 
 
-@unittest.skipUnless(os.name == "nt", "Native Windows only")
-class NativeKojiTests(unittest.IsolatedAsyncioTestCase):
-    async def test_no_implicit_bridge_or_replacement_session(self):
-        self.assertFalse(koji_runner.installed())
-        with patch("nightwire.runners._spawn") as spawn:
-            with self.assertRaisesRegex(RunnerError, "POSIX"):
-                await koji_runner.run(
-                    "koji", Path.cwd(), "hi", SID, AsyncMock(), writable=False, ask=AsyncMock()
-                )
-            spawn.assert_not_awaited()
-
-
-@unittest.skipIf(os.name == "nt", "Koji requires a POSIX host")
 class KojiTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.state_folder = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -34,6 +21,10 @@ class KojiTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(
             patch.dict(os.environ, HOME=str(self.home), XDG_STATE_HOME="", NIGHTWIRE_CONTROL="")
         )
+        self.enterContext(patch("nightwire.paths.projects", return_value=self.home / "Projects"))
+        if os.name == "nt":
+            self.enterContext(patch.dict(os.environ, USERPROFILE=str(self.home)))
+            self.enterContext(patch("nightwire.runners.executable", return_value="codex.exe"))
         self.cwd = self.home / "workspace"
         self.cwd.mkdir()
         self.emit = AsyncMock()
@@ -57,7 +48,13 @@ class KojiTests(unittest.IsolatedAsyncioTestCase):
                 )
             )
         )
-        path.chmod(0o600)
+        if os.name == "nt":
+            import win32crypt
+            path.write_bytes(win32crypt.CryptProtectData(
+                path.read_bytes(), None, None, None, None, 1
+            ))
+        else:
+            path.chmod(0o600)
         return path
 
     async def test_session_browser_handback_usage(self):
@@ -66,11 +63,15 @@ class KojiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((saved.cwd, saved.agent), (self.cwd, "koji"))
         self.assertEqual((await history.browse("koji"))[0][0].id, SID)
         self.assertEqual(await history.resolve("koji", self.cwd, SID), SID)
-        self.assertIn("koji-code resume " + SID, history.handback("koji", SID))
+        command = "koji-code.cmd" if os.name == "nt" else "koji-code"
+        self.assertIn(command + " resume " + SID, history.handback("koji", SID))
         self.assertIn("11 input · 7 output", usage.context_line("koji", SID, self.cwd))
         with self.assertRaises(ValueError):
             await history.locate(SID, "codex")
-        path.chmod(0o644)
+        if os.name == "nt":
+            path.write_bytes(b"not encrypted")
+        else:
+            path.chmod(0o644)
         self.assertEqual(await history.browse("koji"), [])
 
     async def test_missing_install(self):
@@ -90,18 +91,25 @@ class Responses:
     def __init__(self,key): self.model='test'
     def create(self,instructions,items,tools,**kwargs): return tools
 """,
-            "cli": "MODES={'agent':'agent','swarm':'swarm','cook':'cook'}",
+            "cli": "MODES={'agent':'agent','zerg':'zerg','cook':'cook'}",
             "shell": """import shlex
+def bash_path(): return 'C:/Program Files/Git/usr/bin/bash.exe'
 class Shell:
     def __init__(self,cwd,scratch): self.scratch=scratch
     def run(self,command):
         if command == "echo native": return {"output": "native"}
         args=shlex.split(command)
+        if args[1]=='env':
+            assert args[2:5]==['MSYS2_ARG_CONV_EXCL=*','codex.exe','sandbox']
+            assert args[-5].endswith('/bash.exe')
+            return {'output':' '.join(args)}
         assert args[:4]==['exec','codex','sandbox','-c']
         assert args[7:-1]==['--','/bin/bash','--noprofile','--norc','-c']
         return {'output':args[4]+' '+args[6]+' '+args[-1]}
 """,
             "session": f"""class Session:
+    @staticmethod
+    def folder(cwd): return cwd
     def __init__(self,cwd,key,session_id): self.id=session_id or '{SID}'
     def restore(self,agent):
         self.ask=True
@@ -117,6 +125,9 @@ class Agent:
         assert 'private input' not in str(sys.argv)
         assert 'OPENAI_API_KEY' not in os.environ
         assert self.api.create('', [], ['bash'])
+        if isinstance(prompt, list):
+            assert prompt[1]["image_url"].startswith("data:image/png;base64,")
+            return "image received"
         if prompt.startswith("powershell.exe") or prompt.startswith("echo"):
             assert self.approve(prompt)
             return type(self.shell)(None,self.shell.scratch).run(prompt)["output"]
@@ -163,6 +174,7 @@ class Agent:
         self.assertEqual(self.ask.await_args.args[1], ["Deny", "Allow once"])
         self.ask.reset_mock()
         self.ask.side_effect = ["Deny", "Allow once"]
+        (self.cwd / (SID + ".json")).touch()
         self.assertEqual(
             await self.turn(SID, confirm_writes=False), (SID, "False True cook test-model high")
         )
@@ -170,11 +182,33 @@ class Agent:
         self.assertNotIn("Allow turn", self.ask.await_args.args[1])
 
     async def test_decline_before_api(self):
+        self.fake()
         self.ask.return_value = "Deny"
         with self.assertRaisesRegex(RunnerError, "declined"):
             await self.turn(network=True, windows_access=True)
-        self.assertIn("PowerShell", self.ask.await_args.args[0])
+        if os.name != "nt":
+            self.assertIn("PowerShell", self.ask.await_args.args[0])
 
+    async def test_delegation_alias_and_images(self):
+        self.fake()
+        for command in ("!zerg", "!swarm"):
+            _, answer = await self.turn(prompt=command + " work", confirm_writes=False)
+            self.assertIn("zerg", answer)
+        image = self.cwd / "image.png"
+        image.write_bytes(b"image")
+        _, answer = await self.turn(image_path=image)
+        self.assertEqual(answer, "image received")
+
+    @unittest.skipUnless(os.name == "nt", "Windows sandbox")
+    async def test_windows_worker_and_missing_checkpoint(self):
+        self.fake()
+        _, result = await self.turn(prompt="echo restricted", writable=False)
+        self.assertIn('sandbox_mode="read-only"', result)
+        self.assertIn("network_access=false", result)
+        with self.assertRaisesRegex(RunnerError, "checkpoint missing"):
+            await self.turn(SID, writable=False)
+
+    @unittest.skipIf(os.name == "nt", "Linux sandbox")
     async def test_worker_sandbox_and_windows(self):
         self.fake()
         command = "echo 'one'; echo $(date)"

@@ -9,12 +9,14 @@ import sys
 from contextlib import suppress
 from pathlib import Path
 
-from . import gpu, runners, windows
+from . import gpu, paths, runners, windows
 from .media import image_paths
 
 ERRORS = {
-    "missing": "Install a trusted koji-code checkout at ~/Projects/koji-code.",
-    "auth": "Authenticate Koji locally with ~/Projects/koji-code/koji-code auth.",
+    "missing": f"Install a trusted koji-code checkout at {paths.PROJECTS}/koji-code.",
+    "session": "Koji checkpoint missing in this folder. Restore it or use /ask agent:koji for a new session.",
+    "bash": "Install Git for Windows with Git Bash to run Koji.",
+    "auth": "Run koji-code auth in your local Koji checkout.",
     "workflow": "Finish the pending Koji workflow in the terminal, then reconnect the session.",
     "api": "Koji API request failed. Check API credits, model access, network and Koji login.",
 }
@@ -22,7 +24,7 @@ FAILURE = "Koji failed. Check the local checkout, session and API configuration.
 
 
 def installed():
-    return os.name != "nt" and (Path.home() / "Projects/koji-code/koji/agent.py").is_file()
+    return (paths.projects() / "koji-code/koji/agent.py").is_file()
 
 
 async def run(
@@ -42,14 +44,14 @@ async def run(
     effort=None,
     image_path=None,
 ):
-    if os.name == "nt":
-        raise runners.RunnerError("Koji requires a POSIX host. This thread remains linked.")
+    if not installed():
+        raise runners.RunnerError(ERRORS["missing"])
     if session and not re.fullmatch("[a-f0-9]{32}", session):
         raise runners.RunnerError("Invalid Koji session ID.")
     if full_host and not (writable and network and (windows_access or not windows.is_wsl())):
         raise runners.RunnerError("Full host requires writes and network.")
     network = bool(writable and network)
-    windows_access = bool(writable and windows_access)
+    windows_access = bool(os.name != "nt" and writable and windows_access)
     if writable and confirm_writes:
         question = (
             "Allow Koji and its workers to run commands and edit this workspace for this turn?"
@@ -67,8 +69,17 @@ async def run(
         "-I",
         "-B",
         "-S",
+        "-X",
+        "utf8",
         str(Path(__file__).with_name("koji_bridge.py").resolve()),
+        str(paths.projects() / "koji-code"),
     ]
+    sandbox = None
+    if os.name == "nt" and not full_host:
+        binary = runners.executable("codex")
+        if not binary:
+            raise runners.RunnerError("Restricted Koji turns require the native Codex CLI.")
+        sandbox = [binary, "sandbox", *runners.windows_sandbox()]
     env = runners.environment()
     gpu.configure(env)
     if full_host and windows_access:
@@ -83,6 +94,7 @@ async def run(
     try:
         request = dict(
             prompt=prompt,
+            sandbox=sandbox,
             session=session,
             writable=writable,
             network=network,
@@ -143,14 +155,9 @@ async def run(
         raise runners.RunnerError(FAILURE) from exc
     finally:
         proc.stdin.close()
-        try:
-            if proc.returncode is None:
-                # Koji cleans up Bash's separate process group on KeyboardInterrupt.
-                with suppress(ProcessLookupError, TimeoutError):
-                    os.killpg(proc.pid, signal.SIGINT)
-                    await asyncio.wait_for(proc.wait(), 2)
-                if proc.returncode is None:
-                    await runners._stop(proc, lifetime)
-        finally:
-            if lifetime is not None:
-                os.close(lifetime)
+        if os.name != "nt" and proc.returncode is None:
+            # Let Koji clean up its separate Bash process group.
+            with suppress(ProcessLookupError, TimeoutError):
+                os.killpg(proc.pid, signal.SIGINT)
+                await asyncio.wait_for(proc.wait(), 2)
+        await runners._finish(proc, lifetime)

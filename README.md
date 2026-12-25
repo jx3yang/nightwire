@@ -59,7 +59,7 @@ The logon task runs a small watchdog. If the supervisor exits with an error, the
 
 The supervisor builds a tested snapshot on first launch. Discord's owner controls stage updates and roll back to the previous healthy release. To replace the frozen launcher after an upgrade, stop the task, run `.\windows.ps1 refresh-launcher`, then start the task. The launcher and the worker release are separate.
 
-Native Codex and Claude use Windows executables on PATH. Restricted Codex turns use the Windows sandbox backend selected in your Codex config, defaulting to the unelevated backend when unset. This does not change your CLI config. The WSL PowerShell bridge is inactive. Use `full_host:False` to restrict a writable thread, or `mode:read` to disable edits. The `windows` switch applies only to WSL. On Windows, `/gpu` checks CUDA on the host. Koji requires a POSIX host. Nightwire leaves those sessions in place and never starts WSL to run them.
+Native Codex and Claude use Windows executables on PATH. Restricted Codex turns use the Windows sandbox backend selected in your Codex config, defaulting to the unelevated backend when unset. This does not change your CLI config. The WSL PowerShell bridge is inactive. Use `full_host:False` to restrict a writable thread, or `mode:read` to disable edits. The `windows` switch applies only to WSL. On Windows, `/gpu` checks CUDA on the host. Koji uses native Windows Python and Git Bash. See [Koji](#koji) for setup and session storage.
 
 ### Start on Linux or macOS
 
@@ -74,12 +74,16 @@ The wizard writes `~/.config/nightwire/config.toml` and optionally `~/.config/ni
 
 ## Koji
 
-Use a trusted [koji-code](https://github.com/jx3yang/koji-code) checkout at `~/Projects/koji-code`. Run `~/Projects/koji-code/koji-code auth` once in a terminal, then `~/Projects/koji-code/koji-code doctor`. **Koji uses paid OpenAI API credits independently of your Codex subscription.** Nightwire starts an isolated Python process that imports your local Koji code on each turn. Changes to that checkout take effect immediately. Only grant write access to it if you trust the agent to change your harness.
+Use a trusted [koji-code](https://github.com/jx3yang/koji-code) checkout. On Windows install Git for Windows, keep Koji at `C:\Projects\koji-code` and run `C:\Projects\koji-code\koji-code.cmd doctor` in PowerShell. If the credential is missing, run the same command with `auth` instead of `doctor`. Nightwire uses Koji's saved Windows credential under the signed-in account. On Linux and macOS use `~/Projects/koji-code/koji-code auth` and then `~/Projects/koji-code/koji-code doctor`.
+
+Windows Koji encrypts credentials and checkpoints with current-user DPAPI. Nightwire can discover, resume and report usage for native checkpoints. A Discord thread binding alone cannot restore an old Linux transcript. If the checkpoint is missing, keep the thread and start a separate session with `/ask agent:koji`, or restore a compatible checkpoint first.
+
+**Koji uses paid OpenAI API credits independently of your Codex subscription.** Nightwire starts an isolated Python process that imports your local Koji code on each turn. Changes to that checkout take effect immediately. Only grant write access to it if you trust the agent to change your harness.
 
 - `/ask agent:koji prompt:Check the tests` uses the same defaults as Codex. Check them with `/permissions scope:codex-default`. Use `write:False` for read-only inspection.
 - Koji and its workers use their native Bash runner in full-host mode. Restricted turns require the local Codex CLI for `codex sandbox`. The Koji API connection is independent of shell networking.
 - Automatic writes also allow delegation, which can spend additional credits. In ask mode you approve once per writable turn. Koji checkpoints saved with `--ask` or interrupted during command execution still require individual approvals.
-- Ask naturally or send a plain text message starting with `!agent `, `!swarm ` or `!cook ` with the default persona. Koji chooses worker models and effort for its native modes. Nightwire’s separate `/swarm lead:koji` pairs Koji with Codex. Compare and reviewer roles have read-only tools.
+- Ask naturally or send a plain text message starting with `!agent `, `!zerg ` (also `!swarm `) or `!cook ` with the default persona. Koji chooses worker models and effort for its native modes. Nightwire’s separate `/swarm lead:koji` pairs Koji with Codex. Compare and reviewer roles have read-only tools.
 - Replies queue while busy. Use `/stop` to cancel, `/tune` to choose a model or effort, and `/context` for saved API token totals. Exit the terminal session first. Use `/sessions agent:koji`, `/resume session:<32-character ID>` or `/handback`. Finish interrupted delegated workflows in Koji’s terminal before reconnecting. The worker uses the saved API key file and the default state directory or its own `XDG_STATE_HOME`.
 
 ## Working folders
