@@ -64,22 +64,34 @@ impl Store {
             )
             .optional()?)
     }
-    pub fn bind(
+    pub fn bind_agent(
         &self,
+        agent: &str,
         tid: &str,
         cwd: &Path,
         session: Option<&str>,
+        access: (&str, bool),
+        notify: bool,
+    ) -> Result<()> {
+        let (mode, explicit) = access;
+        ensure!(matches!(agent, "codex" | "koji" | "claude"));
+        self.insert((agent, tid, cwd, session), mode, explicit, notify)
+    }
+    fn insert(
+        &self,
+        binding: (&str, &str, &Path, Option<&str>),
         mode: &str,
         explicit: bool,
         notify: bool,
     ) -> Result<()> {
+        let (agent, tid, cwd, session) = binding;
         let mut db = self.db()?;
         let tx = db.transaction()?;
         ensure!(matches!(mode, "read" | "write"));
         if let Some(s) = session {
             ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE session=?1 UNION ALL SELECT 1 FROM peers WHERE session=?1)",[s],|r|r.get::<_,bool>(0))?);
         }
-        tx.execute("INSERT INTO threads(id,owner,agent,project,cwd,writable,session) VALUES(?,?,'codex',?,?,?,?)",params![tid,self.owner,cwd.file_name().unwrap_or_default().to_string_lossy(),cwd.to_string_lossy(),mode=="write",session])?;
+        tx.execute("INSERT INTO threads(id,owner,agent,project,cwd,writable,session) VALUES(?,?,?,?,?,?,?)",params![tid,self.owner,agent,cwd.file_name().unwrap_or_default().to_string_lossy(),cwd.to_string_lossy(),mode=="write",session])?;
         tx.execute(
             "INSERT INTO prefs(tid,notify) VALUES(?,?)",
             params![tid, notify.then_some(0)],
@@ -95,17 +107,19 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
-    pub fn claim(&self, tid: &str, mid: &str) -> Result<bool> {
-        let n = mid.parse::<i64>()?;
-        let db = self.db()?;
-        Ok(db.execute("INSERT OR IGNORE INTO discord_receipts(tid,mid) SELECT ?1,?2 WHERE EXISTS(SELECT 1 FROM threads WHERE id=?1 AND owner=?3 AND agent='codex') AND NOT EXISTS(SELECT 1 FROM discord_cursor WHERE tid=?1 AND last_id>=?2)",params![tid,n,self.owner])?==1)
+    pub fn agent(&self, tid: &str) -> Result<String> {
+        Ok(self.db()?.query_row(
+            "SELECT agent FROM threads WHERE id=? AND owner=?",
+            params![tid, self.owner],
+            |r| r.get(0),
+        )?)
     }
     pub fn request(&self, tid: &str, prompt: String) -> Result<(Request, bool)> {
         let db = self.db()?;
         let (cwd,session,writable,mode,model,effort,notify):(String,Option<String>,bool,String,Option<String>,Option<String>,bool)=db.query_row(
  "SELECT t.cwd,t.session,t.writable,coalesce(c.mode,'ask'),p.model,p.effort,p.notify IS NOT NULL
  FROM threads t JOIN prefs p ON p.tid=t.id LEFT JOIN codex_modes c ON c.tid=t.id
- WHERE t.id=? AND t.owner=? AND t.agent='codex' AND p.strategy='solo' AND p.persona='default'
+ WHERE t.id=? AND t.owner=? AND t.agent IN ('codex','koji','claude') AND p.strategy='solo' AND p.persona='default'
  AND NOT EXISTS(SELECT 1 FROM backlog b WHERE b.tid=t.id)",params![tid,self.owner],
  |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
         let access = if !writable || mode == "read" {
@@ -205,7 +219,7 @@ impl Store {
         let current: String = tx.query_row(
             "SELECT CASE WHEN t.writable THEN coalesce(m.mode,'ask') ELSE 'read' END
              FROM threads t LEFT JOIN codex_modes m ON t.id=m.tid
-             WHERE t.id=? AND t.owner=? AND t.agent='codex'",
+             WHERE t.id=? AND t.owner=? AND t.agent IN ('codex','koji','claude')",
             params![tid, self.owner],
             |r| r.get(0),
         )?;

@@ -79,7 +79,11 @@ async fn resume_steer_question_and_final_message() {
     let (reader, writer) = tokio::io::split(a);
     let (server, mut reply) = tokio::io::split(b);
     let mut lines = BufReader::new(server).lines();
-    tx.send(Command::Steer("follow up".into())).unwrap();
+    tx.send(Command::Images(
+        "follow up".into(),
+        vec![PathBuf::from("demo.png")],
+    ))
+    .unwrap();
     let server = async {
         assert_eq!(read(&mut lines).await["method"], "initialize");
         send(&mut reply, json!({"id":1,"result":{}})).await.unwrap();
@@ -101,6 +105,8 @@ async fn resume_steer_question_and_final_message() {
         let steer = read(&mut lines).await;
         assert_eq!(steer["method"], "turn/steer");
         assert_eq!(steer["params"]["expectedTurnId"], "t");
+        assert_eq!(steer["params"]["input"][1]["type"], "localImage");
+        assert_eq!(steer["params"]["input"][1]["path"], "demo.png");
         send(
             &mut reply,
             json!({"id":steer["id"],"result":{"turnId":"t"}}),

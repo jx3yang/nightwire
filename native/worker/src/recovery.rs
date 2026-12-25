@@ -1,0 +1,615 @@
+//! Reconcile the Discord gateway against oldest-first thread history.
+//! A live event gets a receipt, never a high-water mark. Only a contiguous
+//! history page can advance that mark. This is also the Python worker's format.
+use super::{App, Store, field, owner, uploads};
+use anyhow::{Result, ensure};
+use futures_util::{StreamExt, stream};
+use reqwest::Method;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    sync::{Arc, atomic::Ordering},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::Mutex;
+
+#[derive(Default)]
+pub struct Recovery {
+    scanning: Mutex<()>,
+    locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+impl Recovery {
+    async fn lock(&self, tid: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = self
+            .locks
+            .lock()
+            .await
+            .entry(tid.into())
+            .or_default()
+            .clone();
+        lock.lock_owned().await
+    }
+}
+
+fn cursor(db: &Connection, s: &Store, tid: &str) -> Result<Option<i64>> {
+    Ok(db
+        .query_row(
+            "SELECT c.last_id FROM discord_cursor c JOIN threads t ON t.id=c.tid
+         WHERE c.tid=? AND c.last_id>0 AND c.guild=? AND c.channel=? AND t.owner=? AND t.agent IN ('codex','koji','claude')",
+            params![tid, s.guild, s.parent, s.owner],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+fn unseen(db: &Connection, s: &Store, tid: &str, mid: i64) -> Result<bool> {
+    Ok(cursor(db, s, tid)?.is_some_and(|last| mid > last)
+        && !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM discord_receipts WHERE tid=? AND mid=?)",
+            params![tid, mid],
+            |r| r.get::<_, bool>(0),
+        )?)
+}
+
+fn interrupted(db: &Connection, tid: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM activity WHERE tid=? AND state NOT IN ('Done','Idle','Queued'))",
+        [tid],|r|r.get(0))?)
+}
+
+pub fn activate(s: &Store) -> Result<()> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
+    let boundary = ((now - 1_420_070_400_000) << 22) | 0x3fffff;
+    let release = std::env::var("NIGHTWIRE_RELEASE").unwrap_or_else(|_| "native".into());
+    let prior = if std::env::var("NIGHTWIRE_TRIAL").as_deref() == Ok("1") {
+        std::env::var("NIGHTWIRE_PREVIOUS").ok()
+    } else {
+        Some(release.clone())
+    };
+    activate_at(s, &release, prior.as_deref(), boundary)
+}
+
+fn activate_at(s: &Store, release: &str, prior: Option<&str>, boundary: i64) -> Result<()> {
+    let mut db = s.db()?;
+    let tx = db.transaction()?;
+    tx.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS native_automatic(seq INTEGER PRIMARY KEY);
+        CREATE TRIGGER IF NOT EXISTS clear_automatic AFTER DELETE ON native_queue
+        BEGIN DELETE FROM native_automatic WHERE seq=old.seq; END;",
+    )?;
+    let previous: Option<String> = tx
+        .query_row(
+            "SELECT release FROM inbox_activation WHERE owner=? AND guild=? AND channel=?",
+            params![s.owner, s.guild, s.parent],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let continuous = previous.as_deref().is_some_and(|p| prior == Some(p));
+    let tids = tx
+        .prepare("SELECT id FROM threads WHERE owner=? AND agent IN ('codex','koji','claude')")?
+        .query_map([&s.owner], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for tid in tids {
+        let known = continuous && cursor(&tx, s, &tid)?.is_some();
+        if !known {
+            // Missing or stale cursors are not a mandate to replay the entire thread.
+            tx.execute(
+                "INSERT OR REPLACE INTO discord_cursor VALUES(?,?,?,?)",
+                params![tid, s.guild, s.parent, boundary],
+            )?;
+            tx.execute(
+                "DELETE FROM discord_receipts WHERE tid=? AND mid<=?",
+                params![tid, boundary],
+            )?;
+        }
+        let safe = known && !interrupted(&tx, &tid)?;
+        if !safe {
+            tx.execute(
+                "DELETE FROM native_automatic WHERE seq IN
+                (SELECT seq FROM native_queue WHERE tid=? AND owner=?)",
+                params![tid, s.owner],
+            )?;
+        }
+        // Move each legacy FIFO as a unit. Leave binaries, approval-gated entries
+        // and mismatched Discord scopes intact for a compatible release.
+        let blocked: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM backlog WHERE tid=? AND
+                (guild IS NOT ? OR channel IS NOT ? OR image IS NOT NULL OR interactive IS NOT 0))",
+            params![tid, s.guild, s.parent],
+            |r| r.get(0),
+        )?;
+        if blocked {
+            continue;
+        }
+        let pending = tx
+            .prepare("SELECT seq,prompt FROM backlog WHERE tid=? ORDER BY seq")?
+            .query_map([&tid], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (seq, prompt) in pending {
+            tx.execute(
+                "INSERT INTO native_queue(tid,owner,prompt) VALUES(?,?,?)",
+                params![tid, s.owner, prompt],
+            )?;
+            if safe {
+                tx.execute(
+                    "INSERT INTO native_automatic VALUES(?)",
+                    [tx.last_insert_rowid()],
+                )?;
+            }
+            tx.execute("DELETE FROM backlog WHERE seq=?", [seq])?;
+        }
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO inbox_activation VALUES (?,?,?,?)",
+        params![s.owner, s.guild, s.parent, release],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn held(s: &Store, tid: &str) -> Result<String> {
+    let count: i64 = s
+        .db()?
+        .query_row("SELECT count(*) FROM backlog WHERE tid=?", [tid], |r| {
+            r.get(0)
+        })?;
+    Ok(if count > 0 {
+        format!(
+            " {count} legacy replies held. Use the Python release to review attachments, scope or approvals."
+        )
+    } else {
+        String::new()
+    })
+}
+
+pub fn starting(s: &Store, tid: &str) -> Result<()> {
+    s.db()?.execute(
+        "INSERT OR REPLACE INTO activity VALUES(?,'Running',unixepoch())",
+        [tid],
+    )?;
+    Ok(())
+}
+
+pub fn finish(s: &Store, tid: &str, ok: bool) -> Result<()> {
+    let mut db = s.db()?;
+    let tx = db.transaction()?;
+    let state = if ok { "Done" } else { "Failed" };
+    tx.execute(
+        "INSERT OR REPLACE INTO activity VALUES(?,?,unixepoch())",
+        params![tid, state],
+    )?;
+    tx.execute(
+        "INSERT INTO events VALUES(?,?,unixepoch())",
+        params![tid, state],
+    )?;
+    if !ok {
+        tx.execute(
+            "DELETE FROM native_automatic WHERE seq IN
+            (SELECT seq FROM native_queue WHERE tid=? AND owner=?)",
+            params![tid, s.owner],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn advance(s: &Store, tid: &str, mid: i64) -> Result<()> {
+    let mut db = s.db()?;
+    let tx = db.transaction()?;
+    ensure!(cursor(&tx, s, tid)?.is_some());
+    tx.execute(
+        "UPDATE discord_cursor SET last_id=max(last_id,?) WHERE tid=?",
+        params![mid, tid],
+    )?;
+    tx.execute(
+        "DELETE FROM discord_receipts WHERE tid=? AND mid<=?",
+        params![tid, mid],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+// Commit the receipt and any held prompt together. Never retry a claimed turn
+// after an ambiguous crash. An explicit new live message may start a fresh turn.
+fn claim(s: &Store, tid: &str, mid: i64, held: Option<&str>, starting: bool) -> Result<bool> {
+    let mut db = s.db()?;
+    let tx = db.transaction()?;
+    if !unseen(&tx, s, tid, mid)? {
+        return Ok(false);
+    }
+    tx.execute(
+        "INSERT INTO discord_receipts VALUES(?,?)",
+        params![tid, mid],
+    )?;
+    if let Some(prompt) = held {
+        tx.execute(
+            "INSERT INTO native_queue(tid,owner,prompt) VALUES(?,?,?)",
+            params![tid, s.owner, prompt],
+        )?;
+    } else if starting {
+        tx.execute(
+            "INSERT OR REPLACE INTO activity VALUES(?,'Running',unixepoch())",
+            [tid],
+        )?;
+    }
+    tx.commit()?;
+    Ok(true)
+}
+
+fn active(app: &App, tid: &str) -> bool {
+    app.live.lock().unwrap().contains_key(tid)
+}
+
+fn take_auto(s: &Store, tid: &str) -> Result<Option<String>> {
+    let mut db = s.db()?;
+    let tx = db.transaction()?;
+    if interrupted(&tx, tid)? {
+        return Ok(None);
+    }
+    let value=tx.query_row(
+        "DELETE FROM native_queue WHERE seq=(SELECT min(seq) FROM native_queue WHERE tid=? AND owner=?)
+         AND seq IN (SELECT seq FROM native_automatic) RETURNING prompt",
+        params![tid,s.owner],|r|r.get::<_,String>(0)).optional()?;
+    if value.is_some() {
+        tx.execute(
+            "INSERT OR REPLACE INTO activity VALUES(?,'Running',unixepoch())",
+            [tid],
+        )?;
+    }
+    tx.commit()?;
+    Ok(value)
+}
+
+pub async fn incoming(app: &Arc<App>, message: &Value) -> Result<()> {
+    let tid = field(message, "channel_id")?;
+    if cursor(&app.store.db()?, &app.store, tid)?.is_none() {
+        return Ok(());
+    }
+    let _guard = app.recovery.lock(tid).await;
+    accept(app, tid, message, false).await?;
+    Ok(())
+}
+
+async fn accept(app: &Arc<App>, tid: &str, v: &Value, recovered: bool) -> Result<bool> {
+    let s = &app.store;
+    if !owner(v, s) || v["channel_id"] != tid || !matches!(v["type"].as_u64(), Some(0 | 19)) {
+        return Ok(false);
+    }
+    let mid = field(v, "id")?.parse::<i64>()?;
+    if !unseen(&s.db()?, s, tid, mid)? {
+        return Ok(false);
+    }
+    ensure!(!app.draining.load(Ordering::Acquire) || (!recovered && active(app, tid)));
+    let start = Instant::now();
+    app.api.check(s, tid).await?;
+    let live = active(app, tid);
+    let mut prompt = field(v, "content")?.trim().to_owned();
+    let files = v["attachments"].as_array().filter(|a| !a.is_empty());
+    let staged = matches!(
+        prompt
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "!add" | "!send" | "!clearfiles"
+    );
+    let hold = recovered && !live && (interrupted(&s.db()?, tid)? || s.queued(tid)? > 0);
+    let reject = if staged {
+        Some("Batch commands aren't available here. Send images directly in one message.")
+    } else if files.is_some() && hold {
+        Some("Image input was held back after interruption. Review /queue and resend the images.")
+    } else if files.is_some() && live && s.agent(tid)? != "codex" {
+        Some("Only Codex can accept images mid-turn. No prompt sent. Resend when idle.")
+    } else {
+        None
+    };
+    if let Some(reason) = reject {
+        app.api.send(s, tid, reason, false).await?;
+        claim(s, tid, mid, None, false)?;
+        return Ok(false);
+    }
+    let images = if let Some(items) = files {
+        if prompt.is_empty() {
+            prompt = "Inspect the attached images.".into();
+        }
+        let Ok(dir) = uploads::download(&app.api.http, items).await else {
+            app.api
+                .send(
+                    s,
+                    tid,
+                    "Image download failed or file type unsupported. No prompt sent.",
+                    false,
+                )
+                .await?;
+            claim(s, tid, mid, None, false)?;
+            return Ok(false);
+        };
+        app.api.check(s, tid).await?;
+        Some(dir)
+    } else {
+        None
+    };
+    ensure!(!app.draining.load(Ordering::Acquire) || (!recovered && active(app, tid)));
+    if prompt.is_empty() || !claim(s, tid, mid, hold.then_some(&prompt), !live)? {
+        return Ok(false);
+    }
+    if hold {
+        app.api.send(s,tid,"Missed reply held after interruption or pending work. Use /queue resume:True to submit.",false).await?;
+        return Ok(false);
+    }
+    if !recovered {
+        app.metric("intake", start);
+    }
+    let can_keep = images.is_none();
+    if app.submit(tid.to_owned(), prompt.clone(), images).is_err() {
+        if !live {
+            finish(s, tid, false)?;
+        }
+        let notice = if can_keep {
+            s.enqueue(tid, &prompt)?;
+            "Input held. Check thread settings and use /queue resume:True."
+        } else {
+            "Image input unavailable. Check access and resend."
+        };
+        app.api.send(s, tid, notice, false).await?;
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+fn ordered(page: Value, s: &Store, tid: &str, after: i64) -> Result<Vec<(i64, Value)>> {
+    let Value::Array(items) = page else {
+        anyhow::bail!("History page unavailable")
+    };
+    let mut messages = Vec::new();
+    for mut item in items {
+        ensure!(item["channel_id"] == tid);
+        if item["guild_id"].is_null() {
+            item["guild_id"] = Value::String(s.guild.clone());
+        }
+        ensure!(item["guild_id"] == s.guild);
+        let id = field(&item, "id")?.parse::<i64>()?;
+        if id > after {
+            messages.push((id, item));
+        }
+    }
+    messages.sort_unstable_by_key(|(mid, _)| *mid);
+    Ok(messages)
+}
+
+async fn thread(app: &Arc<App>, tid: String) -> Result<usize> {
+    let s = &app.store;
+    ensure!(!app.draining.load(Ordering::Acquire));
+    let Some(after) = cursor(&s.db()?, s, &tid)? else {
+        return Ok(0);
+    };
+    app.api.check(s, &tid).await?;
+    let mut count = 0;
+    if !active(app, &tid) && s.queued(&tid)? > 0 {
+        let _guard = app.recovery.lock(&tid).await;
+        if !active(app, &tid)
+            && !app.draining.load(Ordering::Acquire)
+            && let Some(prompt) = take_auto(s, &tid)?
+        {
+            if app.submit(tid.clone(), prompt.clone(), None).is_ok() {
+                return Ok(1);
+            }
+            finish(s, &tid, false)?;
+            s.enqueue(&tid, &prompt)?;
+            app.api
+                .send(
+                    s,
+                    &tid,
+                    "Legacy reply held. Check access and use /queue resume:True.",
+                    false,
+                )
+                .await?;
+        }
+    }
+    let path = format!("channels/{tid}/messages?after={after}&limit=100");
+    let page = app.api.api(Method::GET, &path, Value::Null).await?;
+    for (mid, message) in ordered(page, s, &tid, after)? {
+        if app.draining.load(Ordering::Acquire) {
+            break;
+        }
+        let _guard = app.recovery.lock(&tid).await;
+        // Old input is never steered into a new turn. Leave it on Discord
+        // until the thread is idle. The high-water mark stops at this gap.
+        if owner(&message, s) && active(app, &tid) && unseen(&s.db()?, s, &tid, mid)? {
+            break;
+        }
+        if accept(app, &tid, &message, true).await? {
+            count += 1;
+        }
+        advance(s, &tid, mid)?;
+    }
+    Ok(count)
+}
+
+pub async fn scan(app: &Arc<App>) -> Result<String> {
+    let Ok(_guard) = app.recovery.scanning.try_lock() else {
+        return Ok("History check already running.".into());
+    };
+    let s = &app.store;
+    let ids = s
+        .db()?
+        .prepare(
+            "SELECT t.id FROM threads t JOIN discord_cursor c ON c.tid=t.id
+        WHERE t.owner=? AND c.guild=? AND c.channel=? AND t.agent IN ('codex','koji','claude')",
+        )?
+        .query_map(params![s.owner, s.guild, s.parent], |r| {
+            r.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut work = stream::iter(ids)
+        .map(|id| thread(app, id))
+        .buffer_unordered(4);
+    let (mut count, mut deferred) = (0, 0);
+    while let Some(result) = work.next().await {
+        match result {
+            Ok(n) => count += n,
+            Err(_) => deferred += 1,
+        }
+    }
+    Ok(format!(
+        "History check complete. {count} recovered, {deferred} deferred."
+    ))
+}
+
+pub async fn watch(app: Arc<App>) {
+    loop {
+        if !app.draining.load(Ordering::Acquire) && scan(&app).await.is_err() {
+            eprintln!("History check deferred");
+        }
+        let start = SystemTime::now();
+        while start.elapsed().is_ok_and(|d| d < Duration::from_secs(60)) {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn fixture() -> Result<(tempfile::TempDir, Store)> {
+        let root = tempfile::tempdir()?;
+        let config = root.path().join("config.toml");
+        std::fs::write(
+            &config,
+            "owner_id=10000000000000001\nguild_id=10000000000000002\nchannel_id=10000000000000003\n",
+        )?;
+        let store = Store::load(&config)?;
+        let db = Connection::open(&store.file)?;
+        db.execute_batch("
+          CREATE TABLE threads(id TEXT PRIMARY KEY,owner TEXT,agent TEXT);
+          CREATE TABLE discord_cursor(tid TEXT PRIMARY KEY,guild TEXT,channel TEXT,last_id INTEGER);
+          CREATE TABLE discord_receipts(tid TEXT,mid INTEGER,PRIMARY KEY(tid,mid));
+          CREATE TABLE inbox_activation(owner TEXT PRIMARY KEY,guild TEXT,channel TEXT,release TEXT);
+          CREATE TABLE activity(tid TEXT PRIMARY KEY,state TEXT,updated INTEGER);
+          CREATE TABLE events(tid TEXT,outcome TEXT,stamp INTEGER);
+          CREATE TABLE backlog(seq INTEGER PRIMARY KEY,tid TEXT,guild TEXT,channel TEXT,interactive INTEGER,prompt TEXT,image BLOB);
+          INSERT INTO threads VALUES ('1','10000000000000001','codex'),('2','10000000000000001','koji'),('3','other','codex'),('4','10000000000000001','other'),('6','10000000000000001','claude');")?;
+        store.init()?;
+        activate_at(&store, "python", None, 50)?;
+        Ok((root, store))
+    }
+
+    #[test]
+    fn gateway_claim_and_history_order() -> Result<()> {
+        let (_dir, s) = fixture()?;
+        let db = s.db()?;
+        assert!(!claim(&s, "1", 50, None, false)?);
+        assert!(claim(&s, "1", 53, None, true)?);
+        assert!(!claim(&s, "1", 53, None, true)?);
+        assert!(unseen(&db, &s, "1", 51)?);
+        assert!(claim(&s, "2", 51, None, false)?);
+        assert!(claim(&s, "6", 51, None, false)?);
+        for tid in ["3", "4", "5"] {
+            assert!(!claim(&s, tid, 51, None, false)?);
+        }
+        assert_eq!(cursor(&db, &s, "1")?, Some(50));
+        advance(&s, "1", 51)?;
+        assert_eq!(cursor(&db, &s, "1")?, Some(51));
+        assert!(!unseen(&db, &s, "1", 53)?);
+        advance(&s, "1", 53)?;
+        assert!(!unseen(&db, &s, "1", 53)?);
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM discord_receipts WHERE tid='1'",
+                [],
+                |r| r.get::<_, u32>(0)
+            )?,
+            0
+        );
+        Ok(())
+    }
+    #[test]
+    fn migration_preserves_only_authoritative_positions() -> Result<()> {
+        let (_dir, s) = fixture()?;
+        let db = s.db()?;
+        db.execute("DELETE FROM discord_cursor WHERE tid='2'", [])?;
+        db.execute("UPDATE discord_cursor SET last_id=0 WHERE tid='6'", [])?;
+        activate_at(&s, "native", Some("python"), 90)?;
+        assert_eq!(cursor(&db, &s, "6")?, Some(90));
+        assert_eq!(cursor(&db, &s, "1")?, Some(50));
+        assert_eq!(cursor(&db, &s, "2")?, Some(90));
+        activate_at(&s, "native", Some("unrelated"), 103)?;
+        assert_eq!(cursor(&db, &s, "1")?, Some(103));
+        db.execute("UPDATE discord_cursor SET guild='other'", [])?;
+        assert!(!claim(&s, "1", 104, None, false)?);
+        Ok(())
+    }
+    #[test]
+    fn safe_queue_moves_once_and_interruption_holds_the_tail() -> Result<()> {
+        let (_dir, s) = fixture()?;
+        let db = s.db()?;
+        db.execute_batch("
+          INSERT INTO activity VALUES('1','Queued',10);
+          INSERT INTO backlog VALUES (10,'1','10000000000000002','10000000000000003',0,'first',NULL),
+          (11,'1','10000000000000002','10000000000000003',0,'second',NULL),
+          (12,'2','10000000000000002','10000000000000003',0,'attachment',X'0001');")?;
+        activate_at(&s, "native", Some("python"), 90)?;
+        assert_eq!(s.queued("1")?, 2);
+        assert!(held(&s, "1")?.is_empty());
+        assert!(!held(&s, "2")?.is_empty());
+        assert_eq!(take_auto(&s, "1")?.as_deref(), Some("first"));
+        activate_at(&s, "native", Some("native"), 200)?;
+        assert_eq!(s.queued("1")?, 1);
+        assert!(take_auto(&s, "1")?.is_none());
+        finish(&s, "1", true)?;
+        assert!(take_auto(&s, "1")?.is_none());
+        assert_eq!(s.take("1")?.as_deref(), Some("second"));
+        Ok(())
+    }
+    #[test]
+    fn interrupted_legacy_text_requires_manual_resume() -> Result<()> {
+        let (_dir, s) = fixture()?;
+        starting(&s, "1")?;
+        s.db()?.execute(
+            "INSERT INTO backlog VALUES(1,'1',?,?,0,'verify first',NULL)",
+            params![s.guild, s.parent],
+        )?;
+        activate_at(&s, "native", Some("python"), 90)?;
+        finish(&s, "1", true)?;
+        assert!(take_auto(&s, "1")?.is_none());
+        assert_eq!(s.take("1")?.as_deref(), Some("verify first"));
+        assert!(s.take("1")?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn uncertain_recovery_is_never_replayed_or_duplicated() -> Result<()> {
+        let (_dir, s) = fixture()?;
+        starting(&s, "2")?;
+        finish(&s, "2", false)?;
+        assert!(interrupted(&s.db()?, "2")?);
+        assert!(claim(&s, "2", 92, Some("follow-up"), false)?);
+        assert!(!claim(&s, "2", 92, Some("follow-up"), false)?);
+        assert!(take_auto(&s, "2")?.is_none());
+        assert_eq!(s.queued("2")?, 1);
+        Ok(())
+    }
+    #[test]
+    fn history_pages_validate_channel_and_sort_snowflakes_numerically() -> Result<()> {
+        let (_dir, s) = fixture()?;
+        let msg = |id: &str| json!({"channel_id":"1","id":id,"author":{"id":s.owner}});
+        let page = ordered(json!([msg("100"), msg("99"), msg("60")]), &s, "1", 60)?;
+        assert_eq!(
+            page.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            [99, 100]
+        );
+        assert!(owner(&page[0].1, &s));
+        assert!(ordered(json!([msg("60")]), &s, "2", 50).is_err());
+        let mut other = msg("100");
+        other["guild_id"] = json!("other");
+        assert!(ordered(json!([other]), &s, "1", 50).is_err());
+        Ok(())
+    }
+}

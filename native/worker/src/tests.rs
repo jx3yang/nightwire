@@ -49,18 +49,21 @@ fn owner_scope() {
 #[test]
 fn state_and_replay() {
     let (dir, s) = fixture();
-    s.bind("100", dir.path(), None, "read", true, false)
+    s.bind_agent("codex", "100", dir.path(), None, ("read", true), false)
         .unwrap();
     assert_eq!(s.check().unwrap(), 1);
-    assert!(!s.claim("100", "99").unwrap());
-    assert!(s.claim("100", "101").unwrap());
-    assert!(!s.claim("100", "101").unwrap());
-    assert!(!s.claim("200", "101").unwrap());
     s.session("100", "sid").unwrap();
     assert!(s.session("100", "other").is_err());
     assert!(
-        s.bind("101", dir.path(), Some("sid"), "write", true, true)
-            .is_err()
+        s.bind_agent(
+            "codex",
+            "101",
+            dir.path(),
+            Some("sid"),
+            ("write", true),
+            true
+        )
+        .is_err()
     );
     let (req, ping) = s.request("100", "input".into()).unwrap();
     assert_eq!(req.session.as_deref(), Some("sid"));
@@ -73,7 +76,7 @@ fn state_and_replay() {
 fn permissions() {
     use nightwire_agent::Access::*;
     let (dir, s) = fixture();
-    s.bind("101", dir.path(), None, "write", true, true)
+    s.bind_agent("codex", "101", dir.path(), None, ("write", true), true)
         .unwrap();
     let db = s.db().unwrap();
     let access = || s.request("101", "hi".into()).map(|r| r.0.access);
@@ -120,7 +123,7 @@ fn queue_and_hourly_claims() -> Result<()> {
 #[test]
 fn mode_changes_respect_pending_and_scheduled_work() -> Result<()> {
     let (dir, s) = fixture();
-    s.bind("99", dir.path(), None, "read", true, true)?;
+    s.bind_agent("codex", "99", dir.path(), None, ("read", true), true)?;
     assert!(s.mode("99", Some("ask")).is_err());
     s.db()?.execute("INSERT INTO schedules VALUES('99')", [])?;
     assert!(s.mode("99", Some("write")).is_err());

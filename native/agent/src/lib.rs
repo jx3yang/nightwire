@@ -34,6 +34,7 @@ pub struct Request {
 pub enum Command {
     /// During a pending Question this supplies its answer. Otherwise steer the current turn.
     Steer(String),
+    Images(String, Vec<PathBuf>),
     Stop,
 }
 pub enum Event {
@@ -57,7 +58,7 @@ const LOST: &str = "Codex disconnected. Check the saved session before retrying.
 const ACCESS: &str =
     "Codex did not confirm the requested session, folder and access. No prompt sent.";
 
-fn program(dir: &Path) -> Option<PathBuf> {
+pub fn program(dir: &Path) -> Option<PathBuf> {
     let mut name = if cfg!(windows) {
         "codex.exe".to_owned()
     } else {
@@ -347,6 +348,14 @@ impl Request {
     }
 }
 
+fn rejected(prompt: String, images: Vec<PathBuf>) -> Event {
+    if images.is_empty() {
+        Event::SteerFailed(prompt)
+    } else {
+        Event::Commentary("Image follow-up was not accepted. Please resend the images.".into())
+    }
+}
+
 fn text(value: &str) -> Value {
     json!({"type":"text","text":value,"text_elements":[]})
 }
@@ -434,8 +443,8 @@ async fn converse(
     let mut sid = String::new();
     let mut turn = String::new();
     let mut answer = String::new();
-    let mut pending: Option<String> = None;
-    let mut queued = VecDeque::<String>::new();
+    let mut pending: Option<(String, Vec<PathBuf>)> = None;
+    let mut queued = VecDeque::<(String, Vec<PathBuf>)>::new();
     let mut steer_id = 100_u64;
     let mut questions: Option<Questions> = None;
     send(
@@ -450,17 +459,19 @@ async fn converse(
         if !turn.is_empty()
             && questions.is_none()
             && pending.is_none()
-            && let Some(prompt) = queued.pop_front()
+            && let Some((prompt, images)) = queued.pop_front()
         {
+            let mut input = vec![text(&prompt)];
+            input.extend(images.iter().map(|p| json!({"type":"localImage","path":p})));
             steer_id += 1;
             send(
                 &mut writer,
                 json!({"id":steer_id,"method":"turn/steer","params":{
-                    "threadId":sid,"expectedTurnId":turn,"input":[text(&prompt)]
+                    "threadId":sid,"expectedTurnId":turn,"input":input
                 }}),
             )
             .await?;
-            pending = Some(prompt);
+            pending = Some((prompt, images));
         }
         let line = tokio::select! {
             _=events.closed()=>return Ok(Event::Stopped),
@@ -473,7 +484,11 @@ async fn converse(
                             send(&mut writer,json!({"id":q.id,"result":{"answers":q.answers}})).await?;
                             questions=None;
                         }else{q.show(events)?;}
-                    }else{queued.push_back(reply);}
+                    }else{queued.push_back((reply,vec![]));}
+                    continue
+                }
+                Some(Command::Images(prompt,images))=>{
+                    queued.push_back((prompt,images));
                     continue
                 }
                 Some(Command::Stop)|None=>{
@@ -519,9 +534,9 @@ async fn converse(
             }
             let result = &msg["result"];
             if pending.is_some() && id == steer_id {
-                let prompt = pending.take().unwrap();
+                let (prompt, images) = pending.take().unwrap();
                 if msg.get("error").is_some() {
-                    emit(Event::SteerFailed(prompt))?;
+                    emit(rejected(prompt, images))?;
                 } else if result["turnId"] == turn {
                     emit(Event::Steered)?;
                 } else {
@@ -581,12 +596,14 @@ async fn converse(
                 ))?;
             }
             while let Ok(command) = commands.try_recv() {
-                if let Command::Steer(s) = command {
-                    queued.push_back(s);
+                match command {
+                    Command::Steer(s) => queued.push_back((s, vec![])),
+                    Command::Images(s, paths) => queued.push_back((s, paths)),
+                    Command::Stop => {}
                 }
             }
-            for s in queued {
-                emit(Event::SteerFailed(s))?;
+            for (s, paths) in queued {
+                emit(rejected(s, paths))?;
             }
             return match p["turn"]["status"].as_str() {
                 Some("completed") => Ok(Event::Answer(if answer.is_empty() {

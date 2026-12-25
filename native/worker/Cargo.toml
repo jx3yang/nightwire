@@ -16,3 +16,6 @@ nightwire-agent={path="../agent"}
 windows-sys = {version="0.61",features=["Win32_Foundation","Win32_System_SystemInformation","Win32_System_ProcessStatus","Win32_System_Threading","Win32_System_Power"]}
 
 tempfile="3"
+
+nightwire-jobs={path="../jobs"}
+base64="0.22"

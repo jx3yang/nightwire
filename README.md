@@ -1,6 +1,6 @@
 # Nightwire
 
-[Native Windows Rust preview](native/README.md) includes the supervisor, Codex worker, build checks and migration coverage. Python remains the default installation.
+Prepared Windows installations can switch to the [Rust worker](native/README.md) with `/update`. See [activation and rollback](native/UPDATES.md). Fresh installations still start on Python.
 
 Talk to local Codex, Claude Code and Koji sessions from a private Discord channel. Start one thread per task. You can have several going at once, including multiple conversations with the same agent.
 

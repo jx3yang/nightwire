@@ -1,3 +1,8 @@
+if __name__ == "__main__" and __package__:
+    from .native_boot import handoff
+
+    handoff()
+
 import argparse
 import asyncio
 import logging

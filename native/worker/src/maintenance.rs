@@ -1,0 +1,177 @@
+//! File handoff shared with the already installed Windows launcher.
+use super::*;
+use std::sync::atomic::Ordering;
+
+pub fn action(v: &Value) -> Option<&'static str> {
+    match v["data"]["name"].as_str()? {
+        "update" if option(v, "source") == "local" => Some("local"),
+        "update" => Some("update"),
+        "restart" => Some("restart"),
+        "rollback" => Some("rollback"),
+        _ => None,
+    }
+}
+
+fn handoff(store: &Store, tid: &str, action: &str) -> Result<Value> {
+    ensure!(matches!(
+        action,
+        "local" | "update" | "restart" | "rollback"
+    ));
+    Ok(
+        json!({"action":action,"owner_id":store.owner.parse::<u64>()?,
+        "guild_id":store.guild.parse::<u64>()?, "channel_id":tid.parse::<u64>()?}),
+    )
+}
+
+impl App {
+    pub fn release(&self) -> String {
+        env::var("NIGHTWIRE_RELEASE").unwrap_or_else(|_| "native".into())
+    }
+
+    pub async fn maintain(
+        self: &Arc<Self>,
+        v: &Value,
+        tid: &str,
+        action: &'static str,
+    ) -> Result<()> {
+        self.api.check(&self.store, tid).await?;
+        let request = handoff(&self.store, tid, action)?;
+        if action == "rollback" {
+            ensure!(
+                env::var_os("NIGHTWIRE_PREVIOUS").is_some(),
+                "No previous release"
+            )
+        }
+        let active = {
+            let live = self.live.lock().unwrap();
+            ensure!(
+                !self.draining.swap(true, Ordering::AcqRel),
+                "Already draining"
+            );
+            if action == "restart" && option(v, "force") == true {
+                for tx in live.values() {
+                    let _ = tx.send(Command::Stop);
+                }
+            }
+            live.len()
+        };
+        let result=self.respond(v,format!("Rust worker · {action} requested. Waiting for {active} active turn(s). Watch for the online notice.")).await;
+        if result.is_err() {
+            self.draining.store(false, Ordering::Release);
+            return result;
+        }
+        let app = self.clone();
+        let channel = tid.to_owned();
+        tokio::spawn(async move {
+            if app.drain(request, &channel).await.is_err() {
+                app.draining.store(false, Ordering::Release);
+                let _ = app
+                    .api
+                    .send(
+                        &app.store,
+                        &channel,
+                        "Maintenance cancelled. Rust worker still online.",
+                        false,
+                    )
+                    .await;
+            }
+        });
+        Ok(())
+    }
+
+    async fn drain(&self, request: Value, tid: &str) -> Result<()> {
+        let started = epoch();
+        while !self.live.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        self.api
+            .send(
+                &self.store,
+                tid,
+                "Maintenance starting. Please wait for the online notice.",
+                false,
+            )
+            .await?;
+        let temporary = self.control.join("request.tmp");
+        fs::write(&temporary, serde_json::to_vec(&request)?)?;
+        fs::rename(temporary, self.control.join("request.json"))?;
+        if matches!(request["action"].as_str(), Some("update" | "local")) {
+            let _ = self.store.db().and_then(|db| {
+                Ok(db.execute(
+                    "INSERT INTO metrics VALUES(?, 'update_pending', ?)",
+                    [epoch(), started],
+                )?)
+            });
+        }
+        self.shutdown.notify_one();
+        Ok(())
+    }
+
+    pub async fn online(&self) -> Result<()> {
+        let path = self.control.join("notice.json");
+        if !path.exists() {
+            return Ok(());
+        }
+        let n: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        ensure!(
+            n.get("owner_id")
+                .is_none_or(|v| v.as_u64() == self.store.owner.parse::<u64>().ok())
+        );
+        ensure!(
+            n.get("guild_id")
+                .is_none_or(|v| v.as_u64() == self.store.guild.parse::<u64>().ok())
+        );
+        let status = match n["outcome"].as_str() {
+            Some("success") => "complete",
+            Some("failed") => "skipped · kept the working release",
+            Some("rollback") => "failed · previous release restored",
+            _ => "finished",
+        };
+        let tid = n["channel_id"]
+            .as_u64()
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| self.store.parent.clone());
+        let text = format!(
+            "**Nightwire is back online · Rust** · Maintenance {status}.\nRunning `{}` · /health · /help · /rollback",
+            self.release()
+        );
+        if tid == self.store.parent
+            || self
+                .api
+                .send(&self.store, &tid, &text, false)
+                .await
+                .is_err()
+        {
+            self.api
+                .send(&self.store, &self.store.parent, &text, false)
+                .await?;
+        }
+        fs::remove_file(path)?;
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn source_and_identity() {
+        let mut v = json!({"data":{"name":"update"}});
+        assert_eq!(action(&v), Some("update"));
+        v["data"]["options"] = json!([{"name":"source","value":"local"}]);
+        assert_eq!(action(&v), Some("local"));
+        v["data"]["name"] = json!("ask");
+        assert_eq!(action(&v), None);
+        let s = Store {
+            file: PathBuf::new(),
+            owner: "123".into(),
+            guild: "456".into(),
+            parent: "789".into(),
+            hourly: false,
+        };
+        assert_eq!(
+            handoff(&s, "789", "rollback").unwrap(),
+            json!({"action":"rollback","owner_id":123,"guild_id":456,"channel_id":789})
+        );
+        assert!(handoff(&s, "789", "run").is_err());
+    }
+}
