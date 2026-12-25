@@ -16,7 +16,7 @@ Final answers mention you once by default. Use `/tune notify:False` to mute this
 
 `/tune effort:xhigh` changes effort for an idle Codex thread if the model supports it. Use `/tune effort:default` to clear the override. “Default” means the CLI chooses. The exact effort may be unavailable. Use `/tune model:default` to clear a model override.
 
-`/usage` shows Codex limits, reset times and weekly pace against a 14.3% daily target. `/usage hourly:True` posts updates in the private parent. Use `hourly:False` to turn them off.
+`/usage` shows Codex limits, reset times and weekly pace against a 14.3% daily target. `/usage hourly:True` posts usage and system health in the private parent. Use `hourly:False` to turn them off.
 
 For API credits, check [Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants) and enter the **remaining** USD amount and renewal date with `/usage api_balance:42.50 renews:2027-01-15` (example). The hourly report shows the timestamped snapshot or an estimate if a local Costs credential is configured. Refresh after renewal. `/usage clear_api:True` removes it. Never paste keys here.""",
     ),
@@ -73,7 +73,7 @@ In an idle **read-only thread**, `/schedule minutes:60 repeat:daily runs:7 promp
         "Health, recovery and updates",
         "health recover awake restart update rollback ship avatar help",
         "sleep maintenance crash logs deploy bot",
-        """From either location, `/health` shows the release, uptime, queue, disconnects and recovery state. `/recover` checks thread history for missed replies. Expired slash commands must be resubmitted.
+        """From either location, `/health` shows the release, uptime, queue, disconnects, recovery, memory, CPU, Windows GPU and latency. `/recover` checks thread history for missed replies. Expired slash commands must be resubmitted.
 `/awake test:True` checks sleep prevention. `/awake enabled:True` requests it while agents work.
 `/restart` reloads the running release after active work finishes. `/update` tests GitHub main. `/update source:local` tests the checkout, including uncommitted changes. `/rollback` restores the previous release. These operations require the supervisor.
 `/ship prompt:Fix the failing test` requests an edit and deployment from an idle writable Nightwire checkout thread.

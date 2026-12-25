@@ -5,13 +5,13 @@ import io
 import logging
 from functools import partial
 from pathlib import Path
-from time import time
+from time import monotonic, time
 from typing import Literal
 
 import discord
 from discord import app_commands
 
-from . import paths
+from . import paths, telemetry
 from . import credits, gpu, history, icons, session_browser, usage
 from .changes import changes
 from .windows import NATIVE
@@ -54,6 +54,7 @@ class NightwireClient(discord.Client):
         self.guild_scope = discord.Object(id=config.guild_id)
         self.tree = app_commands.CommandTree(self)
         self.clock = None
+        self.monitor = None
         self.sweeper = None
         self.maintenance = Maintenance(self)
         self.inbox = Inbox(self)
@@ -69,6 +70,7 @@ class NightwireClient(discord.Client):
         await self.tree.sync(guild=self.guild_scope)
         self.maintenance.startup_phase("gateway")
         self.clock = asyncio.create_task(self.poll())
+        self.monitor = asyncio.create_task(telemetry.monitor(self))
         self.sweeper = asyncio.create_task(self.watch_threads())
         self.catchup = asyncio.create_task(self.inbox.watch())
         self.watchdog = asyncio.create_task(self.inbox.watchdog())
@@ -149,6 +151,7 @@ class NightwireClient(discord.Client):
             task
             for task in (
                 self.clock,
+                self.monitor,
                 self.sweeper,
                 self.catchup,
                 self.watchdog,
@@ -184,7 +187,9 @@ class NightwireClient(discord.Client):
             await self.maintenance.booted.wait()
         send = Card(message.channel, self.config, self.manager)
         try:
+            start = monotonic()
             await self.inbox.accept(message)
+            telemetry.record(self.manager, intake=monotonic() - start)
         except UserError as exc:
             if getattr(message, "id", None) and self.manager.cursor(message.channel.id) is not None:
                 self.manager.receipt(message.channel.id, message.id)
@@ -224,7 +229,9 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
             )
             return False
         try:
+            start = monotonic()
             await i.response.defer(ephemeral=True, thinking=True)
+            telemetry.record(manager, ack=monotonic() - start)
         except discord.NotFound as exc:
             if exc.code != 10062:
                 raise
@@ -758,7 +765,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         description="Check Codex limits and API grant, or configure hourly reports.",
     )
     @app_commands.describe(
-        hourly="Enable or disable hourly usage posts. Omit to keep your setting.",
+        hourly="Enable or disable hourly usage and health posts. Omit to keep your setting.",
         api_balance="Remaining promotional API balance in USD from Credit grants. Pair with renews.",
         renews="Expected renewal date from billing, YYYY-MM-DD. Pair with api_balance.",
         clear_api="Remove the saved API grant and renewal date.",
@@ -822,7 +829,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
 
     @tree.command(
         guild=scope,
-        description="Show running and previous releases, uptime, CLI availability and queue depth.",
+        description="Show system resources, latency, releases, uptime, recovery and queue depth.",
     )
     async def health(interaction: discord.Interaction):
         if await begin(interaction, "either"):
@@ -833,6 +840,7 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
                 + client.inbox.status()
                 + "\n"
                 + manager.power.status()
+                + "\n" + telemetry.summary(client)
             )
 
     @tree.command(

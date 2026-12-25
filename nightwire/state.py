@@ -29,6 +29,8 @@ def notify_setting(prefs):
 class State:
     def initialize(self):
         self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS metrics (stamp REAL, name TEXT, value REAL);
+        CREATE INDEX IF NOT EXISTS metrics_stamp ON metrics(stamp);
         CREATE TABLE IF NOT EXISTS prefs (
             tid TEXT PRIMARY KEY, model TEXT, effort TEXT, persona TEXT DEFAULT 'default',
             notify INTEGER DEFAULT 0, strategy TEXT DEFAULT 'solo');

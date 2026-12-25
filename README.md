@@ -170,9 +170,17 @@ The bot shares one profile picture across its messages. Status cards and replies
 | `/context` inside a thread | Last recorded request, model when available, tokens used and free, context percentage and cumulative Codex usage. Compare threads show both sessions. |
 | `/context` in the private parent | Five linked threads per page, most recently active first. Use `/context page:2` for more. |
 | `/usage` | Live Codex limits, API credit snapshot, expected renewal date and next hourly post. |
-| `/usage hourly:True` or `/usage hourly:False` | Enable or disable reports in the configured private parent channel. |
+| `/usage hourly:True` or `/usage hourly:False` | Enable or disable combined usage and system health reports in the configured private parent channel. |
 
 Command replies are private to the owner. Scheduled reports are visible to everyone who can view the private channel. They go out around the top of the hour while the bot is connected. After downtime Nightwire sends at most one catch-up report. It announces a limits outage once and checks again each hour. To default a new installation to hourly reports, set `codex_hourly = true` above `[projects]` in config.toml. An explicit Discord setting takes priority and survives restarts.
+
+**System health.** Use `/health` in the private channel or a linked thread. Hourly reports include the same system measurements, even during a Codex quota outage. The first CPU reading needs two samples, about 30 seconds apart. A dash means unavailable.
+
+- Nightwire includes the worker and recognized launcher ancestors. Worker children include agent wrappers, CLIs and their tools. RSS is summed resident memory and can count shared pages twice. The one-hour high is the largest sample. Windows private memory is committed memory, which can be paged out. Host RAM is total minus available.
+- CPU is a percentage of the whole machine for processes present in consecutive samples. Windows GPU shows the busiest single process/engine counter during a short sample and dedicated allocations across both groups. Short bursts can be missed.
+- Timings show successful operations over the past hour in milliseconds, with the median, 95th percentile and sample count. Intake measures live inbox handling including attachment processing. Slash ACK measures Discord deferral. Agent turn includes tools and waiting. Final delivery includes formatting and uploads. Loop lag samples a one-second timer. Gateway latency measures heartbeat round trips.
+- Update time runs from an accepted local or GitHub update request through the next worker becoming ready, including draining and any fallback. It does not confirm a successful upgrade. Both workers need telemetry support.
+- Nightwire stores numeric samples in the local session database for 24 hours with cleanup while running. Samples contain no message text, command arguments or session IDs.
 
 **Weekly pace.** Both `/usage` and hourly posts compare usage with an even 14.3% per day, using the exact time until reset. The pace bar fills as you use quota. The `│` marker shows the target for now. If the fill extends past it, you’ve used more than the target. Within one percentage point counts as on pace. With more than a day left, the report also divides your remaining weekly quota by the days left. This estimate imposes no daily limit. The pace line needs a valid weekly reset time.
 

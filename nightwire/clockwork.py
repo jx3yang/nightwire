@@ -7,7 +7,7 @@ from time import time
 import aiohttp
 import discord
 
-from . import credits, usage
+from . import credits, usage, telemetry
 from .controls import Card
 from .manager import UserError
 from .state import notify_setting
@@ -164,8 +164,11 @@ async def hourly_report(client, now):
         (due, *key, row["next_due"]),
     ).rowcount:
         return
+    health = telemetry.summary(client)
     if not available and row["unavailable"] and before is None:
-        return
+        message = health
+    else:
+        message = message[:1150] + "\n\n" + health
     try:
         await channel.send(
             message,

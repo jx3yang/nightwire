@@ -17,7 +17,7 @@ from nightwire.paths import PROJECTS
 class DiscordTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         config = SimpleNamespace(guild_id=1, channel_id=2, owner_id=3)
-        self.manager = Mock(spec=Manager)
+        self.manager = Mock(spec=Manager, db=Mock())
         self.manager.pending_delivery.return_value = None
         self.manager.default_directory.return_value = Path("/test/Projects")
         self.manager.prefs.return_value = {"notify": False}

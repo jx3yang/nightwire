@@ -9,7 +9,7 @@ from pathlib import Path
 
 import discord
 
-from . import koji_runner, runners
+from . import koji_runner, runners, telemetry
 from .state import UserError
 
 log = logging.getLogger(__name__)
@@ -139,6 +139,7 @@ class Maintenance:
             manager.activate_inbox(self.release, self.previous if self.trial else self.release)
             self.held = await manager.recover(self.client)
             self.startup_phase("online")
+            telemetry.online(manager)
             self.booted.set()
             if self.control:
                 await self.report()
@@ -220,6 +221,7 @@ class Maintenance:
         if action == "rollback" and not self.previous:
             raise UserError("No previous healthy release to restore yet.")
         self.action = action
+        self.requested_at = time.time()
         self.manager.begin_drain()
         self.task = asyncio.create_task(self._handoff(action, channel_id, force, acknowledged))
         count = len(self.manager.tasks)
@@ -277,6 +279,8 @@ class Maintenance:
             except (discord.HTTPException, UserError):
                 log.warning("Maintenance notice could not be delivered")
             return
+        if action in ("local", "update"):
+            telemetry.record(self.manager, update_pending=self.requested_at)
         self.committed = True
         self.exit_code = MAINTENANCE_EXIT
         await self.client.close()

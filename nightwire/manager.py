@@ -5,7 +5,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from time import monotonic
 
-from . import paths
+from . import paths, telemetry
 from . import gpu, history, icons, koji_runner, private, runners, windows
 from .backlog import Backlog, Send
 from .config import Config
@@ -770,12 +770,16 @@ class Manager(Backlog):
                 if tid in self.live:
                     self.live[tid].starting = None
                 in_flight = True
+                turn_start = monotonic()
                 session, answer = await self._turn(row, prompt, session, send)
+                telemetry.record(self, turn=monotonic() - turn_start)
                 self.live.pop(tid, None)
                 self.db.execute("UPDATE threads SET session=? WHERE id=?", (session, str(tid)))
                 answer = answer or "Finished without a text response."
                 try:
+                    delivery_start = monotonic()
                     await deliver(send, "finish", answer)
+                    telemetry.record(self, delivery=monotonic() - delivery_start)
                 except Exception as exc:
                     # The agent has already committed its turn. Retry only Discord delivery.
                     log.warning("Answer delivery unconfirmed (%s)", type(exc).__name__)

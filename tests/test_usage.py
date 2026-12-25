@@ -74,6 +74,37 @@ class UsageTests(unittest.IsolatedAsyncioTestCase):
         if self.i.edit_original_response.await_args:
             return self.i.edit_original_response.await_args.kwargs["content"]
 
+    async def test_system_metrics_and_update_across_restart(self):
+        from nightwire import telemetry
+
+        telemetry.record(self.manager, update_pending=telemetry.time.time() - 90)
+        await self.client.close()
+        self.open()
+        telemetry.online(self.manager)
+        telemetry.online(self.manager)
+        self.assertEqual(self.manager.db.execute(
+            "SELECT COUNT(*) FROM metrics WHERE name='update_ready'"
+        ).fetchone()[0], 1)
+        telemetry.record(self.manager, nw_rss=42, nw_cpu=1.25, child_rss=160,
+                         host_used=4096, host_total=8192, loop=.05)
+        for ms in range(1, 21):
+            telemetry.record(self.manager, intake=ms / 1000)
+        health = await self.command("health")
+        self.assertIn("42.0 MiB RSS", health)
+        self.assertIn("160.0 MiB RSS", health)
+        self.assertIn("Message intake 10/19 (20)", health)
+        self.assertIn("Latest update request", health)
+        self.assertLess(len(health), 2000)
+        with patch("nightwire.usage.account", return_value="57% left"):
+            await tick(self.client, 100)
+            await tick(self.client, 3600)
+        post = self.channel.send.await_args.args[0]
+        self.assertIn("57% left", post)
+        self.assertIn("CPU 1.25%", post)
+        self.assertIn("Slash ACK", post)
+        self.assertNotIn("Running `", post)
+        self.assertLess(len(post), 2000)
+
     async def test_context_overview_status_and_detail(self):
         self.append("response_item", text="private transcript")
         self.append("event_msg", type="token_count", info=None)
@@ -257,15 +288,17 @@ print(json.dumps(dict(id=2,result=dict(rateLimits=dict(primary=dict(usedPercent=
         with patch("nightwire.usage.account", side_effect=[None, None, None, "fresh"]):
             await tick(self.client, 10)
             await tick(self.client, 3600)
-            await tick(self.client, 7200)
-            self.channel.send.assert_awaited_once()
             self.assertIn("unavailable", self.channel.send.await_args.args[0])
+            await tick(self.client, 7200)
+            self.assertEqual(self.channel.send.await_count, 2)
+            self.assertIn("System health", self.channel.send.await_args.args[0])
+            self.assertNotIn("Live limits unavailable", self.channel.send.await_args.args[0])
             await tick(self.client, 10800)
             await tick(self.client, 14400)
-            self.assertEqual(self.channel.send.await_count, 2)
+            self.assertEqual(self.channel.send.await_count, 4)
         with patch("nightwire.usage.account", return_value="fresh"):
             await asyncio.gather(tick(self.client, 18000), tick(self.client, 18000))
-        self.assertEqual(self.channel.send.await_count, 3)
+        self.assertEqual(self.channel.send.await_count, 5)
 
     async def test_api_grant_on_hourly_report_and_clear(self):
         when = datetime(2030, 4, 3, 12)
