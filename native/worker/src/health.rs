@@ -1,5 +1,4 @@
-//! Compact Discord dashboard. Resource readings refer to this native worker
-//! alone, so keep them separate from the Python worker's tree-wide samples.
+//! Numeric telemetry for the native worker, launcher chain and descendants.
 use rusqlite::{Connection, params};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -17,60 +16,268 @@ pub fn record(db: &Connection, key: &str, elapsed: Duration) {
     );
 }
 
-#[cfg(windows)]
-fn resources() -> Vec<(&'static str, f64)> {
-    use std::{sync::Mutex, time::Instant};
-    use windows_sys::Win32::{
-        Foundation::FILETIME,
-        System::{
-            ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
-            SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
-            Threading::{GetCurrentProcess, GetProcessTimes},
-        },
-    };
+use std::collections::{HashMap, HashSet};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE},
+    System::{
+        Diagnostics::ToolHelp::*,
+        Performance::*,
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+        SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
+        Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    },
+};
+const MIB: f64 = 1048576.0;
 
-    const MIB: f64 = 1048576.0;
-    static PREVIOUS: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
-    let mut values = Vec::new();
-    let mut mem = PROCESS_MEMORY_COUNTERS_EX::default();
-    mem.cb = size_of_val(&mem) as u32;
-    let mut host = MEMORYSTATUSEX::default();
-    host.dwLength = size_of_val(&host) as u32;
-    let [mut born, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
-    // SAFETY: current process pseudo-handle and sized, initialized output buffers.
+// Follow only contiguous launcher ancestors, never sibling agents.
+fn tree() -> HashMap<u32, usize> {
+    let root = std::process::id();
+    let mut ids = HashMap::from([(root, 0)]);
+    let mut entries = HashMap::new();
+    // SAFETY: a valid process snapshot is closed once, and the entry declares its size.
     unsafe {
-        let process = GetCurrentProcess();
-        if K32GetProcessMemoryInfo(process, (&raw mut mem).cast(), mem.cb) != 0 {
-            values.push(("rust_rss", mem.WorkingSetSize as f64 / MIB));
-            values.push(("rust_private", mem.PrivateUsage as f64 / MIB));
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return ids;
         }
-        if GlobalMemoryStatusEx(&mut host) != 0 {
-            values.push(("host_total", host.ullTotalPhys as f64 / MIB));
-            values.push((
-                "host_used",
-                (host.ullTotalPhys - host.ullAvailPhys) as f64 / MIB,
-            ));
+        let mut e = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut ok = Process32FirstW(snap, &mut e);
+        while ok != 0 {
+            let len = e
+                .szExeFile
+                .iter()
+                .position(|x| *x == 0)
+                .unwrap_or(e.szExeFile.len());
+            let name = String::from_utf16_lossy(&e.szExeFile[..len]).to_ascii_lowercase();
+            entries.insert(
+                e.th32ProcessID,
+                (
+                    e.th32ParentProcessID,
+                    name.starts_with("nightwire-supervisor-")
+                        || matches!(
+                            name.as_str(),
+                            "python.exe"
+                                | "pythonw.exe"
+                                | "nightwire-supervisor.exe"
+                                | "nightwire-job.exe"
+                        ),
+                ),
+            );
+            ok = Process32NextW(snap, &mut e);
         }
-        if GetProcessTimes(process, &mut born, &mut exit, &mut kernel, &mut user) != 0 {
-            let ticks =
-                |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
-            let used = ticks(kernel) + ticks(user);
-            let instant = Instant::now();
-            if let Some((old, previous)) = PREVIOUS.lock().unwrap().replace((instant, used)) {
-                let cpus = std::thread::available_parallelism().map_or(1, usize::from);
-                let pct = used.saturating_sub(previous) as f64
-                    / (100000.0 * (instant - old).as_secs_f64() * cpus as f64);
-                if pct.is_finite() {
-                    values.push(("rust_cpu", pct));
+        CloseHandle(snap);
+    }
+    loop {
+        let n = ids.len();
+        for (&id, &(parent, _)) in &entries {
+            if ids.contains_key(&parent) {
+                ids.entry(id).or_insert(2);
+            }
+        }
+        if n == ids.len() {
+            break;
+        }
+    }
+    let mut child = root;
+    while let Some(&(parent, _)) = entries.get(&child) {
+        if ids.contains_key(&parent) || !entries.get(&parent).is_some_and(|e| e.1) {
+            break;
+        }
+        ids.insert(parent, 1);
+        child = parent;
+    }
+    ids
+}
+
+fn gpu(ids: &HashSet<u32>) -> Option<(f64, f64)> {
+    struct Query(PDH_HQUERY);
+    impl Drop for Query {
+        fn drop(&mut self) {
+            // SAFETY: one successfully opened local query, owns both counter handles.
+            unsafe {
+                PdhCloseQuery(self.0);
+            }
+        }
+    }
+    // SAFETY: PDH owns the counter handles for the query lifetime. The output
+    // buffer is aligned for items and includes the returned UTF-16 names.
+    unsafe {
+        let mut raw = std::ptr::null_mut();
+        if PdhOpenQueryW(std::ptr::null(), 0, &mut raw) != 0 {
+            return None;
+        }
+        let query = Query(raw);
+        let mut handles = [std::ptr::null_mut(); 2];
+        for (path, counter) in [
+            r"\GPU Engine(*)\Utilization Percentage",
+            r"\GPU Process Memory(*)\Dedicated Usage",
+        ]
+        .iter()
+        .zip(&mut handles)
+        {
+            let wide: Vec<_> = path.encode_utf16().chain([0]).collect();
+            if PdhAddEnglishCounterW(query.0, wide.as_ptr(), 0, counter) != 0 {
+                return None;
+            }
+        }
+        if PdhCollectQueryData(query.0) != 0 {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        if PdhCollectQueryData(query.0) != 0 {
+            return None;
+        }
+        let (mut busy, mut bytes) = (0f64, 0f64);
+        for (idx, h) in handles.into_iter().enumerate() {
+            let (mut size, mut count) = (0, 0);
+            if PdhGetFormattedCounterArrayW(
+                h,
+                PDH_FMT_DOUBLE,
+                &mut size,
+                &mut count,
+                std::ptr::null_mut(),
+            ) != PDH_MORE_DATA
+            {
+                return None;
+            }
+            type Item = PDH_FMT_COUNTERVALUE_ITEM_W;
+            let mut items = vec![Item::default(); (size as usize).div_ceil(size_of::<Item>())];
+            if PdhGetFormattedCounterArrayW(
+                h,
+                PDH_FMT_DOUBLE,
+                &mut size,
+                &mut count,
+                items.as_mut_ptr(),
+            ) != 0
+            {
+                return None;
+            }
+            for item in items.iter().take(count as usize) {
+                if item.FmtValue.CStatus > 1 || item.szName.is_null() {
+                    continue;
+                }
+                // Names from the Windows GPU provider start with pid_<decimal>_.
+                let mut pid = 0u32;
+                let mut i = 0;
+                while *item.szName.add(i) != 0 {
+                    let c = *item.szName.add(i);
+                    if i >= 4 {
+                        if !(48..=57).contains(&c) {
+                            break;
+                        }
+                        pid = pid.saturating_mul(10).saturating_add((c - 48).into());
+                    }
+                    i += 1;
+                }
+                if ids.contains(&pid) {
+                    let value = item.FmtValue.Anonymous.doubleValue;
+                    if idx == 0 {
+                        busy = busy.max(value);
+                    } else {
+                        bytes += value;
+                    }
                 }
             }
         }
+        Some((busy, bytes / MIB))
+    }
+}
+
+fn resources() -> Vec<(&'static str, f64)> {
+    use std::{sync::Mutex, time::Instant};
+    type Baseline = (Instant, HashMap<(u32, u64), u64>);
+    static PREVIOUS: Mutex<Option<Baseline>> = Mutex::new(None);
+    let mut values = Vec::new();
+    let mut host = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: initialized, sized output buffer.
+    if unsafe { GlobalMemoryStatusEx(&mut host) } != 0 {
+        values.push(("host_total", host.ullTotalPhys as f64 / MIB));
+        values.push((
+            "host_used",
+            (host.ullTotalPhys - host.ullAvailPhys) as f64 / MIB,
+        ));
+    }
+    let ids = tree();
+    let mut previous = PREVIOUS.lock().unwrap();
+    let t = Instant::now();
+    let mut baseline = HashMap::new();
+    let mut groups = [[0f64; 3]; 3];
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from) as f64;
+    for (&pid, &group) in &ids {
+        let mut mem = PROCESS_MEMORY_COUNTERS_EX {
+            cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+            ..Default::default()
+        };
+        let [mut born, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
+        // SAFETY: each successful OpenProcess is paired with CloseHandle.
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                continue;
+            }
+            if K32GetProcessMemoryInfo(h, (&raw mut mem).cast(), mem.cb) != 0 {
+                groups[group][0] += mem.WorkingSetSize as f64 / MIB;
+                groups[group][1] += mem.PrivateUsage as f64 / MIB;
+            }
+            if GetProcessTimes(h, &mut born, &mut exit, &mut kernel, &mut user) != 0 {
+                let ticks =
+                    |v: FILETIME| ((v.dwHighDateTime as u64) << 32) | v.dwLowDateTime as u64;
+                let key = (pid, ticks(born));
+                let used = ticks(kernel) + ticks(user);
+                baseline.insert(key, used);
+                if let Some((stamp, old)) = previous.as_ref()
+                    && let Some(last) = old.get(&key)
+                    && t > *stamp
+                {
+                    groups[group][2] += used.saturating_sub(*last) as f64
+                        / (100000.0 * (t - *stamp).as_secs_f64() * cpus);
+                }
+            }
+            CloseHandle(h);
+        }
+    }
+    let warm = previous.replace((t, baseline)).is_some();
+    drop(previous);
+    for (group, keys) in groups.iter().zip([
+        ["rust_rss", "rust_private", "rust_cpu"],
+        ["launcher_rss", "launcher_private", "launcher_cpu"],
+        ["child_rss", "child_private", "child_cpu"],
+    ]) {
+        for i in 0..if warm { 3 } else { 2 } {
+            values.push((keys[i], group[i]));
+        }
+    }
+    if let Some((busy, vram)) = gpu(&ids.keys().copied().collect()) {
+        values.push(("gpu", busy));
+        values.push(("vram", vram));
     }
     values
 }
 
 pub fn sample(db: &Connection) {
     let stamp = now();
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| {
+        if let Ok(mut q) =
+            db.prepare("DELETE FROM metrics WHERE name='update_pending' RETURNING value")
+        {
+            let pending = q
+                .query_map([], |r| r.get::<_, f64>(0))
+                .ok()
+                .and_then(|rows| rows.flatten().max_by(f64::total_cmp));
+            if let Some(request) = pending
+                && request <= stamp
+            {
+                record(db, "update_ready", Duration::from_secs_f64(stamp - request));
+            }
+        }
+    });
     #[cfg(windows)]
     {
         let readings = resources();
@@ -117,10 +324,17 @@ pub fn report(db: &Connection, uptime: Duration, active: usize, hours: u32) -> S
         min / 60 % 24,
         min % 60
     );
+    let sample_time = db
+        .query_row(
+            "SELECT max(stamp) FROM metrics WHERE name='rust_rss' AND stamp>=?",
+            [t - 90.],
+            |r| r.get::<_, f64>(0),
+        )
+        .unwrap_or(t);
     let value = |name: &str| {
         db.query_row(
             "SELECT value FROM metrics WHERE name=? AND stamp>=? ORDER BY stamp DESC LIMIT 1",
-            params![name, t - 90.0],
+            params![name, sample_time],
             |r| r.get::<_, f64>(0),
         )
         .ok()
@@ -146,12 +360,49 @@ pub fn report(db: &Connection, uptime: Duration, active: usize, hours: u32) -> S
             );
         }
     }
-    if let Some(private) = value("rust_private") {
-        let _ = writeln!(text, "Private   {private:.1} MiB");
+    if let Some(gpu) = value("gpu") {
+        let _ = writeln!(text, "Tree GPU  {}  {gpu:.2}% busiest engine", bar(gpu));
+        if let Some(vram) = value("vram") {
+            let _ = writeln!(text, "VRAM      {vram:.1} MiB dedicated");
+        }
+    } else {
+        text.push_str("Tree GPU  unavailable\n");
     }
+    let _ = writeln!(text, "\nMiB         RSS Peak {hours}h Private    CPU");
+    for (group, label) in [
+        ("rust", "Worker"),
+        ("launcher", "Launcher"),
+        ("child", "Children"),
+    ] {
+        let key = format!("{group}_rss");
+        if let Some(rss) = value(&key) {
+            let private = value(&format!("{group}_private")).unwrap_or_default();
+            let cpu = value(&format!("{group}_cpu"))
+                .map(|v| format!("{v:.2}%"))
+                .unwrap_or_else(|| "—".into());
+            let peak = db
+                .query_row(
+                    "SELECT max(value) FROM metrics WHERE name=? AND stamp>=?",
+                    params![key, start],
+                    |r| r.get::<_, f64>(0),
+                )
+                .unwrap_or(rss);
+            let _ = writeln!(
+                text,
+                "{label:<8}{rss:>7.1}{peak:>8.1}{private:>8.1}{cpu:>8}"
+            );
+        }
+    }
+    let queued = db
+        .query_row(
+            "SELECT (SELECT count(*) FROM native_queue)+(SELECT count(*) FROM backlog)",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or_default();
     let _ = writeln!(
         text,
-        "Agents    {active} active\n\n{:<18}{:>9}{:>9}{:>6}",
+        "Agents    {active} active · {queued} queued\n\n{:<18}{:>9}{:>9}{:>6}",
         format!("Latency · {hours}h"),
         "p50",
         "p95",
@@ -169,6 +420,7 @@ pub fn report(db: &Connection, uptime: Duration, active: usize, hours: u32) -> S
             ("steer", "Steering ACK"),
             ("turn", "Agent turn"),
             ("delivery", "Final delivery"),
+            ("loop", "Loop lag"),
         ] {
             if let Ok(rows) = query.query_map(params![key, start], |r| r.get::<_, f64>(0)) {
                 let values: Vec<_> = rows.flatten().collect();
@@ -183,6 +435,12 @@ pub fn report(db: &Connection, uptime: Duration, active: usize, hours: u32) -> S
                 }
             }
         }
+    }
+    if let Ok((done,failed,stopped))=db.query_row("SELECT sum(outcome='Done'),sum(outcome='Failed'),sum(outcome='Stopped') FROM events WHERE stamp>=?",[t-86400.],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))){
+        let _=writeln!(text,"\n24h · {done} done · {failed} failed · {stopped} stopped");
+    }
+    if let Ok(delay)=db.query_row("SELECT value FROM metrics WHERE name='update_ready' AND stamp>=? ORDER BY stamp DESC LIMIT 1",[t-86400.],|r|r.get::<_,f64>(0)){
+        let _=writeln!(text,"Latest update → online  {}",duration(delay));
     }
     text.push_str("```");
     text

@@ -134,3 +134,19 @@ fn mode_changes_respect_pending_and_scheduled_work() -> Result<()> {
     assert!(s.mode("99", Some("read")).is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn admin_help_uses_a_disposable_process() -> Result<()> {
+    let (_dir, s) = fixture();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    if !root.join(".venv/Scripts/python.exe").is_file() {
+        return Ok(());
+    }
+    let response = admin::helper(&s, &s.parent, "help", json!({})).await?;
+    assert!(response.contains("/status"));
+    Ok(())
+}

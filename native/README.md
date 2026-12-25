@@ -1,6 +1,6 @@
 # Nightwire for Windows in Rust
 
-On a prepared Windows checkout, use `/update` in Discord. Wait for **Nightwire is back online · Rust**, then check `/health`. The worker reuses your registered Discord commands, private channel, credentials and thread database. The scheduled task, Python supervisor and compatibility launcher stay in place. See [preparation, verification and rollback](UPDATES.md).
+On a prepared Windows checkout, use `/update` in Discord. Wait for **Nightwire is back online · Rust**, then check `/health`. The worker reuses your registered Discord commands, private channel, credentials and thread database. The first successful update also transfers the existing Windows logon task to the Rust supervisor when Task Scheduler permits it. See [preparation, verification and rollback](UPDATES.md).
 
 ## Build and check
 
@@ -28,10 +28,16 @@ The worker uses the shared SQLite profile. It adds private tables for saved answ
 
 ## Supported workflows
 
-- `/ask` starts a solo thread at C:\Projects. Codex is the default. `/resume` locates an existing session or links to its bound thread. Koji uses a Python bridge. Claude uses the native CLI.
-- `/status`, thread read/write `/permissions`, text and image prompts, live Codex steering, `/stop` and `/resend` for the last native answer. Other agents queue text follow-ups.
-- `/recover` and periodic history catch-up, `/queue` with resume or flush, `/health` with text metrics, `/usage` with weekly pace and hourly reports, `/help`, `/restart`, `/update` and `/rollback`.
+The worker routes the existing Discord commands. Use `/help` for topics and `/health` to identify both the worker and supervisor.
 
-## Remaining migration work
+- Start, resume, browse or hand back sessions. Use Codex, Koji or Claude and compare or review a result with `/swarm`.
+- Inspect context and settings, choose a persona, change access, approve individual turns, steer, redirect, stop or manage a queue.
+- Upload files, stage batches with `!add` and `!send`, transcribe configured voice messages and open or attach local artifacts. Use `/resend` to repeat an answer without model costs.
+- Schedule work, configure thread reminders, check the board and digest, and monitor account pace, resource use and latency.
+- Use the existing update, restart, rollback and `/ship` workflows. The last command deploys a local checkout and requires matching prepared artifacts for Rust edits.
 
-The Python release still covers additional commands and features including session discovery, context details, external session sync, review and compare, approval controls, scheduling and thread reminders, general files, voice, desktop links, rich output rendering and API credit estimates. Existing registrations can still show commands that the worker cannot handle. The Rust dashboard measures the worker, excluding descendant memory and GPU utilization. Compare complete process trees at matched workloads before drawing memory conclusions.
+## Implementation boundaries
+
+The normal Windows worker, Discord gateway, supervisor, scheduler, Codex transport and process tracking run in Rust. Python remains installed for setup, verified release builds, Koji, some history and administration commands, and complex rendering. HTML previews can keep a helper alive for an hour. GPU metrics depend on available Windows performance counters. Live steering is specific to solo Codex turns. A held legacy binary queue entry may need a resend or rollback.
+
+A command route check covers registration names. It does not prove every option, button or remote provider works. Test actual delivery with a disposable thread after cutover. The offline suite exercises synthetic Discord events, session data, command handling and process trees. Run `native/task_trial.py` on Windows to test a disposable scheduled task without Discord. It has no logon trigger and the script unregisters it on completion.

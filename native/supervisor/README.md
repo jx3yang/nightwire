@@ -8,7 +8,7 @@ cargo test --manifest-path native/Cargo.toml --locked -p nightwire-supervisor
 .\.venv\Scripts\python.exe native\supervisor\tests\bridge.py
 ~~~
 
-The native test compiles a temporary stand-in worker. It exercises an offline exit, a crash, startup, restart and cooperative shutdown. The Python bridge test creates two temporary Python releases and verifies a rejected build, rollback and notice acknowledgement. Neither test needs a bot token.
+The native test compiles a temporary stand-in worker. It exercises an offline exit, a crash, startup, restart and cooperative shutdown. The bridge tests create disposable releases and verify build rejection, rejection of a damaged native executable, direct native launch, rollback to a Python release and notice acknowledgement. These tests run without a bot token.
 
 ## Invocation
 
@@ -28,7 +28,7 @@ The worker receives --config PATH, NIGHTWIRE_SOURCE, NIGHTWIRE_RELEASE and a uni
 
 Native executable mode uses runtime/native-state.json. It supports restart handoff. Automatic builds, upgrades and rollback of the Rust binaries are not implemented. Replace those executables while stopped.
 
-Omitting --worker selects an already provisioned Python installation with runtime/state.json, runtime/launcher and runtime/releases. This mode keeps the existing restart, update, local and rollback control protocol. For local or GitHub updates the supervisor invokes the frozen Python release builder once from the checkout virtual environment. During that build the worker stays offline. Candidate startup failure restores the recorded current release. The Rust supervisor preserves the legacy history field but does not prune old releases. The existing Python worker handles Discord notices and retains its own diagnostic logs.
+Omitting --worker selects an existing profile with runtime/state.json, runtime/launcher and runtime/releases. This mode keeps the existing restart, update, local and rollback control protocol. For local or GitHub updates the supervisor invokes the frozen Python release builder once from the checkout virtual environment. During that build the worker stays offline. Candidate startup failure restores the recorded current release. The Rust supervisor preserves the legacy history field but does not prune old releases. For releases containing native_boot.py or native_build.py, the supervisor starts a short-lived Python process from the release to check the configuration, file permissions and worker hash. A missing or invalid worker fails startup. After verification exits, the supervisor launches nightwire.exe directly from the release directory with the original control and release variables. No Python process waits for this worker. Rollback to an older Python-only release uses that release?s original Python entry point. Each worker handles its own Discord notices.
 
 ## Local benchmark
 

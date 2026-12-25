@@ -26,10 +26,15 @@ fn valid(s: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
-fn release() -> Result<PathBuf> {
+pub(crate) fn release() -> Result<PathBuf> {
     [
         env::current_dir().ok(),
         env::var_os("NIGHTWIRE_SOURCE").map(PathBuf::from),
+        #[cfg(test)]
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from),
     ]
     .into_iter()
     .flatten()
@@ -46,7 +51,7 @@ pub(super) fn paths() -> Vec<PathBuf> {
         .filter(|p| p.is_absolute())
         .collect()
 }
-fn clean(cmd: &mut std::process::Command) -> Result<()> {
+pub(crate) fn clean(cmd: &mut std::process::Command) -> Result<()> {
     cmd.env_clear().env("PATH", env::join_paths(paths())?);
     let keys = "HOME LANG LC_ALL SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC PATHEXT
         USERPROFILE HOMEDRIVE HOMEPATH USERNAME USERDOMAIN APPDATA LOCALAPPDATA

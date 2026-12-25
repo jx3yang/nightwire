@@ -8,7 +8,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-fn valid(sid: &str) -> bool {
+pub(crate) fn valid(sid: &str) -> bool {
     sid.len() == 36
         && sid.bytes().enumerate().all(|(i, c)| {
             if matches!(i, 8 | 13 | 18 | 23) {
@@ -19,7 +19,7 @@ fn valid(sid: &str) -> bool {
         })
 }
 
-fn home() -> Result<PathBuf> {
+pub(crate) fn home() -> Result<PathBuf> {
     Ok(PathBuf::from(
         env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .context("Cannot find the local profile.")?,
@@ -27,7 +27,7 @@ fn home() -> Result<PathBuf> {
     .join(".codex"))
 }
 
-fn regular(path: &Path, directory: bool) -> bool {
+pub(crate) fn regular(path: &Path, directory: bool) -> bool {
     let Ok(meta) = path.symlink_metadata() else {
         return false;
     };
@@ -77,7 +77,7 @@ fn workspace(raw: &str) -> Option<PathBuf> {
     Some(path.to_owned())
 }
 
-fn metadata(path: &Path, sid: &str) -> Option<PathBuf> {
+pub(crate) fn metadata(path: &Path, sid: &str) -> Option<PathBuf> {
     let mut buf = Vec::new();
     let mut file = BufReader::new(File::open(path).ok()?.take(1024 * 1024));
     if file.read_until(b'\n', &mut buf).ok()? >= 1024 * 1024 {

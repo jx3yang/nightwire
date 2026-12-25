@@ -1,4 +1,5 @@
 //! Resident Windows supervisor. A worker and all its tools share one kill-on-close job.
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 use nightwire_jobs::Job;
 use serde_json::{Value, json};
 use std::{
@@ -202,6 +203,79 @@ Path(sys.argv[4]).write_text(json.dumps(target.name))
         }
     }
 
+    // A staged release with a native manifest must pass the same package and
+    // profile checks as the legacy handoff. Verification runs in the release's
+    // venv, exits before gateway startup, and never provides a free-form command.
+    fn release_command(&self, root: &Path, control: &Path) -> io::Result<Command> {
+        let python = root.join(".venv/Scripts/python.exe");
+        if root.join("nightwire/native_boot.py").try_exists()?
+            || root.join("nightwire/native_build.py").try_exists()?
+        {
+            let mut preflight = command(&python, root);
+            let result = control.join("worker.json");
+            preflight
+                .args([
+                    "-I",
+                    "-B",
+                    "-X",
+                    "utf8",
+                    "-c",
+                    r#"
+import json, sys
+from pathlib import Path
+release = Path.cwd()
+sys.path.insert(0, str(release))
+from nightwire import config, private, native_boot
+from nightwire.native_build import BINARY_SHA256, SOURCE_SHA256
+source = Path(sys.argv[1]).resolve(strict=True)
+profile = Path(sys.argv[2])
+config.load(profile)
+for name in ('token', 'sessions.sqlite'):
+    if not private.is_private(profile.with_name(name)):
+        raise ValueError('Unsafe or missing local state.')
+worker = native_boot.select_worker(source, release, SOURCE_SHA256, BINARY_SHA256)
+if worker is None or worker != release / 'nightwire.exe':
+    raise ValueError('Missing native worker.')
+Path(sys.argv[3]).write_text(json.dumps(worker.name))
+"#,
+                ])
+                .arg(&self.source)
+                .arg(&self.config)
+                .arg(&result);
+            let job = Job::new()?;
+            let mut child = job.spawn(&mut preflight)?;
+            let start = Instant::now();
+            loop {
+                if self.stopped() {
+                    return Err(ErrorKind::Interrupted.into());
+                }
+                if let Some(status) = child.try_wait()? {
+                    if !status.success() || read(&result)? != "nightwire.exe" {
+                        return Err(Error::other("Native worker verification failed"));
+                    }
+                    break;
+                }
+                if start.elapsed() >= STARTUP {
+                    return Err(ErrorKind::TimedOut.into());
+                }
+                sleep(POLL);
+            }
+            let worker = root.join("nightwire.exe");
+            let meta = fs::symlink_metadata(&worker)?;
+            if !meta.is_file() || meta.file_attributes() & 0x400 != 0 {
+                return Err(invalid());
+            }
+            self.log("Verified native worker");
+            return Ok(command(&worker, root));
+        }
+        let mut cmd = command(&python, root);
+        cmd.args(["-m", "nightwire", "run"])
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONNOUSERSITE", "1")
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+        Ok(cmd)
+    }
+
     fn boot(&self, state: &mut Value, target: &Value, notice: &Value) -> io::Result<Exit> {
         let tmp = Builder::new().prefix("boot-").tempdir_in(&self.runtime)?;
         let control = tmp.path();
@@ -214,11 +288,7 @@ Path(sys.argv[4]).write_text(json.dumps(target.name))
             command(worker, &self.source)
         } else {
             let root = self.release(target)?;
-            let mut cmd = command(&root.join(".venv/Scripts/python.exe"), &root);
-            cmd.args(["-m", "nightwire", "run"])
-                .env("PYTHONUTF8", "1")
-                .env("PYTHONNOUSERSITE", "1")
-                .env("PYTHONDONTWRITEBYTECODE", "1");
+            let mut cmd = self.release_command(&root, control)?;
             if let Some(prior) = state[if trial { "current" } else { "previous" }].as_str() {
                 cmd.env("NIGHTWIRE_PREVIOUS", prior);
             }
@@ -229,6 +299,7 @@ Path(sys.argv[4]).write_text(json.dumps(target.name))
         };
         cmd.arg("--config")
             .arg(&self.config)
+            .env("NIGHTWIRE_NATIVE_SUPERVISOR", "1")
             .env("NIGHTWIRE_CONTROL", control)
             .env("NIGHTWIRE_SOURCE", &self.source)
             .env("NIGHTWIRE_RELEASE", target.as_str().ok_or_else(invalid)?);
@@ -343,7 +414,30 @@ Path(sys.argv[4]).write_text(json.dumps(target.name))
         if fs::symlink_metadata(&self.runtime)?.file_attributes() & 0x400 != 0 {
             return Err(invalid());
         }
-        let _lock = lock(&self.runtime)?;
+        let _lock = match lock(&self.runtime) {
+            Ok(lock) => lock,
+            Err(err) => {
+                let Ok(nonce) = fs::read_to_string(self.runtime.join("transfer.request")) else {
+                    return Err(err);
+                };
+                if nonce.len() != 32 || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(err);
+                }
+                let state = read(&self.state_path())?;
+                self.release(&state["current"])?;
+                fs::write(self.runtime.join("transfer.ack"), nonce)?;
+                let start = Instant::now();
+                loop {
+                    if start.elapsed() > Duration::from_secs(60) {
+                        return Err(err);
+                    }
+                    sleep(POLL);
+                    if let Ok(guard) = lock(&self.runtime) {
+                        break guard;
+                    }
+                }
+            }
+        };
         if self.stopped() {
             fs::remove_file(self.runtime.join("stop"))?;
         }

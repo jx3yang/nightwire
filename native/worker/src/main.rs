@@ -1,7 +1,13 @@
+mod admin;
 mod claude;
+mod commands;
 mod koji;
 mod maintenance;
+mod output;
+mod queue;
 mod recovery;
+mod schedule;
+mod workflow;
 use std::sync::atomic::{AtomicBool, Ordering};
 mod discord;
 mod health;
@@ -30,6 +36,7 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use twilight_gateway::{Intents, Message, Shard, ShardId};
 
 struct App {
+    decisions: workflow::Decisions,
     draining: AtomicBool,
     control: PathBuf,
     shutdown: tokio::sync::Notify,
@@ -83,13 +90,28 @@ impl App {
         prompt: String,
         images: Option<tempfile::TempDir>,
     ) -> Result<()> {
+        self.submit_inner(tid, prompt, images, false, false)
+    }
+    fn submit_if_idle(self: &Arc<Self>, tid: String, prompt: String) -> Result<()> {
+        self.submit_inner(tid, prompt, None, true, false)
+    }
+    fn submit_inner(
+        self: &Arc<Self>,
+        tid: String,
+        prompt: String,
+        images: Option<tempfile::TempDir>,
+        scheduled: bool,
+        ship: bool,
+    ) -> Result<()> {
         let mut live = self.live.lock().unwrap();
+        ensure!(!(scheduled || ship) || !live.contains_key(&tid));
         if let Some(active) = live.get(&tid) {
             let command = if let Some(dir) = images {
                 ensure!(self.store.agent(&tid)? == "codex");
                 let mut paths = fs::read_dir(dir.path())?
                     .map(|e| e.map(|x| x.path()))
                     .collect::<std::io::Result<Vec<_>>>()?;
+                paths.retain(|p| uploads::image(p));
                 paths.sort();
                 self.images
                     .lock()
@@ -108,7 +130,15 @@ impl App {
         }
         ensure!(!self.draining.load(Ordering::Acquire));
         let agent = self.store.agent(&tid)?;
-        let (mut req, ping) = self.store.request(&tid, prompt)?;
+        let approval = self.store.mode(&tid, None)? == "ask";
+        let (mut req, ping) = self.store.prepare(&tid, prompt, approval)?;
+        commands::persona(&self.store, &tid, &mut req)?;
+        if scheduled {
+            ensure!(!approval && req.access == nightwire_agent::Access::ReadOnly);
+        }
+        if ship {
+            ensure!(req.access != nightwire_agent::Access::ReadOnly);
+        }
         if agent == "codex"
             && let Some(id) = &req.session
         {
@@ -118,6 +148,7 @@ impl App {
             req.images = fs::read_dir(dir.path())?
                 .map(|e| e.map(|x| x.path()))
                 .collect::<std::io::Result<_>>()?;
+            req.images.retain(|p| uploads::image(p));
             req.images.sort();
         }
         let (tx, rx) = mpsc::unbounded_channel();
@@ -125,13 +156,27 @@ impl App {
         live.insert(tid.clone(), tx);
         let app = self.clone();
         tokio::spawn(async move {
-            let result = app.execute(&tid, &agent, req, rx, ping).await;
+            let mut rx = rx;
+            let result = if approval
+                && !workflow::approve(&app, &tid, &req, &mut rx)
+                    .await
+                    .unwrap_or(false)
+            {
+                Ok(false)
+            } else {
+                app.execute(&tid, &agent, req, rx, ping).await
+            };
             drop(images);
             let _ = recovery::finish(&app.store, &tid, matches!(result, Ok(true)));
             {
                 let mut live = app.live.lock().unwrap();
                 app.images.lock().unwrap().remove(&tid);
                 live.remove(&tid);
+            }
+            if ship && matches!(result, Ok(true)) {
+                let _ = app.ship(&tid).await;
+            } else if matches!(result, Ok(true)) {
+                let _ = queue::advance(&app, &tid).await;
             }
             if result.is_err() {
                 let _ = app
@@ -152,7 +197,13 @@ impl App {
         if !s.reporting(epoch(), None, true)? {
             return Ok(());
         }
-        let report = usage::report().await;
+        let report = format!(
+            "{}\n{}",
+            usage::report().await,
+            admin::helper(s, &s.parent, "credits", json!({}))
+                .await
+                .unwrap_or_default()
+        );
         if s.reporting(epoch(), None, false)? {
             self.api
                 .send(
@@ -183,24 +234,10 @@ impl App {
             )
             .await?;
         self.metric("dispatch", dispatch);
-        let power = self.store.db()?.query_row(
-            "SELECT coalesce((SELECT enabled FROM power_preferences WHERE owner=?),1)",
-            [&self.store.owner],
-            |r| r.get::<_, bool>(0),
-        )?;
-        let _awake = if power {
-            power::Awake::new().ok()
-        } else {
-            None
-        };
+        let _awake = schedule::working(self)?;
         let start = Instant::now();
         let (tx, mut events) = mpsc::unbounded_channel();
-        let task = match agent {
-            "koji" => tokio::spawn(koji::run(req, rx, tx)),
-            "claude" => tokio::spawn(claude::run(req, rx, tx)),
-            "codex" => tokio::spawn(nightwire_agent::run(req, rx, tx)),
-            _ => anyhow::bail!("Unknown agent"),
-        };
+        let task = workflow::launch(self, tid, agent, req, rx, tx)?;
         let mut delivered = false;
         let mut last = None;
         let mut first_text = true;
@@ -238,13 +275,13 @@ impl App {
                     text
                 }
             };
-            if self
-                .api
-                .send(&self.store, tid, &text, notify)
-                .await
-                .is_err()
-            {
-                eprintln!("Discord delivery failed");
+            let delivery_result = if final_answer {
+                output::send(self, tid, &text, notify).await
+            } else {
+                self.api.send(&self.store, tid, &text, notify).await
+            };
+            if delivery_result.is_err() {
+                log_event("Discord delivery failed");
             } else if final_answer {
                 delivered = true;
                 self.metric("delivery", delivery);
@@ -269,86 +306,47 @@ impl App {
         match cmd {
             "recover" => recovery::scan(self).await,
             "health" => Ok(format!(
-                "**Rust worker** · `{}`\n{}",
+                "**Rust worker** · {} supervisor · `{}`\n{}",
+                if env::var_os("NIGHTWIRE_NATIVE_SUPERVISOR").is_some() {
+                    "Rust"
+                } else {
+                    "Python"
+                },
                 self.release(),
                 self.health(option(v, "hours").as_u64().unwrap_or(1).clamp(1, 24) as u32)?
             )),
-            "permissions" if tid != s.parent => {
-                ensure!(option(v, "scope").as_str().unwrap_or("thread") == "thread");
-                ensure!(
-                    ["network", "windows", "full_host"]
-                        .iter()
-                        .all(|k| option(v, k).is_null())
-                );
-                let active = self.live.lock().unwrap();
-                let mode = option(v, "mode").as_str();
-                ensure!(mode.is_none() || !active.contains_key(tid));
-                Ok(format!("Thread access: {}", s.mode(tid, mode)?))
+            "sessions" | "context" | "status" | "tune" | "board" | "reset" | "handback"
+            | "switch" => commands::handle(self, v, tid, cmd).await,
+            "schedule" | "unschedule" | "digest" | "keepalive" | "awake" => {
+                schedule::handle(self, v, tid, cmd).await
+            }
+            "permissions" | "gpu" | "diff" | "help" | "close" | "redirect" | "ship" | "avatar" => {
+                admin::handle(self, v, tid, cmd).await
             }
             "usage" => {
-                ensure!(
-                    ["api_balance", "renews", "clear_api"]
-                        .iter()
-                        .all(|k| option(v, k).is_null())
-                );
+                let credits = admin::helper(s, tid, "credits", admin::options(v)).await?;
                 let on = s.reporting(epoch(), option(v, "hourly").as_bool(), false)?;
                 let setting = if on { "on" } else { "off" };
                 Ok(format!(
-                    "{}\nHourly reports {setting}",
+                    "{}\nHourly reports {setting}\n{credits}",
                     usage::report().await
                 ))
             }
-            "queue" if tid != s.parent => {
-                ensure!(option(v, "drop").is_null() && option(v, "prompt").is_null());
-                if (option(v, "resume") == true || option(v, "flush") == true)
-                    && let Some(prompt) = s.take(tid)?
-                {
-                    if self.submit(tid.to_owned(), prompt.clone(), None).is_err() {
-                        s.enqueue(tid, &prompt)?;
-                        return Ok("Still queued. Check access and retry.".into());
-                    }
-                    return Ok("Submitted one saved follow-up.".into());
-                }
-                Ok(format!(
-                    "{} saved native follow-ups.{}",
-                    s.queued(tid)?,
-                    recovery::held(s, tid)?
-                ))
-            }
-            "help" => Ok(concat!(
-                "Rust · /ask · /resume · /status · /stop · /resend · /health · /usage · /queue. ",
-                "/recover · /restart · /update · /rollback. Text replies steer active Codex turns."
-            )
-            .into()),
-            "ask" | "resume" if tid == s.parent => self.launch(v, cmd).await,
+            "queue" if tid != s.parent => queue::handle(self, v, tid).await,
+            "ask" | "resume" | "swarm" if tid == s.parent => self.launch(v, cmd).await,
             "stop" => {
-                let live = self.live.lock().unwrap();
-                let stopped = live.get(tid).is_some_and(|c| c.send(Command::Stop).is_ok());
-                Ok(if stopped {
-                    "Stop requested."
-                } else {
-                    "No active turn."
-                }
-                .into())
-            }
-            "status" => {
-                let (req, _) = s.request(tid, String::new())?;
-                let running = self.live.lock().unwrap().contains_key(tid);
-                Ok(format!(
-                    "{} · {} · {:?} · model {} · effort {}",
-                    s.agent(tid)?,
-                    if running { "working" } else { "idle" },
-                    req.access,
-                    req.model.as_deref().unwrap_or("default"),
-                    req.effort.as_deref().unwrap_or("default")
-                ))
+                admin::stop(self, tid).await?;
+                Ok("Stopped. Queue cleared.".into())
             }
             "resend" => {
-                let answer = s.last(tid)?;
-                self.api.send(s, tid, &answer, false).await?;
-                Ok("Reposted the last native answer.".into())
+                if let Ok(answer) = s.last(tid) {
+                    output::send(self, tid, &answer, false).await?;
+                } else {
+                    output::replay(self, tid).await?;
+                }
+                Ok("Reposted the last answer.".into())
             }
-            _ => Ok("Unavailable in the native preview. Use /help for supported commands.".into()),
+            _ => Ok("Use /help to check the command and channel.".into()),
         }
     }
     async fn launch(self: &Arc<Self>, v: &Value, cmd: &str) -> Result<String> {
@@ -361,7 +359,7 @@ impl App {
         } else {
             "codex"
         };
-        let agent = option(v, "agent")
+        let agent = option(v, if cmd == "swarm" { "lead" } else { "agent" })
             .as_str()
             .unwrap_or(default_agent)
             .to_owned();
@@ -374,6 +372,12 @@ impl App {
                 .trim()
                 .to_lowercase();
             if let Some(id) = s.bound(&sid)? {
+                if let Some(write) = option(v, "write").as_bool() {
+                    self.api.check(s, &id).await?;
+                    ensure!(!self.live.lock().unwrap().contains_key(&id));
+                    let mode = s.mode(&id, Some(if write { "write" } else { "read" }))?;
+                    return Ok(format!("Continue in <#{id}> · {mode}"));
+                }
                 return Ok(format!("Continue in <#{id}>. Access unchanged."));
             }
             session = Some(sid.clone());
@@ -390,13 +394,23 @@ impl App {
         ensure!(cwd.is_dir() && !cwd.starts_with(s.file.parent().unwrap()));
         let prompt = option(v, "prompt").as_str().unwrap_or("").trim();
         ensure!(cmd == "resume" || !prompt.is_empty());
-        let explicit = option(v, "write").as_bool();
+        let strategy = if cmd == "swarm" {
+            option(v, "strategy").as_str().context("strategy")?
+        } else {
+            "solo"
+        };
+        ensure!(matches!(strategy, "solo" | "compare" | "review"));
+        let explicit = if strategy == "compare" {
+            Some(false)
+        } else {
+            option(v, "write").as_bool()
+        };
         let mode = match explicit {
             Some(true) => "write".into(),
             Some(false) => "read".into(),
             None => s.default_mode()?,
         };
-        ensure!(matches!(mode.as_str(), "read" | "write"));
+        ensure!(matches!(mode.as_str(), "ask" | "read" | "write"));
         ensure!(agent != "koji" || koji::installed());
         ensure!(agent != "claude" || claude::installed());
         let default_name = format!("{agent} · Projects");
@@ -423,6 +437,10 @@ impl App {
             (&mode, explicit.is_some()),
             option(v, "notify").as_bool().unwrap_or(true),
         )?;
+        if strategy != "solo" {
+            s.db()?
+                .execute("UPDATE prefs SET strategy=? WHERE tid=?", [strategy, id])?;
+        }
         if !prompt.is_empty() {
             self.submit(id.to_string(), prompt.into(), None)?;
         }
@@ -449,6 +467,39 @@ impl App {
         }
         let start = Instant::now();
         let tid = field(v, "channel_id")?;
+        if kind == "INTERACTION_CREATE" && v["type"] == 3 {
+            let id = field(&v["data"], "custom_id")?;
+            if id.starts_with("nwfile:") {
+                return output::component(&self, v, tid).await;
+            }
+            if id.starts_with("sessions:") {
+                return commands::component(&self, v, tid).await;
+            }
+            return workflow::decision(&self, v, tid).await;
+        }
+        if kind == "INTERACTION_CREATE" && v["type"] == 4 {
+            if v["data"]["name"] == "resume" {
+                return commands::autocomplete(&self, v, tid).await;
+            }
+            self.api.check(s, tid).await?;
+            let choices = admin::helper(s, tid, "topics", admin::options(v))
+                .await
+                .ok()
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .unwrap_or(json!([]));
+            self.api
+                .api(
+                    Method::POST,
+                    &format!(
+                        "interactions/{}/{}/callback",
+                        field(v, "id")?,
+                        field(v, "token")?
+                    ),
+                    json!({"type":8,"data":{"choices":choices}}),
+                )
+                .await?;
+            return Ok(());
+        }
         if kind == "INTERACTION_CREATE" && v["type"] == 2 {
             let token = field(v, "token")?;
             self.api
@@ -459,13 +510,19 @@ impl App {
                 )
                 .await?;
             self.metric("ack", start);
+            if v["data"]["name"] == "sessions" {
+                self.api.check(s, tid).await?;
+                return commands::browser(&self, v, tid).await;
+            }
             if let Some(action) = maintenance::action(v) {
                 if self.maintain(v, tid, action).await.is_err() {
                     self.respond(v,"Maintenance unavailable. Check active maintenance, permissions and previous release.".to_owned()).await?;
                 }
             } else {
                 let reply=self.command(v,tid).await.unwrap_or_else(|_|"Command unavailable. Check the private channel, thread settings and permissions.".into());
-                self.respond(v, reply).await?;
+                if !reply.is_empty() {
+                    self.respond(v, reply).await?;
+                }
             }
         } else if kind == "MESSAGE_CREATE"
             && tid != s.parent
@@ -474,6 +531,17 @@ impl App {
             recovery::incoming(&self, v).await?;
         }
         Ok(())
+    }
+}
+static LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+fn log_event(message: &'static str) {
+    use std::io::Write;
+    let Some(file) = LOG.get() else { return };
+    if file.metadata().is_ok_and(|m| m.len() > 5 * 1024 * 1024) {
+        let _ = fs::rename(file, file.with_extension("log.1"));
+    }
+    if let Ok(mut out) = fs::OpenOptions::new().create(true).append(true).open(file) {
+        let _ = writeln!(out, "{} {message}", epoch());
     }
 }
 fn epoch() -> i64 {
@@ -521,6 +589,8 @@ async fn preflight(config: &std::path::Path) -> Result<()> {
     Ok(())
 }
 async fn serve(config: PathBuf) -> Result<()> {
+    let _ = LOG.set(config.with_file_name("logs").join("native-worker.log"));
+    log_event("Worker starting");
     let s = Store::load(&config)?;
     let control = PathBuf::from(env::var_os("NIGHTWIRE_CONTROL").context("supervisor required")?);
     let api = connect(&config, &s).await?;
@@ -529,6 +599,7 @@ async fn serve(config: PathBuf) -> Result<()> {
     let app = Arc::new(App {
         control: control.clone(),
         recovery: recovery::Recovery::default(),
+        decisions: Default::default(),
         draining: AtomicBool::new(false),
         shutdown: tokio::sync::Notify::new(),
         api,
@@ -544,6 +615,7 @@ async fn serve(config: PathBuf) -> Result<()> {
     );
     let mut timer = tokio::time::interval(Duration::from_millis(250));
     let mut sample = tokio::time::interval(Duration::from_secs(30));
+    sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut ready = false;
     // Keep message order within a channel even if a download or Discord lookup
     // takes longer than the next one. Agent turns run outside these receivers.
@@ -551,17 +623,16 @@ async fn serve(config: PathBuf) -> Result<()> {
     loop {
         let raw = tokio::select! {
             _=app.shutdown.notified()=>std::process::exit(75),
-            _ = sample.tick(), if ready => {
+            due = sample.tick(), if ready => {
                 let a = app.clone();
                 tokio::spawn(async move {
-                    if a.hourly().await.is_err() { eprintln!("Hourly report failed"); }
+                    if a.hourly().await.is_err() { log_event("Hourly report failed"); }
                 });
-                if let Ok(db) = app.store.db() {
-                    health::sample(&db);
-                    if let Some(latency) = shard.latency().recent().first() {
-                        health::record(&db,"gateway",*latency);
-                    }
-                }
+                let a=app.clone();
+                let latency=shard.latency().recent().first().copied();
+                tokio::task::spawn_blocking(move||{
+                    if let Ok(db)=a.store.db(){health::record(&db,"loop",due.elapsed());health::sample(&db);if let Some(value)=latency{health::record(&db,"gateway",value);}}
+                });
                 continue;
             }
             _ = timer.tick() => {
@@ -583,8 +654,31 @@ async fn serve(config: PathBuf) -> Result<()> {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
                 recovery::activate(&app.store)?;
+                if env::var_os("NIGHTWIRE_NATIVE_SUPERVISOR").is_none()
+                    && env::var_os("NIGHTWIRE_TRIAL").is_some()
+                    && let Ok(data) = fs::read(control.join("notice.json"))
+                    && let Ok(notice) = serde_json::from_slice::<Value>(&data)
+                    && matches!(notice["action"].as_str(), Some("local" | "update"))
+                    && notice["outcome"] == "success"
+                    && let Ok(source) = env::var("NIGHTWIRE_SOURCE")
+                    && admin::helper(
+                        &app.store,
+                        &app.store.parent,
+                        "transfer",
+                        json!({"source":source}),
+                    )
+                    .await
+                    .as_deref()
+                    .ok()
+                        == Some("ready")
+                {
+                    return Ok(());
+                }
+                log_event("Gateway ready");
+                sample.reset_immediately();
                 ready = true;
                 tokio::spawn(recovery::watch(app.clone()));
+                tokio::spawn(schedule::watch(app.clone()));
                 let a = app.clone();
                 tokio::spawn(async move {
                     while a.online().await.is_err() {
@@ -608,21 +702,33 @@ async fn serve(config: PathBuf) -> Result<()> {
                             tokio::time::timeout(Duration::from_secs(300), rx.recv()).await
                         {
                             if a.clone().handle("MESSAGE_CREATE", &message).await.is_err() {
-                                eprintln!("Message handling failed");
+                                log_event("Message handling failed");
                             }
                         }
                     });
                     tx
                 });
                 if sender.send(d).is_err() {
-                    eprintln!("Message receiver unavailable");
+                    log_event("Message receiver unavailable");
+                }
+            }
+            Some("THREAD_DELETE")
+                if ready
+                    && d["guild_id"] == app.store.guild
+                    && d["parent_id"] == app.store.parent =>
+            {
+                if let Some(tid) = d["id"].as_str().map(str::to_owned) {
+                    let a = app.clone();
+                    tokio::spawn(async move {
+                        let _ = admin::close(&a, &tid).await;
+                    });
                 }
             }
             Some("INTERACTION_CREATE") if ready => {
                 let a = app.clone();
                 tokio::spawn(async move {
                     if a.handle("INTERACTION_CREATE", &d).await.is_err() {
-                        eprintln!("Interaction failed");
+                        log_event("Interaction failed");
                     }
                 });
             }
@@ -653,5 +759,6 @@ async fn main() {
     eprintln!(
         "Nightwire worker unavailable. Check configuration, supervisor and Discord connectivity."
     );
+    log_event("Worker unavailable");
     std::process::exit(76);
 }

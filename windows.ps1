@@ -57,7 +57,7 @@ try {
             if (Test-Path -LiteralPath $watchLog) { Get-Content -LiteralPath $watchLog -Tail 10 }
             Get-Content -LiteralPath (Join-Path $root 'logs\supervisor.log'),(Join-Path $root 'logs\worker.log') -Tail 60 }
         'status' {
-            Get-ScheduledTask -TaskName $name | Select-Object TaskName,State,@{Name='WatchdogRegistered';Expression={$_.Actions.Arguments -like '*windows_watch.py*'}}
+            Get-ScheduledTask -TaskName $name | Select-Object TaskName,State,@{Name='NativeSupervisor';Expression={$_.Actions.Execute -like '*nightwire-supervisor-*.exe'}},@{Name='WatchdogRegistered';Expression={$_.Actions.Arguments -like '*windows_watch.py*'}}
             Get-ScheduledTaskInfo -TaskName $name | Select-Object LastRunTime,LastTaskResult
         }
         'stop' { Stop-NightwireTask }

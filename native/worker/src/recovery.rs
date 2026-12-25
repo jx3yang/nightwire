@@ -21,7 +21,7 @@ pub struct Recovery {
 }
 
 impl Recovery {
-    async fn lock(&self, tid: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(crate) async fn lock(&self, tid: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = self
             .locks
             .lock()
@@ -152,6 +152,7 @@ fn activate_at(s: &Store, release: &str, prior: Option<&str>, boundary: i64) -> 
     Ok(())
 }
 
+#[cfg(test)]
 pub fn held(s: &Store, tid: &str) -> Result<String> {
     let count: i64 = s
         .db()?
@@ -245,7 +246,7 @@ fn active(app: &App, tid: &str) -> bool {
     app.live.lock().unwrap().contains_key(tid)
 }
 
-fn take_auto(s: &Store, tid: &str) -> Result<Option<String>> {
+pub(crate) fn take_auto(s: &Store, tid: &str) -> Result<Option<String>> {
     let mut db = s.db()?;
     let tx = db.transaction()?;
     if interrupted(&tx, tid)? {
@@ -290,22 +291,23 @@ async fn accept(app: &Arc<App>, tid: &str, v: &Value, recovered: bool) -> Result
     let live = active(app, tid);
     let mut prompt = field(v, "content")?.trim().to_owned();
     let files = v["attachments"].as_array().filter(|a| !a.is_empty());
-    let staged = matches!(
-        prompt
-            .split_whitespace()
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str(),
-        "!add" | "!send" | "!clearfiles"
-    );
+
+    let command = prompt
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let send = command == "!send";
+    let add = command == "!add";
     let hold = recovered && !live && (interrupted(&s.db()?, tid)? || s.queued(tid)? > 0);
-    let reject = if staged {
-        Some("Batch commands aren't available here. Send images directly in one message.")
-    } else if files.is_some() && hold {
-        Some("Image input was held back after interruption. Review /queue and resend the images.")
-    } else if files.is_some() && live && s.agent(tid)? != "codex" {
-        Some("Only Codex can accept images mid-turn. No prompt sent. Resend when idle.")
+    let reject = if (send || command == "!clearfiles") && files.is_some() {
+        Some("Use !add with your files, then !send with the instructions.")
+    } else if add && files.is_none() {
+        Some("Attach files with !add first.")
+    } else if (send || files.is_some()) && !add && hold {
+        Some("File input held after interruption. Review /queue and resend the files or !send.")
+    } else if (files.is_some() || send) && !add && live && s.agent(tid)? != "codex" {
+        Some("Only Codex can accept files mid-turn. Resend when idle.")
     } else {
         None
     };
@@ -314,24 +316,61 @@ async fn accept(app: &Arc<App>, tid: &str, v: &Value, recovered: bool) -> Result
         claim(s, tid, mid, None, false)?;
         return Ok(false);
     }
-    let images = if let Some(items) = files {
-        if prompt.is_empty() {
-            prompt = "Inspect the attached images.".into();
-        }
-        let Ok(dir) = uploads::download(&app.api.http, items).await else {
+    if command == "!clearfiles" {
+        uploads::batch(s, tid, mid, None)?;
+        app.api.send(s, tid, "Staged files cleared.", false).await?;
+        return Ok(false);
+    }
+    let images = if send {
+        let (dir, names) = uploads::restore(s, tid, mid)?;
+        if names.is_empty() {
+            claim(s, tid, mid, None, false)?;
             app.api
                 .send(
                     s,
                     tid,
-                    "Image download failed or file type unsupported. No prompt sent.",
+                    "No staged files. Attach files with !add first.",
                     false,
                 )
+                .await?;
+            return Ok(false);
+        }
+        prompt = prompt[5..].trim().to_owned();
+        uploads::prepare(&dir, &names, &mut prompt)?;
+        Some(dir)
+    } else if let Some(items) = files {
+        let Ok(dir) = uploads::download(&app.api.http, items).await else {
+            app.api
+                .send(s, tid, "File download failed. Please resend.", false)
                 .await?;
             claim(s, tid, mid, None, false)?;
             return Ok(false);
         };
         app.api.check(s, tid).await?;
-        Some(dir)
+        if add {
+            let count = uploads::batch(s, tid, mid, Some((&dir, items)))?;
+            app.api.send(s,tid,&format!("{count} files staged. Use !add for more, !send with instructions, or !clearfiles."),false).await?;
+            return Ok(false);
+        }
+        if items.len() == 1 && v["flags"].as_u64().is_some_and(|f| f & 8192 != 0) {
+            let path = std::fs::read_dir(dir.path())?.next().unwrap()?.path();
+            let Ok(transcript) =
+                crate::admin::helper(s, tid, "voice", serde_json::json!({"file":path})).await
+            else {
+                claim(s, tid, mid, None, false)?;
+                app.api.send(s,tid,"Voice transcription unavailable. Check the configured local model or send text.",false).await?;
+                return Ok(false);
+            };
+            prompt = format!("{prompt}\n{transcript}").trim().to_owned();
+            None
+        } else {
+            let names = items
+                .iter()
+                .map(|v| v["filename"].as_str().unwrap_or("attachment").to_owned())
+                .collect::<Vec<_>>();
+            uploads::prepare(&dir, &names, &mut prompt)?;
+            Some(dir)
+        }
     } else {
         None
     };
@@ -355,10 +394,13 @@ async fn accept(app: &Arc<App>, tid: &str, v: &Value, recovered: bool) -> Result
             s.enqueue(tid, &prompt)?;
             "Input held. Check thread settings and use /queue resume:True."
         } else {
-            "Image input unavailable. Check access and resend."
+            "File input unavailable. Check access and resend."
         };
         app.api.send(s, tid, notice, false).await?;
         return Ok(false);
+    }
+    if send {
+        uploads::batch(s, tid, mid, None)?;
     }
     Ok(true)
 }
@@ -465,7 +507,7 @@ pub async fn scan(app: &Arc<App>) -> Result<String> {
 pub async fn watch(app: Arc<App>) {
     loop {
         if !app.draining.load(Ordering::Acquire) && scan(&app).await.is_err() {
-            eprintln!("History check deferred");
+            crate::log_event("History check deferred");
         }
         let start = SystemTime::now();
         while start.elapsed().is_ok_and(|d| d < Duration::from_secs(60)) {

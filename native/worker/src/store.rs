@@ -87,11 +87,11 @@ impl Store {
         let (agent, tid, cwd, session) = binding;
         let mut db = self.db()?;
         let tx = db.transaction()?;
-        ensure!(matches!(mode, "read" | "write"));
+        ensure!(matches!(mode, "ask" | "read" | "write"));
         if let Some(s) = session {
             ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM threads WHERE session=?1 UNION ALL SELECT 1 FROM peers WHERE session=?1)",[s],|r|r.get::<_,bool>(0))?);
         }
-        tx.execute("INSERT INTO threads(id,owner,agent,project,cwd,writable,session) VALUES(?,?,?,?,?,?,?)",params![tid,self.owner,agent,cwd.file_name().unwrap_or_default().to_string_lossy(),cwd.to_string_lossy(),mode=="write",session])?;
+        tx.execute("INSERT INTO threads(id,owner,agent,project,cwd,writable,session) VALUES(?,?,?,?,?,?,?)",params![tid,self.owner,agent,cwd.file_name().unwrap_or_default().to_string_lossy(),cwd.to_string_lossy(),mode!="read",session])?;
         tx.execute(
             "INSERT INTO prefs(tid,notify) VALUES(?,?)",
             params![tid, notify.then_some(0)],
@@ -115,17 +115,23 @@ impl Store {
         )?)
     }
     pub fn request(&self, tid: &str, prompt: String) -> Result<(Request, bool)> {
+        self.prepare(tid, prompt, false)
+    }
+    pub fn prepare(&self, tid: &str, prompt: String, approval: bool) -> Result<(Request, bool)> {
         let db = self.db()?;
         let (cwd,session,writable,mode,model,effort,notify):(String,Option<String>,bool,String,Option<String>,Option<String>,bool)=db.query_row(
  "SELECT t.cwd,t.session,t.writable,coalesce(c.mode,'ask'),p.model,p.effort,p.notify IS NOT NULL
  FROM threads t JOIN prefs p ON p.tid=t.id LEFT JOIN codex_modes c ON c.tid=t.id
- WHERE t.id=? AND t.owner=? AND t.agent IN ('codex','koji','claude') AND p.strategy='solo' AND p.persona='default'
+ WHERE t.id=? AND t.owner=? AND t.agent IN ('codex','koji','claude')
  AND NOT EXISTS(SELECT 1 FROM backlog b WHERE b.tid=t.id)",params![tid,self.owner],
  |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
         let access = if !writable || mode == "read" {
             Access::ReadOnly
         } else {
-            ensure!(mode == "write", "approval required");
+            ensure!(
+                mode == "write" || (approval && mode == "ask"),
+                "approval required"
+            );
             let network:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM codex_network WHERE owner=? AND guild=? AND channel=?)", params![self.owner,self.guild,self.parent],|r|r.get(0))?;
             let full:Option<bool>=db.query_row("SELECT enabled FROM codex_full_host WHERE owner=? AND guild=? AND channel=? AND tid IN ('',?) ORDER BY tid DESC LIMIT 1",params![self.owner,self.guild,self.parent,tid],|r|r.get(0)).optional()?;
             match (network, full.unwrap_or(true)) {
@@ -182,6 +188,7 @@ impl Store {
         )?;
         Ok(())
     }
+    #[cfg(test)]
     pub fn take(&self, tid: &str) -> Result<Option<String>> {
         Ok(self.db()?.query_row("DELETE FROM native_queue WHERE seq=(SELECT min(seq) FROM native_queue WHERE tid=? AND owner=?) RETURNING prompt",params![tid,self.owner],|r|r.get(0)).optional()?)
     }

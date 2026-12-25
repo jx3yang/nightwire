@@ -79,6 +79,15 @@ impl App {
         Ok(())
     }
 
+    pub async fn ship(&self, tid: &str) -> Result<()> {
+        let request = handoff(&self.store, tid, "local")?;
+        ensure!(!self.draining.swap(true, Ordering::AcqRel));
+        if let Err(e) = self.drain(request, tid).await {
+            self.draining.store(false, Ordering::Release);
+            return Err(e);
+        }
+        Ok(())
+    }
     async fn drain(&self, request: Value, tid: &str) -> Result<()> {
         let started = epoch();
         while !self.live.lock().unwrap().is_empty() {
@@ -132,8 +141,13 @@ impl App {
             .map(|n| n.to_string())
             .unwrap_or_else(|| self.store.parent.clone());
         let text = format!(
-            "**Nightwire is back online · Rust** · Maintenance {status}.\nRunning `{}` · /health · /help · /rollback",
-            self.release()
+            "**Nightwire is back online · Rust** · Maintenance {status}.\nRunning `{}` · {} supervisor · /health · /help · /rollback",
+            self.release(),
+            if env::var_os("NIGHTWIRE_NATIVE_SUPERVISOR").is_some() {
+                "Rust"
+            } else {
+                "Python"
+            }
         );
         if tid == self.store.parent
             || self

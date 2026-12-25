@@ -1,0 +1,330 @@
+use super::*;
+use rusqlite::{Connection, OptionalExtension, params};
+
+// Present retained Python rows first. Never show prompts from another guild.
+fn page(db: &Connection, s: &Store, tid: &str, number: i64) -> Result<String> {
+    let total: i64 = db.query_row(
+        "SELECT (SELECT count(*) FROM backlog WHERE tid=?1)
+                 +(SELECT count(*) FROM native_queue WHERE tid=?1 AND owner=?2)",
+        params![tid, s.owner],
+        |r| r.get(0),
+    )?;
+    if total == 0 {
+        return Ok("No pending replies.".into());
+    }
+    let pages = (total + 5) / 6;
+    let number = number.clamp(1, pages);
+    let offset = (number - 1) * 6;
+    let mut text = format!("**{total} queued** · Page {number}/{pages}");
+    let mut q = db.prepare(
+        "SELECT 0 AS kind,seq,CASE
+            WHEN guild IS NOT ?3 OR channel IS NOT ?4 THEN '[different channel]'
+            WHEN image IS NOT NULL THEN '[file] '||substr(prompt,1,512)
+            WHEN interactive=1 THEN '[approval] '||substr(prompt,1,512)
+            ELSE substr(prompt,1,512) END
+        FROM backlog WHERE tid=?1
+        UNION ALL SELECT 1,seq,substr(prompt,1,512) FROM native_queue WHERE tid=?1 AND owner=?2
+        ORDER BY kind,seq LIMIT 6 OFFSET ?5",
+    )?;
+    let rows = q.query_map(params![tid, s.owner, s.guild, s.parent, offset], |r| {
+        r.get::<_, String>(2)
+    })?;
+    for (index, item) in rows.enumerate() {
+        let preview = item?.split_whitespace().collect::<Vec<_>>().join(" ");
+        let preview = preview.chars().take(125).collect::<String>();
+        text += &format!("\n{}. {preview}", offset + index as i64 + 1);
+    }
+    Ok(text)
+}
+
+fn remove(db: &Connection, s: &Store, tid: &str, index: i64) -> Result<bool> {
+    ensure!(index > 0);
+    let row = db
+        .query_row(
+            "SELECT 0 AS kind,seq FROM backlog WHERE tid=?1
+        UNION ALL SELECT 1,seq FROM native_queue WHERE tid=?1 AND owner=?2
+        ORDER BY kind,seq LIMIT 1 OFFSET ?3",
+            params![tid, s.owner, index - 1],
+            |r| Ok((r.get::<_, bool>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .optional()?;
+    let Some((native, seq)) = row else {
+        return Ok(false);
+    };
+    if native {
+        db.execute(
+            "DELETE FROM native_queue WHERE seq=? AND tid=? AND owner=?",
+            params![seq, tid, s.owner],
+        )?;
+    } else {
+        db.execute(
+            "DELETE FROM backlog WHERE seq=? AND tid=?",
+            params![seq, tid],
+        )?;
+    }
+    Ok(true)
+}
+
+fn front(db: &Connection, s: &Store, tid: &str, prompt: &str) -> Result<()> {
+    db.execute(
+        "INSERT INTO native_queue(seq,tid,owner,prompt)
+                SELECT min(coalesce(min(seq),0),0)-1,?,?,? FROM native_queue",
+        params![tid, s.owner, prompt],
+    )?;
+    Ok(())
+}
+
+// The Python queue predates any new native submissions. Restore the original
+// FIFO before claiming anything. Keep whole groups intact when a file or
+// an approval that cannot be honored is present.
+fn migrate(db: &Connection, s: &Store, tid: &str, ask: bool) -> Result<bool> {
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM backlog WHERE tid=? AND
+        (image IS NOT NULL OR guild IS NOT ? OR channel IS NOT ? OR (interactive!=0 AND NOT ?)))",
+        params![tid, s.guild, s.parent, ask],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Ok(false);
+    }
+    let prompts = db
+        .prepare("SELECT prompt FROM backlog WHERE tid=? ORDER BY seq DESC")?
+        .query_map([tid], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for prompt in prompts {
+        front(db, s, tid, &prompt)?;
+    }
+    db.execute("DELETE FROM backlog WHERE tid=?", [tid])?;
+    Ok(true)
+}
+
+fn start(app: &Arc<App>, tid: &str) -> Result<bool> {
+    let s = &app.store;
+    if app.draining.load(Ordering::Acquire)
+        || app.live.lock().unwrap().contains_key(tid)
+        || s.queued(tid)? == 0
+    {
+        return Ok(false);
+    }
+    if let Some(prompt) = recovery::take_auto(s, tid)? {
+        if app.submit(tid.into(), prompt.clone(), None).is_ok() {
+            return Ok(true);
+        }
+        let mut db = s.db()?;
+        let tx = db.transaction()?;
+        front(&tx, s, tid, &prompt)?;
+        tx.commit()?;
+        recovery::finish(s, tid, false)?;
+    }
+    Ok(false)
+}
+
+pub async fn advance(app: &Arc<App>, tid: &str) -> Result<bool> {
+    let _guard = app.recovery.lock(tid).await;
+    start(app, tid)
+}
+
+fn flush(app: &App, tid: &str) -> Result<String> {
+    let s = &app.store;
+    let mut count = 0;
+    let live = app.live.lock().unwrap();
+    let Some(tx) = live.get(tid) else {
+        return Ok("Turn ended. Resume with /queue resume:True.".into());
+    };
+    if s.agent(tid)? != "codex"
+        || s.mode(tid, None)? == "ask"
+        || !s.db()?.query_row(
+            "SELECT strategy='solo' FROM prefs WHERE tid=?",
+            [tid],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Ok(
+            "Live flush requires a solo Codex turn without a pending approval. Queue unchanged."
+                .into(),
+        );
+    }
+    let db = s.db()?;
+    let limit = s.queued(tid)?;
+    let last: Option<i64> = db.query_row(
+        "SELECT max(seq) FROM native_queue WHERE tid=? AND owner=?",
+        params![tid, s.owner],
+        |r| r.get(0),
+    )?;
+    let Some(last) = last else {
+        return Ok("No pending replies.".into());
+    };
+    while count < limit
+        && let Some(prompt) = db
+            .query_row(
+                "DELETE FROM native_queue WHERE seq=(
+        SELECT min(seq) FROM native_queue WHERE tid=? AND owner=? AND seq<=?) RETURNING prompt",
+                params![tid, s.owner, last],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+    {
+        if tx.send(Command::Steer(prompt.clone())).is_err() {
+            front(&db, s, tid, &prompt)?;
+            return Ok(format!(
+                "{count} forwarded. Turn ended. Remaining replies saved."
+            ));
+        }
+        count += 1;
+    }
+    Ok(format!(
+        "{count} follow-up(s) sent to the live turn for steering. Watch for Codex receipts."
+    ))
+}
+
+pub async fn handle(app: &Arc<App>, v: &Value, tid: &str) -> Result<String> {
+    let s = &app.store;
+    let _guard = app.recovery.lock(tid).await;
+    s.agent(tid)?;
+    let prompt = option(v, "prompt").as_str();
+    let drop_no = option(v, "drop").as_i64();
+    let resume = option(v, "resume") == true;
+    let flush_now = option(v, "flush") == true;
+    let number = option(v, "page").as_i64().unwrap_or(1);
+    if [prompt.is_some(), drop_no.is_some(), resume, flush_now]
+        .into_iter()
+        .filter(|x| *x)
+        .count()
+        > 1
+    {
+        return Ok("Choose only one of prompt, drop, resume or flush.".into());
+    }
+    let mut db = s.db()?;
+    if !resume && !flush_now && prompt.is_none() {
+        let tx = db.transaction()?;
+        if let Some(index) = drop_no
+            && !remove(&tx, s, tid, index)?
+        {
+            return Ok("No such queued reply.".into());
+        }
+        let text = page(&tx, s, tid, number)?;
+        tx.commit()?;
+        return Ok(text);
+    }
+    ensure!(!app.draining.load(Ordering::Acquire));
+    let live = app.live.lock().unwrap().contains_key(tid);
+    if resume && live {
+        return Ok("A turn is running. Use /queue flush:True to steer it.".into());
+    }
+    let ask = s.mode(tid, None)? == "ask";
+    let tx = db.transaction()?;
+    if !migrate(&tx, s, tid, ask)? {
+        return Ok("Queue held for a file, changed channel or approval. Review /queue and drop the affected items or use the Python release.".into());
+    }
+    if let Some(body) = prompt {
+        ensure!(!body.trim().is_empty());
+        tx.execute(
+            "INSERT INTO native_queue(tid,owner,prompt) VALUES(?,?,?)",
+            params![tid, s.owner, body],
+        )?;
+        let seq = tx.last_insert_rowid();
+        tx.execute("INSERT INTO native_automatic VALUES(?)", [seq])?;
+        if !live
+            && tx.query_row(
+                "SELECT count(*) FROM native_queue WHERE tid=? AND owner=?",
+                params![tid, s.owner],
+                |r| r.get::<_, i64>(0),
+            )? == 1
+        {
+            tx.execute(
+                "INSERT OR REPLACE INTO activity VALUES(?,'Queued',unixepoch())",
+                [tid],
+            )?;
+        }
+    } else if !live {
+        let count = tx.execute(
+            "INSERT OR IGNORE INTO native_automatic
+            SELECT seq FROM native_queue WHERE tid=? AND owner=?",
+            params![tid, s.owner],
+        )?;
+        if count == 0
+            && !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM native_queue WHERE tid=? AND owner=?)",
+                params![tid, s.owner],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Ok("No pending replies.".into());
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO activity VALUES(?,'Queued',unixepoch())",
+            [tid],
+        )?;
+    }
+    tx.commit()?;
+    if live && flush_now {
+        return flush(app, tid);
+    }
+    if start(app, tid)? {
+        return Ok(
+            "Started the next queued turn. Remaining replies run in order after success.".into(),
+        );
+    }
+    Ok(if live {
+        "Queued as a separate turn."
+    } else {
+        "Saved. Check thread access and /queue resume:True."
+    }
+    .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn profile() -> Result<(Connection, Store)> {
+        let s = Store {
+            file: PathBuf::new(),
+            hourly: false,
+            owner: "1".into(),
+            guild: "2".into(),
+            parent: "3".into(),
+        };
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE native_queue(seq INTEGER PRIMARY KEY,tid TEXT,owner TEXT,prompt TEXT);
+        CREATE TABLE backlog(seq INTEGER PRIMARY KEY,tid TEXT,guild TEXT,channel TEXT,interactive INTEGER,prompt TEXT,image BLOB);
+        INSERT INTO native_queue VALUES(1,'t','1','third'),(2,'t','8','private'),(3,'x','1','private');
+        INSERT INTO backlog VALUES(1,'t','2','3',0,'first',NULL),(2,'t','2','3',1,'second',NULL);")?;
+        Ok((db, s))
+    }
+    #[test]
+    fn guarded_legacy_queue_keeps_order() -> Result<()> {
+        let (db, s) = profile()?;
+        assert!(!migrate(&db, &s, "t", false)?);
+        let before = page(&db, &s, "t", 1)?;
+        assert!(before.contains("2. [approval] second") && !before.contains("private"));
+        assert!(migrate(&db, &s, "t", true)?);
+        let after = page(&db, &s, "t", 1)?;
+        assert!(after.contains("1. first\n2. second\n3. third"));
+        assert!(remove(&db, &s, "t", 2)?);
+        assert!(!remove(&db, &s, "t", 3)?);
+        assert!(page(&db, &s, "t", 1)?.contains("2. third"));
+        Ok(())
+    }
+    #[test]
+    fn mismatched_scope_and_files_remain_held() -> Result<()> {
+        let (db, s) = profile()?;
+        db.execute_batch(
+            "UPDATE backlog SET guild='4' WHERE seq=1; UPDATE backlog SET image=X'AA' WHERE seq=2;",
+        )?;
+        assert!(!page(&db, &s, "t", 1)?.contains("first"));
+        assert!(!migrate(&db, &s, "t", true)?);
+        assert!(remove(&db, &s, "t", 1)?);
+        assert!(!migrate(&db, &s, "t", true)?);
+        assert!(page(&db, &s, "t", 1)?.contains("[file]"));
+        Ok(())
+    }
+    #[test]
+    fn pagination_and_unicode_fit_discord() -> Result<()> {
+        let (db, s) = profile()?;
+        for _ in 0..10 {
+            front(&db, &s, "t", &"\u{1f600}".repeat(300))?;
+        }
+        assert!(page(&db, &s, "t", 2)?.encode_utf16().count() <= 2000);
+        assert!(page(&db, &s, "t", 100)?.contains("13. third"));
+        Ok(())
+    }
+}
