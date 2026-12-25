@@ -110,6 +110,8 @@ async def monitor(client):
     while True:
         try:
             previous, values = await asyncio.to_thread(sample, previous)
+            if math.isfinite(client.latency):
+                values["gateway"] = client.latency
             record(manager, **values)
             manager.db.execute("DELETE FROM metrics WHERE stamp < ?", (time.time() - 86400,))
         except Exception as exc:
@@ -122,66 +124,113 @@ async def monitor(client):
         record(manager, loop=lag)
 
 
-def summary(client):
+def bar(percent):
+    if percent is None:
+        return "─" * 10
+    full = max(0, min(10, round(percent / 10)))
+    if percent > 0 and not full:
+        return "▏" + "░" * 9
+    return "█" * full + "░" * (10 - full)
+
+
+def duration(seconds):
+    if seconds < 1:
+        return f"{seconds*1000:.0f}ms"
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    return f"{seconds/60:.1f}m"
+
+
+def summary(client, hours=1):
     try:
-        return _summary(client)
+        return _summary(client, hours)
     except sqlite3.Error:
         return "System metrics unavailable."
 
 
-def _summary(client):
+def _summary(client, hours):
     m = client.manager
     db = m.db
     now = time.time()
     rows = db.execute(
-        "SELECT stamp,name,value FROM metrics WHERE stamp>=? ORDER BY stamp DESC LIMIT 20000",
-        (now - 3600,),
+        "SELECT stamp,name,value FROM metrics WHERE stamp>=? ORDER BY stamp DESC",
+        (now - hours * 3600,),
     )
     series = {}
     latest = {}
     for stamp, name, value in rows:
         series.setdefault(name, []).append(value)
         latest.setdefault(name, stamp)
-    lines = [f"**System health** · {len(m.tasks)} active · {m.pending_count()} queued"]
-    if "nw_rss" in latest and now - latest["nw_rss"] < 90:
-        stamp = latest["nw_rss"]
+    uptime = int(time.monotonic() - client.maintenance.started)
+    status = "🟡" if m.draining or client.reconnecting else "🟢"
+    lines = ["```", f"{status} Nightwire · System health",
+             f"Uptime    {uptime//86400}d {uptime//3600%24}h {uptime//60%60}m",
+             "", "Resources"]
+    stamp = latest.get("nw_rss", 0)
 
-        def current(key, suffix):
-            return f"{series[key][0]:.2f}{suffix}" if latest.get(key) == stamp else "—"
+    def current(key):
+        return series[key][0] if latest.get(key) == stamp else None
 
-        for prefix, label in (("nw", "Nightwire"), ("child", "Worker children")):
-            if latest.get(prefix + "_rss") != stamp:
-                continue
-            rss = series[prefix + "_rss"]
-            line = f"{label} · {rss[0]:.1f} MiB RSS (1h high {max(rss):.1f})"
-            if os.name == "nt":
-                line += " · " + current(prefix + "_private", " MiB private")
-            lines.append(line + " · CPU " + current(prefix + "_cpu", "%"))
-        lines.append(f"Host RAM · {series['host_used'][0]/1024:.1f}/{series['host_total'][0]/1024:.1f} GiB")
+    def meter(label, value, total=100, unit="%"):
+        text = "—" if value is None else (f"{value:.2f}%" if unit == "%" else f"{value:.1f} {unit}")
+        percent = 100 * value / total if value is not None and total else None
+        lines.append(f"{label:<10}{bar(percent)}  {text}")
+
+    if now - stamp < 90:
+        total = current("host_total")
+        meter("CPU", current("nw_cpu"))
+        meter("Memory", current("nw_rss"), total, "MiB")
         if os.name == "nt":
-            lines.append("Tree GPU · busiest engine " + current("gpu", "%") + " · " + current("vram", " MiB dedicated"))
+            meter("GPU", current("gpu"))
+        if current("child_rss") is not None:
+            meter("Child CPU", current("child_cpu"))
+            meter("Child RAM", current("child_rss"), total, "MiB")
+        if total and current("host_used") is not None:
+            meter("Host RAM", current("host_used")/1024, total/1024, "GiB")
+            lines.append(f"RAM bars scaled to {total/1024:.1f} GiB")
+        if current("vram") is not None:
+            lines.append(f"VRAM      {current('vram'):.1f} MiB dedicated")
+        lines.extend(["", f"Memory · MiB       RSS   Peak {hours}h   Private"])
+        for key, name in (("nw", "Nightwire"), ("child", "Children")):
+            if key + "_rss" in series:
+                rss = current(key + "_rss")
+                private = current(key + "_private")
+                def amount(value):
+                    return "—" if value is None else f"{value:.1f}"
+                lines.append(f"{name:<12}{amount(rss):>10}{max(series[key+'_rss']):>10.1f}{amount(private):>10}")
     else:
         lines.append("Waiting for a fresh resource sample.")
+    lines.append(f"Agents    {len(m.tasks)} active · {m.pending_count()} queued")
+    lines.extend(["", f"{'Latency · '+str(hours)+'h':<18}{'p50':>9}{'p95':>9}{'n':>6}"])
+    for key, label in (("gateway", "Discord gateway"), ("intake", "Message intake"),
+                       ("ack", "Slash ACK"), ("dispatch", "Agent dispatch"),
+                       ("first_text", "First Codex text"), ("steer", "Steering ACK"), ("turn", "Agent turn"),
+                       ("delivery", "Final delivery"), ("loop", "Loop lag")):
+        data = sorted(series.get(key, ()))
+        n = len(data)
+        median = duration(data[(n-1)//2]) if n else "—"
+        high = duration(data[math.ceil(.95*n)-1]) if n else "—"
+        lines.append(f"{label:<18}{median:>9}{high:>9}{n:>6}")
     if math.isfinite(client.latency):
-        lines.append(f"Gateway heartbeat · {client.latency*1000:.0f} ms")
-    timings = []
-    for key, label in (("intake", "Message intake"), ("ack", "Slash ACK"),
-                       ("turn", "Agent turn"), ("delivery", "Final delivery")):
-        if key in series:
-            data = sorted(series[key])
-            n = len(data)
-            timings.append(f"{label} {data[(n-1)//2]*1000:.0f}/{data[math.ceil(.95*n)-1]*1000:.0f} ({n})")
-    if timings:
-        lines.append("**1h p50/p95 ms (count)**\n" + " · ".join(timings))
+        lines.append(f"Gateway now       {duration(client.latency):>9}")
     if "loop" in series:
-        lines.append(f"Loop lag · 1h max {max(series['loop'])*1000:.0f} ms")
+        lines.append(f"Loop lag max      {duration(max(series['loop'])):>9}")
+    outcomes = dict(db.execute(
+        "SELECT outcome,count(*) FROM events JOIN threads ON threads.id=events.tid "
+        "WHERE owner=? AND stamp>=? GROUP BY outcome", (str(m.config.owner_id), now - 86400)))
+    lines.extend(["", "Reliability · 24h",
+                  f"Completed   {outcomes.get('Done', 0):>5}   Failed   {outcomes.get('Failed', 0):>5}",
+                  f"Stopped     {outcomes.get('Stopped', 0):>5}",
+                  "", "Since startup",
+                  f"Recovered   {client.inbox.recovered:>5}   Disconnects {client.disconnects:>4}",
+                  f"Expired ACK {client.missed_commands:>5}"])
     update = db.execute(
         "SELECT value FROM metrics WHERE name='update_ready' AND stamp>=? ORDER BY stamp DESC LIMIT 1",
         (now - 86400,),
     ).fetchone()
     if update:
-        lines.append(f"Latest update request → online (24h) · {update[0]:.1f}s")
-    return "\n".join(lines)
+        lines.append(f"Latest update request → online  {update[0]:.1f}s")
+    return "\n".join(lines + ["```"])
 
 
 def online(manager):

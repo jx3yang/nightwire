@@ -85,7 +85,6 @@ class Maintenance:
 
     def health(self):
         manager = self.manager
-        seconds = int(time.monotonic() - self.started)
         live = "supervised" if self.control else "standalone"
         db = "OK" if manager.db.execute("SELECT 1").fetchone()[0] == 1 else "error"
         available = [a for a in ("codex", "claude") if runners.executable(a)]
@@ -96,9 +95,7 @@ class Maintenance:
         return (
             f"**Nightwire · {state}** · {live}\n"
             f"Running `{self.release}` · Previous `{self.previous or 'none'}`\n"
-            f"Uptime {seconds // 3600}h {seconds // 60 % 60}m {seconds % 60}s · Database {db}\n"
-            f"CLI binaries · {agents}\n"
-            f"{len(manager.tasks)} active threads · {manager.pending_count()} pending replies"
+            f"Database {db} · CLI binaries · {agents}"
         )
 
     async def ready(self):

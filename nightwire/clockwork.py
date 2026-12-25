@@ -7,7 +7,7 @@ from time import time
 import aiohttp
 import discord
 
-from . import credits, health_chart, usage, telemetry
+from . import credits, usage, telemetry
 from .controls import Card
 from .manager import UserError
 from .state import notify_setting
@@ -148,7 +148,6 @@ async def hourly_report(client, now):
         return
     before = credits.grant(m)
     message, available = await usage.report(m, now)
-    chart = await health_chart.chart(m) if not m.closed else None
     # A lookup can outlive a permission change, /usage hourly:False or shutdown.
     channel = client.get_channel(cfg.channel_id)
     if m.closed or m.draining or not private_parent(channel, cfg):
@@ -169,18 +168,13 @@ async def hourly_report(client, now):
     if not available and row["unavailable"] and before is None:
         message = health
     else:
-        message = message[:1150] + "\n\n" + health
-    options = dict(allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
+        message = message[:1998 - len(health)] + "\n\n" + health
     try:
-        if chart and channel.permissions_for(channel.guild.me).attach_files:
-            try:
-                await channel.send(message, file=chart, **options)
-            except discord.HTTPException as exc:
-                if exc.status not in (400, 403, 413) or not private_parent(channel, cfg):
-                    raise
-                await channel.send(message, **options)
-        else:
-            await channel.send(message, **options)
+        await channel.send(
+            message,
+            allowed_mentions=discord.AllowedMentions.none(),
+            suppress_embeds=True,
+        )
     except discord.HTTPException as exc:
         log.warning("Cannot send hourly Codex usage (%s)", type(exc).__name__)
         return

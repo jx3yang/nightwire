@@ -5,8 +5,10 @@ import json
 import logging
 from contextlib import ExitStack
 from dataclasses import dataclass, field
-from time import time
+from time import monotonic, time
 from uuid import uuid4
+
+from . import telemetry
 
 from .media import codex_input
 from .uploads import prepare_input
@@ -51,6 +53,7 @@ class Steering:
         self.proc = proc
         self.thread = thread
         self.turn = turn
+        self.awaiting_text = monotonic()
         self.receipts.clear()
         self.resume()
 
@@ -123,6 +126,7 @@ class Steering:
             # Keep files available after acknowledgement until the turn ends.
             prompt, path = prepare_input(prompt, self.images)
             request["params"]["input"] = codex_input(prompt, path)
+            self.sent_at = monotonic()
             self.proc.stdin.write((json.dumps(request) + "\n").encode())
         except (OSError, RuntimeError):
             self.restore()
@@ -152,13 +156,17 @@ class Steering:
     async def observe(self, method, params):
         # A matching userMessage is evidence of a turn entry only. Never infer
         # model behavior from subsequent tools, answer text or elapsed time.
-        if (
-            method not in ("item/started", "item/completed")
-            or params.get("threadId") != self.thread
-            or params.get("turnId") != self.turn
-        ):
+        if params.get("threadId") != self.thread or params.get("turnId") != self.turn:
             return
         item = params.get("item", {})
+        if self.awaiting_text is not None and (
+            (method == "item/agentMessage/delta" and params.get("delta"))
+            or (method == "item/completed" and item.get("type") == "agentMessage" and item.get("text"))
+        ):
+            telemetry.record(self.manager, first_text=monotonic() - self.awaiting_text)
+            self.awaiting_text = None
+        if method not in ("item/started", "item/completed"):
+            return
         client_id = item.get("clientId")
         if item.get("type") != "userMessage" or not isinstance(client_id, str):
             return
@@ -178,6 +186,7 @@ class Steering:
             self.restore()
             await self.notice("Codex declined live input. Queued for the next turn.", receipt)
         elif isinstance(msg.get("result"), dict) and msg["result"].get("turnId") == self.turn:
+            telemetry.record(self.manager, steer=monotonic() - self.sent_at)
             receipt.accepted = int(time())
             if receipt.recorded is not None:
                 self.receipts.pop(receipt.client_id)

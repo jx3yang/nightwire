@@ -749,6 +749,7 @@ class Manager(Backlog):
                 mode = self.access_label(row) if writable else "read-only"
                 if hasattr(type(send), "identity"):
                     send.identity(row["agent"], prefs["strategy"], row["cwd"])
+                dispatch_start = monotonic()
                 self._open_live(tid, row, prefs)
                 try:
                     await deliver(
@@ -771,6 +772,7 @@ class Manager(Backlog):
                     self.live[tid].starting = None
                 in_flight = True
                 turn_start = monotonic()
+                telemetry.record(self, dispatch=turn_start - dispatch_start)
                 session, answer = await self._turn(row, prompt, session, send)
                 telemetry.record(self, turn=monotonic() - turn_start)
                 self.live.pop(tid, None)

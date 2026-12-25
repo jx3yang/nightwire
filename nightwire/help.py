@@ -73,7 +73,7 @@ In an idle **read-only thread**, `/schedule minutes:60 repeat:daily runs:7 promp
         "Health, recovery and updates",
         "health recover awake restart update rollback ship avatar help",
         "sleep maintenance crash logs deploy bot",
-        """From either location, `/health` shows the release, uptime, queue, disconnects, recovery, memory, CPU, Windows GPU and latency. Use `/health hours:24` for a longer graph (default 1 hour). `/recover` checks thread history for missed replies. Expired slash commands must be resubmitted.
+        """From either location, `/health` shows the release, uptime, queue, disconnects, recovery, memory, CPU, Windows GPU and latency in a text dashboard. Use `/health hours:24` for a longer latency and memory peak window. `/recover` checks thread history for missed replies. Expired slash commands must be resubmitted.
 `/awake test:True` checks sleep prevention. `/awake enabled:True` requests it while agents work.
 `/restart` reloads the running release after active work finishes. `/update` tests GitHub main. `/update source:local` tests the checkout, including uncommitted changes. `/rollback` restores the previous release. These operations require the supervisor.
 `/ship prompt:Fix the failing test` requests an edit and deployment from an idle writable Nightwire checkout thread.

@@ -11,7 +11,7 @@ from typing import Literal
 import discord
 from discord import app_commands
 
-from . import health_chart, paths, telemetry
+from . import paths, telemetry
 from . import credits, gpu, history, icons, session_browser, usage
 from .changes import changes
 from .windows import NATIVE
@@ -831,27 +831,16 @@ def create_client(config: Config, manager: Manager) -> discord.Client:
         guild=scope,
         description="Show system resources, latency, releases, uptime, recovery and queue depth.",
     )
-    @app_commands.describe(hours="Chart history in hours (1 to 24). Text statistics stay at one hour.")
+    @app_commands.describe(hours="Latency and peak memory window in hours (1 to 24).")
     async def health(interaction: discord.Interaction, hours: app_commands.Range[int, 1, 24] = 1):
         if await begin(interaction, "either"):
-            chart = await health_chart.chart(manager, hours)
-            content = (
-                client.maintenance.health()
+            await interaction.edit_original_response(
+                content=telemetry.summary(client, hours) + "\n" + client.maintenance.health()
                 + "\n"
-                + f"Since startup · {client.disconnects} disconnects · {client.missed_commands} expired commands\n"
                 + client.inbox.status()
                 + "\n"
                 + manager.power.status()
-                + "\n" + telemetry.summary(client)
             )
-            if chart:
-                try:
-                    await interaction.edit_original_response(content=content, attachments=[chart])
-                    return
-                except discord.HTTPException as exc:
-                    if exc.status not in (400, 403, 413):
-                        raise
-            await interaction.edit_original_response(content=content)
 
     @tree.command(
         guild=scope,

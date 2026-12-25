@@ -90,11 +90,11 @@ class UsageTests(unittest.IsolatedAsyncioTestCase):
         for ms in range(1, 21):
             telemetry.record(self.manager, intake=ms / 1000)
         health = await self.command("health")
-        image = self.i.edit_original_response.await_args.kwargs["attachments"][0]
-        self.assertEqual(image.fp.read(8), b"\x89PNG\r\n\x1a\n")
-        self.assertIn("42.0 MiB RSS", health)
-        self.assertIn("160.0 MiB RSS", health)
-        self.assertIn("Message intake 10/19 (20)", health)
+        self.assertNotIn("attachments", self.i.edit_original_response.await_args.kwargs)
+        self.assertIn("42.0 MiB", health)
+        self.assertIn("160.0 MiB", health)
+        self.assertRegex(health, r"Message intake +10ms +19ms +20")
+        self.assertIn("Reliability · 24h", health)
         self.assertIn("Latest update request", health)
         self.assertLess(len(health), 2000)
         with patch("nightwire.usage.account", return_value="57% left"):
@@ -102,31 +102,22 @@ class UsageTests(unittest.IsolatedAsyncioTestCase):
             await tick(self.client, 3600)
         post = self.channel.send.await_args.args[0]
         self.assertIn("57% left", post)
-        chart = self.channel.send.await_args.kwargs["file"]
-        self.assertEqual(chart.filename, "nightwire-health.png")
-        self.assertIn("CPU 1.25%", post)
+        self.assertNotIn("file", self.channel.send.await_args.kwargs)
+        self.assertRegex(post, r"CPU +▏░{9} +1.25%")
         self.assertIn("Slash ACK", post)
         self.assertNotIn("Running `", post)
         self.assertLess(len(post), 2000)
 
-    async def test_health_chart_window_and_fallback(self):
-        from nightwire import health_chart
+    async def test_health_text_history_window(self):
         self.manager.db.execute("INSERT INTO metrics VALUES (?,?,?)",
-                                (datetime.now().timestamp() - 7200, "nw_rss", 111))
-        self.assertIsNone(await health_chart.chart(self.manager))
-        await self.command("health", hours=24)
-        self.assertIn("attachments", self.i.edit_original_response.await_args.kwargs)
-        error = discord.Forbidden(Mock(status=403), "Attachments unavailable")
-        self.i.edit_original_response.side_effect = [error, None]
-        await self.command("health")
+                                (datetime.now().timestamp() - 7200, "delivery", 2))
+        self.manager.record(4, "Done")
+        self.assertNotIn("2.0s", await self.command("health"))
+        report = await self.command("health", hours=24)
+        self.assertRegex(report, r"Final delivery +2.0s +2.0s +1")
+        self.assertRegex(report, r"Completed +1")
+        self.assertEqual(report.count(chr(96)*3), 2)
         self.assertNotIn("attachments", self.i.edit_original_response.await_args.kwargs)
-        with patch("nightwire.usage.account", return_value="57% left"):
-            await tick(self.client, 100)
-            self.channel.send.side_effect = [error, None]
-            await tick(self.client, 3600)
-            self.assertEqual(self.channel.send.await_count, 2)
-            self.assertNotIn("file", self.channel.send.await_args.kwargs)
-            self.assertIn("57% left", self.channel.send.await_args.args[0])
 
     async def test_context_overview_status_and_detail(self):
         self.append("response_item", text="private transcript")
