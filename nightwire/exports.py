@@ -206,13 +206,26 @@ def snapshot(root, path, limit, *, since=None, expected=None):
         return version, data
 
 
+def can_open_original(path):
+    extension = path.suffix[1:].lower()
+    return extension in _HTML or (
+        os.name == "nt" and extension in _DOCUMENTS | _MEDIA | {"md", "markdown", "txt"}
+    )
+
+
 def open_original(path):
-    """Pass a local HTML file to the desktop, never interpolate it into a command."""
-    if path.suffix[1:].lower() not in _HTML or not path.is_absolute():
+    """Open a document with its desktop application, never run arbitrary linked files."""
+    if not can_open_original(path) or not path.is_absolute():
         raise OSError
     if os.name == "nt":
         with regular_file(path):
-            os.startfile(path)
+            try:
+                os.startfile(path)
+            except OSError as exc:
+                if exc.winerror != 1155 or path.suffix.lower() not in {".md", ".markdown", ".txt"}:
+                    raise
+                notepad = Path(os.environ["SystemRoot"]) / "System32" / "notepad.exe"
+                subprocess.Popen([str(notepad), str(path)])
         return
     options = dict(check=True, timeout=15, stderr=subprocess.DEVNULL)
     if "microsoft" in platform.release().lower():
@@ -375,11 +388,14 @@ _FOLDER_TOKENS = re.compile(
 )
 
 
-class Attach(DesktopAction):
+class Attach(Reveal):
     def __init__(self, manager, tid, root, path, version, *, can_attach=True):
         super().__init__(manager, tid, root, path)
         self.version = version
-        if path.suffix[1:].lower() not in _HTML:
+        self.remove_item(self.reveal)
+        if os.name == "nt" and path.suffix[1:].lower() not in _HTML:
+            self.add_item(self.reveal)
+        if not can_open_original(path):
             self.remove_item(self.original)
         if not can_attach:
             self.remove_item(self.attach)
@@ -392,7 +408,7 @@ class Attach(DesktopAction):
             await asyncio.to_thread(snapshot, self.root, self.path, None, expected=self.version)
             self.check_thread(interaction.channel)
             await asyncio.to_thread(open_original, self.path)
-            result = "Sent the original HTML to the desktop running Nightwire."
+            result = "Sent the original file to the desktop running Nightwire."
         except (OSError, OverflowError, UserError, subprocess.SubprocessError):
             result = "Could not open the original. Check the desktop connection or use /resend if the file changed."
         await interaction.edit_original_response(content=result)
@@ -433,6 +449,7 @@ async def deliver_files(card, answer, citations=()):
     thread = card.thread
     batch = []
     notices = set()
+    revealed = set()
 
     async def flush():
         if not batch:
@@ -455,7 +472,8 @@ async def deliver_files(card, answer, citations=()):
         html = path.suffix[1:].lower() in _HTML
         if not can_attach and not html:
             notices.add("Enable Attach Files for Nightwire to receive linked files.")
-            continue
+            if os.name != "nt":
+                continue
         try:
             preview = None
             limit = thread.guild.filesize_limit
@@ -470,7 +488,7 @@ async def deliver_files(card, answer, citations=()):
                 snapshot,
                 path.parent if path in card.generated else card.root,
                 path,
-                None if html else limit,
+                None if html or not can_attach else limit,
                 since=card.started_ns,
             )
             card._guard()
@@ -482,6 +500,9 @@ async def deliver_files(card, answer, citations=()):
                 )
                 if preview:
                     label = f"{preview} · {label}"
+                elif not html and os.name == "nt":
+                    revealed.add(path)
+                    label = f"{label} · available for 1 hour"
                 elif not html:
                     label = f"Attach to this thread? · {label} · available for 1 hour"
                 await thread.send(
@@ -510,6 +531,8 @@ async def deliver_files(card, answer, citations=()):
     await flush()
     if os.name == "nt":
         for path in citations:
+            if path in revealed:
+                continue
             card._guard()
             await thread.send(
                 f"📄 `{path.name}`", silent=True,

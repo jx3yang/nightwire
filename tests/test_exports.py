@@ -68,6 +68,47 @@ class Exports(unittest.IsolatedAsyncioTestCase):
             await button.callback(interaction)
             self.assertEqual(launch.call_count, 1)
 
+    @unittest.skipUnless(os.name == "nt", "Windows desktop")
+    async def test_markdown_desktop_actions(self):
+        path = self.root / "PrismStudy" / "README.md"
+        path.parent.mkdir()
+        path.write_bytes(b"# Overview")
+        await self.card.answer("[Readme](PrismStudy/README.md)")
+        view = self.thread.send.await_args.kwargs["view"]
+        buttons = {b.label: b for b in view.children}
+        self.assertEqual(set(buttons), {"Open original", "Show in Explorer", "Attach file"})
+        interaction = SimpleNamespace(
+            channel=self.thread, channel_id=42, user=SimpleNamespace(id=999, bot=False),
+            response=AsyncMock(), edit_original_response=AsyncMock(),
+        )
+        with patch("os.startfile") as launch, patch("nightwire.exports.reveal_file") as reveal:
+            await buttons["Open original"].callback(interaction)
+            launch.assert_not_called()
+            interaction.user.id = 123
+            await buttons["Open original"].callback(interaction)
+            launch.assert_called_once_with(path)
+            await buttons["Show in Explorer"].callback(interaction)
+            reveal.assert_called_once_with(self.root, path)
+            path.write_bytes(b"changed")
+            await buttons["Open original"].callback(interaction)
+            self.assertEqual(launch.call_count, 1)
+        self.assertEqual(self.files, [])
+
+    @unittest.skipUnless(os.name == "nt", "Windows desktop")
+    async def test_markdown_without_association(self):
+        from nightwire.exports import open_original
+
+        path = self.root / "project notes.md"
+        path.write_bytes(b"notes")
+        with (
+            patch("os.startfile", side_effect=OSError(0, "No association", str(path), 1155)),
+            patch("subprocess.Popen") as launch,
+        ):
+            open_original(path)
+            command, filename = launch.call_args.args[0]
+            self.assertEqual(Path(command).name, "notepad.exe")
+            self.assertEqual(filename, str(path))
+
     async def test_output_citation_and_resend(self):
         from nightwire.exports import output_citations
 
@@ -145,7 +186,8 @@ class Exports(unittest.IsolatedAsyncioTestCase):
             path.write_bytes(b"test")
             await self.card.answer(f"[download]({path})")
             self.assertIn("view", self.thread.send.await_args.kwargs)
-            button = self.thread.send.await_args.kwargs["view"].children[0]
+            buttons = self.thread.send.await_args.kwargs["view"].children
+            button = next(b for b in buttons if b.label == "Attach file")
             await button.callback(
                 AsyncMock(
                     channel=self.thread, channel_id=42, user=SimpleNamespace(id=123, bot=False)
@@ -265,7 +307,8 @@ Multiline ``answer with `ticks`
             path.write_bytes(b"sound")
             os.utime(path, (1, 1))
             await self.card.answer(f"[clip]({name})")
-            button = self.thread.send.await_args.kwargs["view"].children[0]
+            buttons = self.thread.send.await_args.kwargs["view"].children
+            button = next(b for b in buttons if b.label == "Attach file")
             i = AsyncMock(
                 channel=self.thread, channel_id=42, user=SimpleNamespace(id=124, bot=False)
             )

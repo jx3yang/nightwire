@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
@@ -237,6 +238,28 @@ class DiscordTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([f.filename for f in files.kwargs["files"]], ["demo.wav", "clip.mp3"])
         self.manager.start.assert_not_awaited()
         self.manager.reply.assert_not_awaited()
+
+    @unittest.skipUnless(os.name == "nt", "Windows desktop")
+    async def test_resend_markdown_file_controls(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        doc = root / "PrismStudy" / "README.md"
+        doc.parent.mkdir()
+        doc.write_bytes(b"# Overview")
+        self.replay_history(
+            self.previous("PrismStudy\\README.md \u00b7 available for 1 hour", silent=True),
+            self.previous("**\U0001f537 Codex**\n[README](PrismStudy/README.md)"),
+        )
+        self.manager._thread.return_value["cwd"] = str(root)
+        self.thread.guild.filesize_limit = 100
+        await self.command("resend")(self.interaction)
+        text, offer = self.thread.send.await_args_list
+        self.assertNotIn("available for", text.args[0])
+        self.assertEqual(
+            {b.label for b in offer.kwargs["view"].children},
+            {"Open original", "Show in Explorer", "Attach file"},
+        )
+        self.manager.reply.assert_not_awaited()
+        self.manager.start.assert_not_awaited()
 
     async def test_resend_media_in_work_directory(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
