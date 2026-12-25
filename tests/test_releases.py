@@ -79,8 +79,10 @@ class TestEnv(unittest.TestCase):
         old = self.output / "old"
         old.mkdir()
         (self.source / "tests/test_app.py").write_text("raise Exception('sensitive details')")
-        with self.assertRaisesRegex(releases.BuildError, "Release tests failed"):
+        with self.assertRaisesRegex(releases.BuildError, "Release tests failed") as failure:
             releases.build(self.source, self.output)
+        self.assertIn("tests.test_app", str(failure.exception))
+        self.assertNotIn("sensitive details", str(failure.exception))
         self.assertEqual(list(self.output.iterdir()), [old])
 
     def test_remote_snapshot_reads_only_git_tree(self):

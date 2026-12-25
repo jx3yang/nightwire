@@ -562,6 +562,7 @@ class Manager(Backlog):
         peer = "claude" if lead == "codex" else "codex"
         strategy = prefs["strategy"]
         last_update = None
+        last_event = monotonic()
         waiting = asyncio.Lock()
 
         async def progress(label):
@@ -579,9 +580,12 @@ class Manager(Backlog):
             while True:
                 await asyncio.sleep(90)
                 if not waiting.locked():
-                    await progress(
-                        "Still working… Use /status for elapsed time or /stop to cancel."
-                    )
+                    quiet = int(monotonic() - last_event)
+                    if quiet >= 90:
+                        await progress(
+                            f"No new agent activity reported for {quiet // 60}m {quiet % 60}s. "
+                            "Waiting for the agent. Use /stop to cancel."
+                        )
 
         async def invoke(agent, text, previous, writable):
             work = object()
@@ -635,6 +639,8 @@ class Manager(Backlog):
                     options["steering"] = self.live[tid]
 
             async def emit(label):
+                nonlocal last_event
+                last_event = monotonic()
                 if isinstance(label, Path):
                     if hasattr(type(send), "generated_image"):
                         send.generated_image(label)

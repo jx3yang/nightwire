@@ -305,6 +305,10 @@ async def _codex(
                 break
             if params.get("turnId") != turn:
                 continue
+            if method == "error" and params.get("willRetry") is True:
+                # Only forward the retry flag. Server errors can contain sensitive details.
+                await emit(Commentary("Codex reported a temporary error and is retrying this turn."))
+                continue
             if steering:
                 await steering.observe(method, params)
             if method == "item/completed" and (

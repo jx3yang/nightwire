@@ -67,6 +67,7 @@ def _run(cwd, args, reason, *, timeout=30, env=None):
                 if key in os.environ:
                     env[key] = os.environ[key]
     capture = args[0] == "git"
+    testing = args[1:4] == ["-m", "unittest", "discover"]
     if capture and os.name == "nt":
         # Windows searches the child's working directory before PATH.
         # Never execute a git.exe left in a source tree.
@@ -84,10 +85,10 @@ def _run(cwd, args, reason, *, timeout=30, env=None):
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE if testing else subprocess.DEVNULL,
     ) as proc:
         try:
-            output, _ = proc.communicate(timeout=timeout)
+            output, errors = proc.communicate(timeout=timeout)
         except BaseException as exc:
             try:
                 if os.name == "nt":
@@ -101,6 +102,16 @@ def _run(cwd, args, reason, *, timeout=30, env=None):
                 raise BuildError(f"{reason} Timed out.") from None
             raise
     if proc.returncode:
+        if testing:
+            # Only report unittest identifiers. Tracebacks may include user data.
+            failed = re.findall(
+                rb"^(?:FAIL|ERROR): ((?:tests\.)?test_[A-Za-z0-9_]{1,80}) \(",
+                errors or b"", re.MULTILINE,
+            )
+            if failed:
+                reason += " " + ", ".join(name.decode("ascii") for name in failed[:2])
+            else:
+                reason += f" Test process exited with code {proc.returncode}."
         raise BuildError(reason)
     return output
 
@@ -366,7 +377,7 @@ def build(source: Path, releases_dir: Path, mode: str = "local") -> Path:
                 [str(python), "-m", "unittest", "discover", "-q"],
                 "Release tests failed.",
                 env=env,
-                timeout=120,
+                timeout=300,
             )
             _seal(stage, metadata)
             release = (

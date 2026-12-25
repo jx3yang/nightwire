@@ -40,7 +40,8 @@ questions = [dict(id='color',question='Color?',options=[dict(label='Blue'),dict(
         path.chmod(0o700)
 
     async def execute(self, name, writable=False):
-        async with asyncio.timeout(3):
+        # Windows starts the Job Object helper and a fresh Python CLI per test.
+        async with asyncio.timeout(15 if os.name == "nt" else 3):
             return await api.run(
                 name, self.cwd, "hello", SID, self.emit, ask=self.ask, writable=writable
             )
@@ -83,6 +84,9 @@ send(id=2,result=dict(thread=dict(id=sid),approvalPolicy='never',cwd=os.getcwd()
                       sandbox=dict(type='readOnly',networkAccess=False)))
 assert read()['params']['input'][0]['text']=='hello'
 send(id=3,result=dict(turn=dict(id='t')))
+for turn,retry in [('other',True),('t',False),('t',True)]:
+    send(method='error',params=dict(threadId=sid,turnId=turn,willRetry=retry,
+                                   error=dict(message='sensitive transport details')))
 send(id=4,method='item/commandExecution/requestApproval',params={})
 assert read()['result']['decision']=='decline'
 send(id=5,method='item/tool/requestUserInput',params=dict(threadId=sid,turnId='t',questions=questions))
@@ -93,6 +97,7 @@ send(method='turn/completed',params=dict(threadId=sid,turn=dict(id='t',status='c
         )
         self.assertEqual(await self.execute("codex"), (SID, "ok"))
         self.ask.assert_awaited_once_with("Color?", ["Blue", "Red"])
+        self.emit.assert_awaited_once_with("Codex reported a temporary error and is retrying this turn.")
 
     async def test_large_resume_omits_history_and_continues_original_thread(self):
         self.executable(

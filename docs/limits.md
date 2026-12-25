@@ -4,6 +4,8 @@ Nightwire sets no overall turn deadline. A busy agent can run overnight. So can 
 
 ## Work and decisions
 
+An active Codex turn can be waiting for its response stream. The working card reports time since the last visible agent activity. Nightwire posts an update when Codex reports a retry for that turn. Silence alone does not establish a connection failure. Nightwire leaves the turn running unless you stop it.
+
 | Area | Behavior |
 | --- | --- |
 | Concurrent work | Each thread runs one turn at a time. Independent threads run concurrently, subject to the machine and provider. A live Codex writer must release a saved session before another process resumes it. |

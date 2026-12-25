@@ -36,6 +36,12 @@ Nightwire waits for active turns, saves pending replies, then disconnects for th
 
 A replacement must connect, sync commands, check SQLite and verify channel permissions before activation. Failed builds keep the current version. Failed trial startup restores it. Repeated early crashes can trigger an automatic rollback. The supervisor limits repeated crashes. A refreshed launcher retries recognized connection outages, HTTP 429 and server errors on a known-good release with backoff up to one minute. Bad login credentials or persistent configuration errors still require intervention.
 
+### If release tests fail
+
+The worker disconnects while the supervisor builds and tests a candidate. If tests fail, the supervisor starts the working release again. The updated launcher allows five minutes for the suite and reports up to two failing test names when unittest supplies them. Raw test output stays out of Discord. A timeout is reported separately.
+
+On Windows, `/update` replaces the worker. To pick up launcher changes, wait until all threads are idle, then run `.\windows.ps1 stop`, `.\windows.ps1 refresh-launcher` and `.\windows.ps1 start` from the trusted checkout in PowerShell.
+
 ### If a tested release rolls back
 
 Run `python3 -I -B .agents/skills/nightwire-debug/scripts/check.py` from the checkout. **Latest trial** shows the last stage reached by a replacement worker and a safe error category when available. The local record at `~/.config/nightwire/runtime/last-trial.json` contains no Discord messages or credentials. Older releases may have no record. The worker retries temporary connection failures up to three attempts before activation, subject to the launcher's startup deadline. A refreshed launcher can retry an offline candidate once without rebuilding it. Login rejection and permission failures still stop the trial.
