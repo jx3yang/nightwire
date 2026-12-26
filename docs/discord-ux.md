@@ -20,6 +20,22 @@ Use `cargo test --manifest-path native/Cargo.toml --workspace --locked --release
 
 The supervisor runs these workspace tests before activating an update. The transcript fixture scripts the agent and captures Discord API calls in memory, including calls from spawned tasks. It cannot check how a specific Discord client lays out a message, delivers a push notification or handles a missing server permission.
 
+## Response time checks
+
+Run `cargo test --manifest-path native/Cargo.toml -p nightwire --release --locked discord_rest_budget_per_turn -- --nocapture` to count requests in two consecutive, short, single-message turns. The fixture dispatches a gateway message and waits for the working card, agent answer and final edit. It excludes periodic history scans, startup, retries, HTTP rate limits and media uploads.
+
+| Turn | Channel reads on intake | Reads before agent launch | Reads at completion | Writes | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rust baseline `d351428` | 2 | 2 | 4 | 3 | 11 |
+| First turn with empty cache | 2 | 0 | 0 | 3 | 5 |
+| Next turn with valid cache | 0 | 0 | 0 | 3 | 3 |
+
+Channel validation runs both reads concurrently. Successful checks expire after 15 seconds. Gateway channel changes, reconnects and access errors invalidate them earlier. A missed permission event can therefore leave the previous result in use until expiry. A long turn may need fresh checks at completion.
+
+`blocked_progress_cannot_block_answer_or_overwrite_completion` holds a progress edit open while the agent emits 100 more updates and a final answer. The answer must arrive before the edit is released. The completed card must be the last edit. Only routine activity labels are coalesced.
+
+For live comparisons, use matched workloads and compare `/health` intake, dispatch and delivery percentiles. Delivery now ends when the answer and associated files finish sending. A parallel status edit may still be settling. Request counts alone do not predict elapsed time.
+
 ## Source comparison for future migrations
 
 Inventory the old send, edit, callback and component sites before checking the replacement. Include messages sent without slash commands. Start with `git grep -nE 'label=|\.send\(|\.edit\(|edit_original_response|notice\(' d139999 -- 'nightwire/*.py'`. For each flow check the first visible message, later edits, ownership, mentions, terminal state and fallback after failure.

@@ -198,6 +198,7 @@ fn test_app(s: Store, dir: &std::path::Path, tid: &str, tx: UnboundedSender<Comm
         draining: AtomicBool::new(false),
         shutdown: tokio::sync::Notify::new(),
         api: Discord {
+            channels: Default::default(),
             mock: Some(MockDiscord::new(&s)),
             http: reqwest::Client::new(),
             token: String::new(),

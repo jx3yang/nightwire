@@ -24,12 +24,9 @@ fn role(name: &str) -> Result<&'static str> {
         _ => anyhow::bail!("Unknown persona"),
     })
 }
-pub fn persona(s: &Store, tid: &str, req: &mut nightwire_agent::Request) -> Result<()> {
-    let name: String = s
-        .db()?
-        .query_row("SELECT persona FROM prefs WHERE tid=?", [tid], |r| r.get(0))?;
-    let prefix = role(&name)?;
-    if matches!(name.as_str(), "reviewer" | "architect") {
+pub fn persona(name: &str, req: &mut nightwire_agent::Request) -> Result<()> {
+    let prefix = role(name)?;
+    if matches!(name, "reviewer" | "architect") {
         req.access = nightwire_agent::Access::ReadOnly;
     }
     if !prefix.is_empty() {
@@ -426,13 +423,8 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str, cmd: &str) -> Result<S
             if cmd == "context" {
                 return Ok(context);
             }
-            let approval = s.mode(tid, None)? == "ask";
-            let scope = if let Ok((mut req, _)) = s.prepare(tid, String::new(), approval) {
-                persona(s, tid, &mut req)?;
-                if card::strategy(s, tid)? == "compare" {
-                    req.access = nightwire_agent::Access::ReadOnly;
-                }
-                card::summary(&req, approval)
+            let scope = if let Ok(turn) = s.turn(tid, String::new()) {
+                card::summary(&turn.request, turn.approval)
             } else {
                 s.mode(tid, None)?
             };

@@ -1,6 +1,7 @@
 //! Capture Discord at the REST boundary, including calls from spawned turn tasks.
 use super::*;
 use std::pin::Pin;
+use std::sync::atomic::AtomicUsize;
 
 type Script = Box<
     dyn FnOnce(
@@ -11,6 +12,14 @@ type Script = Box<
 >;
 
 pub struct MockDiscord {
+    pub stalled_edit: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
+    gets: AtomicUsize,
+    parent_public: AtomicBool,
     guild: String,
     parent: String,
     messages: Mutex<Vec<(String, Value)>>,
@@ -20,6 +29,9 @@ pub struct MockDiscord {
 impl MockDiscord {
     pub fn new(s: &Store) -> Self {
         Self {
+            stalled_edit: Default::default(),
+            gets: AtomicUsize::new(0),
+            parent_public: AtomicBool::new(false),
             guild: s.guild.clone(),
             parent: s.parent.clone(),
             messages: Default::default(),
@@ -29,9 +41,15 @@ impl MockDiscord {
     }
     pub fn reply(&self, method: &Method, path: &str, data: &Value) -> Result<Value> {
         if method == Method::GET {
+            self.gets.fetch_add(1, Ordering::Relaxed);
             if path == format!("channels/{}", self.parent) {
+                let deny = if self.parent_public.load(Ordering::Relaxed) {
+                    "0"
+                } else {
+                    "1024"
+                };
                 return Ok(
-                    json!({"type":0,"id":self.parent,"guild_id":self.guild,"permission_overwrites":[{"type":0,"id":self.guild,"deny":"1024"}]}),
+                    json!({"type":0,"id":self.parent,"guild_id":self.guild,"permission_overwrites":[{"type":0,"id":self.guild,"deny":deny}]}),
                 );
             }
             assert_eq!(path, "channels/100");
@@ -75,6 +93,43 @@ impl MockDiscord {
 
 const POST: &str = "POST channels/100/messages";
 const EDIT: &str = "PATCH channels/100/messages/1";
+#[tokio::test]
+async fn blocked_progress_cannot_block_answer_or_overwrite_completion() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let (started, wait_for_edit) = tokio::sync::oneshot::channel();
+    let (release, blocked) = tokio::sync::oneshot::channel();
+    *ui.mock().stalled_edit.lock().unwrap() = Some((started, blocked));
+    ui.script(|_, tx| async move {
+        tx.send(Event::Progress("Reading".into())).unwrap();
+        wait_for_edit.await.unwrap();
+        for i in 0..100 {
+            tx.send(Event::Progress(format!("Activity {i}"))).unwrap();
+        }
+        tx.send(Event::Answer("Result".into())).unwrap();
+        Ok(())
+    });
+    ui.start()?;
+    ui.until(|| {
+        ui.posts().iter().any(|(path, p)| {
+            path == POST && p["content"].as_str().unwrap_or("").ends_with("Result")
+        })
+    })
+    .await;
+    release.send(()).unwrap();
+    ui.idle().await;
+    let posts = ui.posts();
+    let edits: Vec<_> = posts.iter().filter(|(path, _)| path == EDIT).collect();
+    assert_eq!(edits.len(), 2);
+    assert!(edits[0].1["content"].as_str().unwrap().ends_with("Reading"));
+    assert!(
+        edits[1].1["content"]
+            .as_str()
+            .unwrap()
+            .contains("🟢 Complete")
+    );
+    assert_eq!(edits[1].1["components"], json!([]));
+    Ok(())
+}
 struct Ui {
     app: Arc<App>,
     _dir: tempfile::TempDir,
@@ -151,6 +206,76 @@ impl Ui {
             .unwrap()
     }
 }
+#[tokio::test]
+async fn revoked_channel_cannot_use_warm_delivery_path() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let api = &ui.app.api;
+    let store = &ui.app.store;
+    let gets = || ui.mock().gets.load(Ordering::Relaxed);
+    api.check(store, "100").await?;
+    assert_eq!(gets(), 2);
+    api.channels
+        .observe(Some("THREAD_UPDATE"), &json!({"id":"100"}));
+    api.check(store, "100").await?;
+    assert_eq!(gets(), 3, "only the changed thread should refresh");
+    ui.mock().parent_public.store(true, Ordering::Relaxed);
+    api.channels
+        .observe(Some("CHANNEL_UPDATE"), &json!({"id":store.parent}));
+    for _ in 0..2 {
+        assert!(api.send(store, "100", "private", false).await.is_err());
+    }
+    assert!(ui.posts().is_empty());
+    assert_eq!(gets(), 5, "failed checks must not populate the cache");
+    ui.mock().parent_public.store(false, Ordering::Relaxed);
+    api.channels.observe(Some("RESUMED"), &Value::Null);
+    api.send(store, "100", "restored", false).await?;
+    assert_eq!(gets(), 7);
+    assert_eq!(ui.posts().len(), 1);
+    Ok(())
+}
+
+// Count actual REST calls instead of timing the host's scheduler or disk. The
+// current-thread executor keeps the spawned turn behind the intake boundary.
+#[tokio::test]
+async fn discord_rest_budget_per_turn() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let gets = || ui.mock().gets.load(Ordering::Relaxed);
+    let mut samples = vec![];
+    for mid in ["101", "102"] {
+        let (started, dispatched) = tokio::sync::oneshot::channel();
+        let (finish, wait) = tokio::sync::oneshot::channel();
+        ui.script(move |_, tx| async move {
+            started.send(()).unwrap();
+            wait.await.unwrap();
+            tx.send(Event::Answer("Done.".into())).unwrap();
+            Ok(())
+        });
+        let mut msg = ui.interaction();
+        msg["type"] = json!(0);
+        msg["id"] = json!(mid);
+        msg["content"] = json!("hello");
+        let before = gets();
+        let writes = ui.posts().len();
+        ui.app.clone().handle("MESSAGE_CREATE", &msg).await?;
+        let intake = gets();
+        tokio::time::timeout(Duration::from_secs(5), dispatched).await??;
+        let dispatch = gets();
+        assert_eq!(ui.posts().len() - writes, 1, "missing working card");
+        finish.send(()).unwrap();
+        ui.idle().await;
+        assert_eq!(ui.state(), "Done");
+        samples.push((
+            intake - before,
+            dispatch - intake,
+            gets() - dispatch,
+            ui.posts().len() - writes,
+        ));
+    }
+    eprintln!("(intake GET, dispatch GET, completion GET, total writes) cold/warm: {samples:?}");
+    assert_eq!(samples, [(2, 0, 0, 3), (0, 0, 0, 3)]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn discord_turn_transcript() -> Result<()> {
     let ui = Ui::new("codex", "ask", Some(true))?;

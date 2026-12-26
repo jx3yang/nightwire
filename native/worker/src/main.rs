@@ -146,17 +146,16 @@ impl App {
             return Ok(());
         }
         ensure!(!self.draining.load(Ordering::Acquire));
-        let agent = self.store.agent(&tid)?;
-        let approval = self.store.mode(&tid, None)? == "ask";
-        let (mut req, ping) = self.store.prepare(&tid, prompt, approval)?;
-        commands::persona(&self.store, &tid, &mut req)?;
+        let mut settings = self.store.turn(&tid, prompt)?;
+        let req = &mut settings.request;
+        let approval = settings.approval;
         if scheduled {
             ensure!(!approval && req.access == nightwire_agent::Access::ReadOnly);
         }
         if ship {
             ensure!(req.access != nightwire_agent::Access::ReadOnly);
         }
-        if agent == "codex"
+        if settings.agent == "codex"
             && let Some(id) = &req.session
         {
             ensure!(!history::busy(id), "Codex session busy");
@@ -168,12 +167,7 @@ impl App {
             req.images.retain(|p| uploads::image(p));
             req.images.sort();
         }
-        let strategy = card::strategy(&self.store, &tid)?;
-        if strategy == "compare" {
-            req.access = nightwire_agent::Access::ReadOnly;
-        }
-        let approval = approval && req.access != nightwire_agent::Access::ReadOnly;
-        let mut card = Card::new(&agent, &strategy, &req, approval);
+        let mut card = Card::new(&settings.agent, &settings.strategy, req, approval);
         let (tx, rx) = mpsc::unbounded_channel();
         recovery::starting(&self.store, &tid)?;
         live.insert(tid.clone(), tx);
@@ -195,14 +189,16 @@ impl App {
                 .await?;
                 app.metric("dispatch", dispatch);
                 if approval {
-                    if !workflow::approve(&app, &tid, &req, &mut rx).await? {
+                    if !workflow::approve(&app, &tid, &settings.request, &mut rx).await? {
                         card.finish(&app, &tid, State::Stopped).await;
                         return Ok(false);
                     }
                     card.touch();
-                    card.progress(&app, &tid, "Starting the agent…").await;
+                    let _ = card
+                        .render(&app, &tid, State::Working, "Starting the agent…")
+                        .await;
                 }
-                app.execute(&tid, &agent, req, rx, ping, &mut card).await
+                app.execute(&tid, settings, rx, &mut card).await
             }
             .await;
             if card.state == State::Working {
@@ -266,16 +262,23 @@ impl App {
     async fn execute(
         self: &Arc<Self>,
         tid: &str,
-        agent: &str,
-        req: nightwire_agent::Request,
+        settings: store::TurnSettings,
         rx: mpsc::UnboundedReceiver<Command>,
-        ping: bool,
         card: &mut Card,
     ) -> Result<bool> {
         let _awake = schedule::working(self)?;
         let start = Instant::now();
         let (tx, mut events) = mpsc::unbounded_channel();
-        let task = workflow::launch(self, tid, agent, req, rx, tx)?;
+        let agent = settings.agent.as_str();
+        let task = workflow::launch(
+            self,
+            tid,
+            agent,
+            &settings.strategy,
+            settings.request,
+            rx,
+            tx,
+        )?;
         let mut delivered = false;
         let mut pulse = tokio::time::interval(Duration::from_secs(15));
         pulse.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -284,7 +287,7 @@ impl App {
         loop {
             let event = tokio::select! {
                 event=events.recv()=>match event{Some(event)=>event,None=>break},
-                _=pulse.tick()=>{card.quiet(self,tid).await;continue;}
+                _=pulse.tick()=>{card.quiet(self,tid);continue;}
             };
             card.touch();
             let mut notify = false;
@@ -300,7 +303,7 @@ impl App {
                     continue;
                 }
                 Event::Progress(text) => {
-                    card.progress(self, tid, &text).await;
+                    card.progress(self, tid, &text);
                     continue;
                 }
                 Event::Commentary(text) => output::commentary(agent, &text),
@@ -343,13 +346,22 @@ impl App {
                 Event::Answer(text) => {
                     self.metric("turn", start);
                     self.store.save(tid, &text)?;
-                    card.finish(self, tid, State::Complete).await;
-                    notify = ping;
+                    notify = settings.notify;
                     text
                 }
             };
             let delivery_result = if final_answer {
-                output::send(self, tid, &text, notify).await
+                // Editing the existing card need not delay sending the saved answer.
+                // Keep the turn live until both operations have settled.
+                let (_, result) = tokio::join!(biased;
+                    card.finish(self,tid,State::Complete),
+                    async {
+                        let sent=output::send(self,tid,&text,notify).await;
+                        if sent.is_ok(){self.metric("delivery",delivery);}
+                        sent
+                    }
+                );
+                result
             } else {
                 self.api.send(&self.store, tid, &text, notify).await
             };
@@ -360,7 +372,6 @@ impl App {
                 }
             } else if final_answer {
                 delivered = true;
-                self.metric("delivery", delivery);
             }
         }
         if task.await?.is_err() {
@@ -553,10 +564,10 @@ impl App {
             self.api.send(s,id,"**Koji** uses OpenAI API credits. Thread permissions cover Koji and its workers. Delegation can incur additional charges.",false).await?;
         }
         let intro = if session.is_some() {
-            let (req, _) = s.prepare(id, String::new(), true)?;
+            let turn = s.turn(id, String::new())?;
             format!(
                 "**{title}** · Saved session connected ({}). Reply to continue. Change access with /permissions or release with /handback.",
-                card::summary(&req, mode == "ask")
+                card::summary(&turn.request, turn.approval)
             )
         } else {
             format!(
@@ -715,6 +726,7 @@ async fn connect(config: &std::path::Path, s: &Store) -> Result<Discord> {
         .user_agent("Nightwire/0.1")
         .build()?;
     let api = Discord {
+        channels: Default::default(),
         http,
         token,
         #[cfg(test)]
@@ -803,9 +815,13 @@ async fn serve(config: PathBuf) -> Result<()> {
             }
             msg = shard.next() => msg.context("gateway closed")??,
         };
-        let Message::Text(text) = raw else { continue };
+        let Message::Text(text) = raw else {
+            app.api.channels.clear();
+            continue;
+        };
         let mut v: Value = serde_json::from_str(&text)?;
         let d = v["d"].take();
+        app.api.channels.observe(v["t"].as_str(), &d);
         match v["t"].as_str() {
             Some("READY") if !ready => {
                 fs::write(control.join("ready"), [])?;

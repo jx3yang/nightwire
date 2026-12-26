@@ -138,6 +138,7 @@ pub fn launch(
     app: &App,
     tid: &str,
     agent: &str,
+    strategy: &str,
     mut req: Request,
     mut rx: Input,
     tx: Output,
@@ -152,15 +153,13 @@ pub fn launch(
             .expect("unexpected agent launch");
         return Ok(tokio::spawn(script(rx, tx)));
     }
-    let db = app.store.db()?;
-    let strategy: String = db.query_row("SELECT strategy FROM prefs WHERE tid=?", [tid], |r| {
-        r.get(0)
-    })?;
     let lead = agent.to_owned();
     if strategy == "solo" {
         return Ok(tokio::spawn(async move { run(&lead, req, rx, tx).await }));
     }
-    ensure!(matches!(strategy.as_str(), "review" | "compare"));
+    ensure!(matches!(strategy, "review" | "compare"));
+    let strategy = strategy.to_owned();
+    let db = app.store.db()?;
     let peer = if agent == "codex" { "claude" } else { "codex" };
     let mut other = Request {
         cwd: req.cwd.clone(),

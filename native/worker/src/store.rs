@@ -3,6 +3,14 @@ use nightwire_agent::{Access, Request};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::path::{Path, PathBuf};
 
+pub struct TurnSettings {
+    pub request: Request,
+    pub agent: String,
+    pub strategy: String,
+    pub notify: bool,
+    pub approval: bool,
+}
+
 pub struct Store {
     pub file: PathBuf,
     pub hourly: bool,
@@ -129,23 +137,44 @@ impl Store {
         )?)
     }
     pub fn request(&self, tid: &str, prompt: String) -> Result<(Request, bool)> {
-        self.prepare(tid, prompt, false)
+        let settings = self.turn(tid, prompt)?;
+        ensure!(!settings.approval, "approval required");
+        Ok((settings.request, settings.notify))
     }
-    pub fn prepare(&self, tid: &str, prompt: String, approval: bool) -> Result<(Request, bool)> {
+    pub fn turn(&self, tid: &str, prompt: String) -> Result<TurnSettings> {
         let db = self.db()?;
-        let (cwd,session,writable,mode,model,effort,notify):(String,Option<String>,bool,String,Option<String>,Option<String>,bool)=db.query_row(
- "SELECT t.cwd,t.session,t.writable,coalesce(c.mode,'ask'),p.model,p.effort,p.notify IS NOT NULL
- FROM threads t JOIN prefs p ON p.tid=t.id LEFT JOIN codex_modes c ON c.tid=t.id
- WHERE t.id=? AND t.owner=? AND t.agent IN ('codex','koji','claude')
- AND NOT EXISTS(SELECT 1 FROM backlog b WHERE b.tid=t.id)",params![tid,self.owner],
- |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
-        let access = if !writable || mode == "read" {
+        let (mut request, writable, mode, notify, agent, strategy, persona) = db.query_row(
+            "SELECT t.cwd,t.session,t.writable,coalesce(c.mode,'ask'),p.model,p.effort,
+                    p.notify IS NOT NULL,t.agent,p.strategy,p.persona
+             FROM threads t JOIN prefs p ON p.tid=t.id LEFT JOIN codex_modes c ON c.tid=t.id
+             WHERE t.id=? AND t.owner=? AND t.agent IN ('codex','koji','claude')
+             AND NOT EXISTS(SELECT 1 FROM backlog b WHERE b.tid=t.id)",
+            params![tid, self.owner],
+            |r| {
+                let request = Request {
+                    cwd: PathBuf::from(r.get::<_, String>(0)?),
+                    session: r.get(1)?,
+                    prompt,
+                    access: Access::ReadOnly,
+                    model: r.get(4)?,
+                    effort: r.get(5)?,
+                    images: vec![],
+                };
+                Ok((
+                    request,
+                    r.get::<_, bool>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get::<_, String>(8)?,
+                    r.get::<_, String>(9)?,
+                ))
+            },
+        )?;
+        request.access = if !writable || mode == "read" {
             Access::ReadOnly
         } else {
-            ensure!(
-                mode == "write" || (approval && mode == "ask"),
-                "approval required"
-            );
+            ensure!(mode == "write" || mode == "ask", "approval required");
             let network:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM codex_network WHERE owner=? AND guild=? AND channel=?)", params![self.owner,self.guild,self.parent],|r|r.get(0))?;
             let full:Option<bool>=db.query_row("SELECT enabled FROM codex_full_host WHERE owner=? AND guild=? AND channel=? AND tid IN ('',?) ORDER BY tid DESC LIMIT 1",params![self.owner,self.guild,self.parent,tid],|r|r.get(0)).optional()?;
             match (network, full.unwrap_or(true)) {
@@ -154,20 +183,19 @@ impl Store {
                 _ => Access::WorkspaceWrite,
             }
         };
-        let cwd = PathBuf::from(cwd);
-        ensure!(cwd.is_absolute() && cwd.is_dir());
-        Ok((
-            Request {
-                cwd,
-                session,
-                prompt,
-                access,
-                model,
-                effort,
-                images: vec![],
-            },
+        ensure!(request.cwd.is_absolute() && request.cwd.is_dir());
+        crate::commands::persona(&persona, &mut request)?;
+        if strategy == "compare" {
+            request.access = Access::ReadOnly;
+        }
+        let approval = mode == "ask" && request.access != Access::ReadOnly;
+        Ok(TurnSettings {
+            request,
+            agent,
+            strategy,
             notify,
-        ))
+            approval,
+        })
     }
     pub fn session(&self, tid: &str, sid: &str) -> Result<()> {
         ensure!(self.db()?.execute("UPDATE threads SET session=?1 WHERE id=?2 AND owner=?3 AND (session IS NULL OR session=?1)",params![sid,tid,self.owner])?==1);

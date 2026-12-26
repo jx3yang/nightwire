@@ -2,13 +2,119 @@ use crate::store::Store;
 use anyhow::{Result, ensure};
 use reqwest::{Client, Method};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 pub struct Discord {
+    pub channels: Channels,
     #[cfg(test)]
     pub mock: Option<crate::tests::MockDiscord>,
     pub http: Client,
     pub token: String,
+}
+
+const CHECK_TTL: Duration = Duration::from_secs(15);
+const MAX_CHANNELS: usize = 1024;
+
+struct Verified {
+    guild: String,
+    parent: String,
+    until: Instant,
+}
+type Entry = Arc<tokio::sync::Mutex<Option<Verified>>>;
+
+/// Retain only successful REST checks. A per-ID mutex shares a refresh across
+/// callers without serializing unrelated threads or blocking gateway events.
+#[derive(Default)]
+pub struct Channels(Mutex<BTreeMap<String, Entry>>);
+
+impl Channels {
+    pub fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
+    pub fn observe(&self, event: Option<&str>, data: &Value) {
+        match event {
+            Some("READY" | "RESUMED" | "GUILD_CREATE" | "GUILD_DELETE" | "THREAD_LIST_SYNC") => {
+                self.clear()
+            }
+            Some("CHANNEL_UPDATE" | "CHANNEL_DELETE" | "THREAD_UPDATE" | "THREAD_DELETE") => {
+                if let Some(id) = data["id"].as_str() {
+                    self.0.lock().unwrap().remove(id);
+                } else {
+                    self.clear();
+                }
+            }
+            _ => {}
+        }
+    }
+    fn entry(&self, id: &str) -> Entry {
+        let mut map = self.0.lock().unwrap();
+        if let Some(entry) = map.get(id) {
+            return entry.clone();
+        }
+        if map.len() >= MAX_CHANNELS {
+            map.retain(|_, entry| {
+                entry.try_lock().map_or(true, |item| {
+                    item.as_ref().is_some_and(|v| v.until > Instant::now())
+                })
+            });
+            if map.len() >= MAX_CHANNELS {
+                map.pop_first();
+            }
+        }
+        map.entry(id.to_owned()).or_default().clone()
+    }
+    async fn verify(
+        &self,
+        id: &str,
+        guild: &str,
+        parent: &str,
+        load: impl Future<Output = Result<Value>>,
+    ) -> Result<(Entry, Instant)> {
+        let entry = self.entry(id);
+        let mut slot = entry.lock().await;
+        if let Some(v) = slot.as_ref()
+            && v.guild == guild
+            && v.parent == parent
+            && v.until > Instant::now()
+        {
+            return Ok((entry.clone(), v.until));
+        }
+        *slot = None;
+        let data = load.await?;
+        if id == parent {
+            ensure!(private(&data, guild, parent), "private parent required");
+        } else {
+            ensure!(
+                data["id"] == id
+                    && data["guild_id"] == guild
+                    && data["parent_id"] == parent
+                    && matches!(data["type"].as_u64(), Some(10..=12)),
+                "thread outside configured channel"
+            );
+        }
+        let until = Instant::now() + CHECK_TTL;
+        *slot = Some(Verified {
+            guild: guild.into(),
+            parent: parent.into(),
+            until,
+        });
+        Ok((entry.clone(), until))
+    }
+    // A gateway invalidation during either GET detaches the old entry. Never
+    // use an old response to re-authorize the channel after a change.
+    fn current(&self, id: &str, (entry, until): &(Entry, Instant)) -> bool {
+        *until > Instant::now()
+            && self
+                .0
+                .lock()
+                .unwrap()
+                .get(id)
+                .is_some_and(|now| Arc::ptr_eq(now, entry))
+    }
 }
 fn private(channel: &Value, guild: &str, parent: &str) -> bool {
     channel["type"] == 0
@@ -105,6 +211,13 @@ impl Discord {
     pub async fn api(&self, method: Method, path: &str, data: Value) -> Result<Value> {
         #[cfg(test)]
         if let Some(mock) = &self.mock {
+            if method == Method::PATCH {
+                let stall = mock.stalled_edit.lock().unwrap().take();
+                if let Some((started, release)) = stall {
+                    started.send(()).unwrap();
+                    release.await.unwrap();
+                }
+            }
             return mock.reply(&method, path, &data);
         }
         for _ in 0..4 {
@@ -127,6 +240,15 @@ impl Discord {
                 tokio::time::sleep(Duration::from_secs_f64(retry)).await;
                 continue;
             }
+            if r.status().as_u16() == 403 {
+                self.channels.clear();
+            } else if r.status().as_u16() == 404
+                && let Some(id) = path
+                    .strip_prefix("channels/")
+                    .and_then(|p| p.split('/').next())
+            {
+                self.channels.0.lock().unwrap().remove(id);
+            }
             ensure!(r.status().is_success(), "Discord HTTP {}", r.status());
             let text = r.text().await?;
             return if text.is_empty() {
@@ -137,35 +259,41 @@ impl Discord {
         }
         anyhow::bail!("Discord rate limit")
     }
+    async fn verified(&self, s: &Store, id: &str) -> Result<(Entry, Instant)> {
+        self.channels
+            .verify(id, &s.guild, &s.parent, async {
+                self.api(Method::GET, &format!("channels/{id}"), Value::Null)
+                    .await
+            })
+            .await
+    }
     pub async fn check(&self, s: &Store, tid: &str) -> Result<()> {
-        let channel = self
-            .api(Method::GET, &format!("channels/{}", s.parent), Value::Null)
-            .await?;
-        ensure!(
-            private(&channel, &s.guild, &s.parent),
-            "private parent required"
-        );
-        if tid != s.parent {
-            let t = self
-                .api(Method::GET, &format!("channels/{tid}"), Value::Null)
-                .await?;
-            ensure!(
-                t["id"] == tid
-                    && t["guild_id"] == s.guild
-                    && t["parent_id"] == s.parent
-                    && matches!(t["type"].as_u64(), Some(10..=12))
-            );
+        for _ in 0..2 {
+            let (parent, thread) = tokio::try_join!(self.verified(s, &s.parent), async {
+                if tid == s.parent {
+                    Ok(None)
+                } else {
+                    self.verified(s, tid).await.map(Some)
+                }
+            })?;
+            if thread
+                .as_ref()
+                .is_none_or(|t| self.channels.current(tid, t))
+                && self.channels.current(&s.parent, &parent)
+            {
+                return Ok(());
+            }
         }
-        Ok(())
+        anyhow::bail!("Discord channel changed during verification")
     }
     pub async fn send(&self, s: &Store, tid: &str, text: &str, ping: bool) -> Result<()> {
-        self.check(s, tid).await?;
         let body = if ping {
             format!("<@{}> {text}", s.owner)
         } else {
             text.to_string()
         };
         for (i, part) in chunks(&body).into_iter().enumerate() {
+            self.check(s, tid).await?;
             let notify = ping && i == 0;
             let users = if notify { vec![&s.owner] } else { vec![] };
             self.api(Method::POST,&format!("channels/{tid}/messages"),json!({"content":part,"flags":if notify{4}else{4100},"allowed_mentions":{"parse":[],"users":users}})).await?;
@@ -176,6 +304,60 @@ impl Discord {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn concurrent_checks_share_one_fetch_and_expire_closed() -> Result<()> {
+        let channels = Channels::default();
+        let calls = std::cell::Cell::new(0);
+        let load = || async {
+            calls.set(calls.get() + 1);
+            tokio::task::yield_now().await;
+            Ok(json!({"id":"t","parent_id":"p","guild_id":"g","type":11}))
+        };
+        let check = || channels.verify("t", "g", "p", load());
+        let (a, b) = tokio::try_join!(check(), check())?;
+        assert!(Arc::ptr_eq(&a.0, &b.0));
+        assert_eq!(calls.get(), 1);
+        a.0.lock().await.as_mut().unwrap().until = Instant::now();
+        assert!(
+            channels
+                .verify("t", "g", "p", async { anyhow::bail!("offline") })
+                .await
+                .is_err()
+        );
+        check().await?;
+        assert_eq!(calls.get(), 2);
+        assert!(channels.verify("t", "other", "p", load()).await.is_err());
+        assert!(channels.verify("t", "g", "other", load()).await.is_err());
+        Ok(())
+    }
+    #[tokio::test]
+    async fn cache_invalidation_discards_inflight_grants() -> Result<()> {
+        let channels = Channels::default();
+        let parent = || json!({"guild_id":"g","id":"p","type":0,"permission_overwrites":[{"id":"g","type":0,"deny":"1024"}]});
+        let old = channels
+            .verify("p", "g", "p", async {
+                channels.observe(Some("CHANNEL_UPDATE"), &json!({"id":"p"}));
+                Ok(parent())
+            })
+            .await?;
+        assert!(!channels.current("p", &old));
+        let mut public = parent();
+        public["permission_overwrites"] = json!([]);
+        assert!(
+            channels
+                .verify("p", "g", "p", async { Ok(public) })
+                .await
+                .is_err()
+        );
+        let fresh = channels
+            .verify("p", "g", "p", async { Ok(parent()) })
+            .await?;
+        channels.observe(Some("THREAD_DELETE"), &json!({"id":"other"}));
+        assert!(channels.current("p", &fresh));
+        channels.observe(Some("RESUMED"), &Value::Null);
+        assert!(!channels.current("p", &fresh));
+        Ok(())
+    }
     #[test]
     fn private_scope() {
         let mut channel = json!({"guild_id":"1","id":"2","type":0,"permission_overwrites":[{"id":"1","type":0,"deny":"1024"}]});

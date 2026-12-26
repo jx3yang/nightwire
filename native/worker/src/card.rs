@@ -1,5 +1,6 @@
 use super::*;
 use nightwire_agent::{Access, Request};
+use tokio::sync::{Mutex as AsyncMutex, watch};
 
 pub fn label(agent: &str) -> &'static str {
     match agent {
@@ -80,14 +81,36 @@ fn payload(title: &str, summary: &str, state: State, seconds: u64, activity: &st
     json!({"content":content,"components":components,"allowed_mentions":{"parse":[]}})
 }
 
-pub struct Card {
+struct Surface {
     title: String,
     summary: String,
     id: Option<String>,
     started: Instant,
-    edited: Option<Instant>,
+}
+
+pub struct Card {
+    surface: Arc<AsyncMutex<Surface>>,
+    updates: Option<watch::Sender<String>>,
     active: Instant,
     pub state: State,
+}
+
+// While an edit is in flight or rate-limited, only the latest activity matters.
+// Closing the sender bypasses the cooldown and discards any pending activity.
+async fn next_update(
+    rx: &mut watch::Receiver<String>,
+    due: tokio::time::Instant,
+) -> Option<String> {
+    rx.changed().await.ok()?;
+    while tokio::time::Instant::now() < due {
+        match tokio::time::timeout_at(due, rx.changed()).await {
+            Ok(Ok(())) => continue,
+            Ok(Err(_)) => return None,
+            Err(_) => break,
+        }
+    }
+    rx.has_changed().ok()?;
+    Some(rx.borrow_and_update().clone())
 }
 
 impl Card {
@@ -101,11 +124,13 @@ impl Card {
         };
         let started = Instant::now();
         Self {
-            title,
-            summary: summary(req, approval),
-            id: None,
-            started,
-            edited: None,
+            surface: Arc::new(AsyncMutex::new(Surface {
+                title,
+                summary: summary(req, approval),
+                id: None,
+                started,
+            })),
+            updates: None,
             active: started,
             state: State::Working,
         }
@@ -113,37 +138,57 @@ impl Card {
     pub fn touch(&mut self) {
         self.active = Instant::now();
     }
-    pub async fn quiet(&mut self, app: &App, tid: &str) {
+    pub fn quiet(&mut self, app: &Arc<App>, tid: &str) {
         let secs = self.active.elapsed().as_secs();
         if app.waiting(tid) {
-            self.progress(app, tid, "Waiting for your decision").await;
+            self.progress(app, tid, "Waiting for your decision");
         } else if secs >= 90 {
-            self.progress(app,tid,&format!("No new agent activity reported for {}m {}s. Waiting for the agent. Use /stop to cancel.",secs/60,secs%60)).await;
+            self.progress(app,tid,&format!("No new agent activity reported for {}m {}s. Waiting for the agent. Use /stop to cancel.",secs/60,secs%60));
         }
     }
-    pub async fn progress(&mut self, app: &App, tid: &str, text: &str) {
-        if self.state != State::Working
-            || self
-                .edited
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
-        {
+    pub fn progress(&mut self, app: &Arc<App>, tid: &str, text: &str) {
+        if self.state != State::Working {
             return;
         }
-        self.edited = Some(Instant::now());
-        if self.render(app, tid, State::Working, text).await.is_err() {
-            log_event("Discord progress edit failed");
-        }
+        let sender = self.updates.get_or_insert_with(|| {
+            let (tx, mut rx) = watch::channel(String::new());
+            let surface = self.surface.clone();
+            let app = app.clone();
+            let tid = tid.to_owned();
+            tokio::spawn(async move {
+                let mut due = tokio::time::Instant::now();
+                while let Some(activity) = next_update(&mut rx, due).await {
+                    let mut surface = surface.lock().await;
+                    // Check after locking so a late task can never overwrite a terminal edit.
+                    if rx.has_changed().is_err() {
+                        break;
+                    }
+                    due = tokio::time::Instant::now() + Duration::from_secs(2);
+                    if surface
+                        .render(&app, &tid, State::Working, &activity)
+                        .await
+                        .is_err()
+                    {
+                        log_event("Discord progress edit failed");
+                    }
+                }
+            });
+            tx
+        });
+        sender.send_replace(text.to_owned());
     }
     pub async fn finish(&mut self, app: &App, tid: &str, state: State) {
         if self.state != State::Working {
             return;
         }
         self.state = state;
+        self.updates = None;
+        let mut surface = self.surface.lock().await;
         app.cards.lock().unwrap().remove(tid);
-        if self.id.is_some() && self.render(app, tid, state, "").await.is_err() {
+        if surface.id.is_some() && surface.render(app, tid, state, "").await.is_err() {
             // Only repeat an edit. A replacement POST after a 404 may have
             // succeeded even if its response never reached the worker.
-            if self.id.is_none() || self.render(app, tid, state, "").await.is_err() {
+            if surface.id.is_none() || surface.render(app, tid, state, "").await.is_err() {
                 log_event("Discord final status edit failed");
             }
         }
@@ -155,6 +200,16 @@ impl Card {
         state: State,
         activity: &str,
     ) -> Result<()> {
+        self.surface
+            .lock()
+            .await
+            .render(app, tid, state, activity)
+            .await
+    }
+}
+
+impl Surface {
+    async fn render(&mut self, app: &App, tid: &str, state: State, activity: &str) -> Result<()> {
         app.api.check(&app.store, tid).await?;
         let path = format!("channels/{tid}/messages");
         let mut data = payload(
@@ -181,7 +236,7 @@ impl Card {
         data["flags"] = json!(4100);
         let msg = app.api.api(Method::POST, &path, data).await?;
         let id = field(&msg, "id")?.to_owned();
-        if self.state == State::Working {
+        if state == State::Working {
             app.cards.lock().unwrap().insert(tid.into(), id.clone());
         }
         self.id = Some(id);
@@ -251,6 +306,22 @@ pub async fn stop(app: &App, v: &Value, tid: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn progress_uses_latest_value_and_cancels_pending_edits() {
+        let (tx, mut rx) = watch::channel(String::new());
+        for i in 0..100 {
+            tx.send_replace(i.to_string());
+        }
+        let now = tokio::time::Instant::now();
+        assert_eq!(next_update(&mut rx, now).await.as_deref(), Some("99"));
+        tx.send_replace("stale".into());
+        drop(tx);
+        assert!(
+            next_update(&mut rx, now + Duration::from_secs(60))
+                .await
+                .is_none()
+        );
+    }
     #[test]
     fn python_turn_card() {
         let info = "Projects · write · automatic · network on · FULL HOST";
