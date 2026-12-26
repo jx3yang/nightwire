@@ -59,20 +59,41 @@ fn interrupted(db: &Connection, tid: &str) -> Result<bool> {
         [tid],|r|r.get(0))?)
 }
 
-pub fn activate(s: &Store) -> Result<()> {
+pub fn activate(s: &Store, rehearsal: bool) -> Result<()> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
     let boundary = ((now - 1_420_070_400_000) << 22) | 0x3fffff;
     let release = std::env::var("NIGHTWIRE_RELEASE").unwrap_or_else(|_| "native".into());
-    let prior = if std::env::var("NIGHTWIRE_TRIAL").as_deref() == Ok("1") {
-        std::env::var("NIGHTWIRE_PREVIOUS").ok()
+    let trial = std::env::var("NIGHTWIRE_TRIAL").as_deref() == Ok("1");
+    let previous = std::env::var("NIGHTWIRE_PREVIOUS").ok();
+    let prior = if trial {
+        previous.clone()
     } else {
         Some(release.clone())
     };
     let prior = std::env::var("NIGHTWIRE_MIGRATED_FROM").ok().or(prior);
-    activate_at(s, &release, prior.as_deref(), boundary)
+    // A newly accepted worker may have exited before committing its first
+    // activation. The supervisor still identifies the exact preceding build.
+    let retry = if !trial && prior.as_deref() == Some(&release) {
+        previous.as_deref()
+    } else {
+        None
+    };
+    activate_inbox(s, &release, prior.as_deref(), retry, boundary, rehearsal)
 }
 
+#[cfg(test)]
 fn activate_at(s: &Store, release: &str, prior: Option<&str>, boundary: i64) -> Result<()> {
+    activate_inbox(s, release, prior, None, boundary, false)
+}
+
+fn activate_inbox(
+    s: &Store,
+    release: &str,
+    prior: Option<&str>,
+    retry: Option<&str>,
+    boundary: i64,
+    rehearsal: bool,
+) -> Result<()> {
     let mut db = s.db()?;
     let tx = db.transaction()?;
     tx.execute_batch(
@@ -88,7 +109,9 @@ fn activate_at(s: &Store, release: &str, prior: Option<&str>, boundary: i64) -> 
             |r| r.get(0),
         )
         .optional()?;
-    let continuous = previous.as_deref().is_some_and(|p| prior == Some(p));
+    let continuous = previous
+        .as_deref()
+        .is_some_and(|p| prior == Some(p) || retry == Some(p));
     let tids = tx
         .prepare("SELECT id FROM threads WHERE owner=? AND agent IN ('codex','koji','claude')")?
         .query_map([&s.owner], |r| r.get::<_, String>(0))?
@@ -149,7 +172,11 @@ fn activate_at(s: &Store, release: &str, prior: Option<&str>, boundary: i64) -> 
         "INSERT OR REPLACE INTO inbox_activation VALUES (?,?,?,?)",
         params![s.owner, s.guild, s.parent, release],
     )?;
-    tx.commit()?;
+    if rehearsal {
+        tx.rollback()?;
+    } else {
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -275,9 +302,7 @@ pub(crate) fn take_auto(s: &Store, tid: &str) -> Result<Option<String>> {
 
 pub async fn incoming(app: &Arc<App>, message: &Value) -> Result<()> {
     let tid = field(message, "channel_id")?;
-    if cursor(&app.store.db()?, &app.store, tid)?.is_none() {
-        return Ok(());
-    }
+    // accept checks the scoped cursor under the thread lock.
     let _guard = app.recovery.lock(tid).await;
     accept(app, tid, message, false).await?;
     Ok(())
@@ -449,7 +474,6 @@ async fn thread(app: &Arc<App>, tid: String) -> Result<usize> {
         return Ok(0);
     };
     app.api.check(s, &tid).await?;
-    let mut count = 0;
     if !active(app, &tid) && s.queued(&tid)? > 0 {
         let _guard = app.recovery.lock(&tid).await;
         if !active(app, &tid)
@@ -473,20 +497,39 @@ async fn thread(app: &Arc<App>, tid: String) -> Result<usize> {
     }
     let path = format!("channels/{tid}/messages?after={after}&limit=100");
     let page = app.api.api(Method::GET, &path, Value::Null).await?;
-    for (mid, message) in ordered(page, s, &tid, after)? {
+    process_page(app, &tid, after, page).await
+}
+
+pub(super) async fn process_page(
+    app: &Arc<App>,
+    tid: &str,
+    after: i64,
+    page: Value,
+) -> Result<usize> {
+    let s = &app.store;
+    let mut count = 0;
+    let mut through = after;
+    for (mid, message) in ordered(page, s, tid, after)? {
         if app.draining.load(Ordering::Acquire) {
             break;
         }
-        let _guard = app.recovery.lock(&tid).await;
-        // Old input is never steered into a new turn. Leave it on Discord
-        // until the thread is idle. The high-water mark stops at this gap.
-        if owner(&message, s) && active(app, &tid) && unseen(&s.db()?, s, &tid, mid)? {
-            break;
+        if owner(&message, s) {
+            let _guard = app.recovery.lock(tid).await;
+            // Stop before the first unseen owner message during a live turn.
+            if active(app, tid) && unseen(&s.db()?, s, tid, mid)? {
+                break;
+            }
+            if accept(app, tid, &message, true).await? {
+                count += 1;
+            }
         }
-        if accept(app, &tid, &message, true).await? {
-            count += 1;
-        }
-        advance(s, &tid, mid)?;
+        through = mid;
+    }
+    // Claims are durable individually. If we crash before this checkpoint,
+    // their receipts deduplicate the replay of the same page.
+    if through > after {
+        let _guard = app.recovery.lock(tid).await;
+        advance(s, tid, through)?;
     }
     Ok(count)
 }
@@ -587,6 +630,32 @@ mod tests {
             )?,
             0
         );
+        Ok(())
+    }
+    #[test]
+    fn trial_rehearsal_and_accepted_retry_preserve_inbox() -> Result<()> {
+        let (_dir, s) = fixture()?;
+        let db = s.db()?;
+        assert!(claim(&s, "1", 61, None, false)?);
+        db.execute_batch("INSERT INTO backlog VALUES(1,'1','10000000000000002','10000000000000003',0,'pending',NULL);")?;
+        activate_inbox(&s, "next", Some("python"), None, 100, true)?;
+        assert_eq!(s.queued("1")?, 0);
+        assert_eq!(cursor(&db, &s, "1")?, Some(50));
+        assert_eq!(
+            db.query_row("SELECT release FROM inbox_activation", [], |r| r
+                .get::<_, String>(0))?,
+            "python"
+        );
+        db.execute_batch("CREATE TRIGGER fault BEFORE INSERT ON inbox_activation BEGIN SELECT RAISE(ABORT,'simulated'); END;")?;
+        assert!(activate_inbox(&s, "next", Some("python"), None, 110, true).is_err());
+        assert_eq!(s.queued("1")?, 0);
+        db.execute_batch("DROP TRIGGER fault;")?;
+        activate_inbox(&s, "next", Some("next"), Some("python"), 120, false)?;
+        assert!(unseen(&db, &s, "1", 60)?);
+        assert!(!unseen(&db, &s, "1", 61)?);
+        assert_eq!(s.queued("1")?, 1);
+        activate_inbox(&s, "next", Some("next"), Some("python"), 130, false)?;
+        assert_eq!(s.queued("1")?, 1);
         Ok(())
     }
     #[test]

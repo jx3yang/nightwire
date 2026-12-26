@@ -44,6 +44,9 @@ struct App {
     decisions: workflow::Decisions,
     choices: workflow::Choices,
     draining: AtomicBool,
+    // New Discord threads may be created concurrently. Maintenance waits for
+    // their bindings and initial submissions, without gating live steering.
+    launches: tokio::sync::RwLock<()>,
     control: PathBuf,
     shutdown: tokio::sync::Notify,
     recovery: recovery::Recovery,
@@ -120,16 +123,22 @@ impl App {
         ship: bool,
         mid: Option<i64>,
     ) -> Result<()> {
+        // Filesystem work for uploads should not block steering in other threads.
+        let mut paths = Vec::new();
+        if let Some(dir) = &images {
+            for entry in fs::read_dir(dir.path())? {
+                let path = entry?.path();
+                if uploads::image(&path) {
+                    paths.push(path);
+                }
+            }
+            paths.sort();
+        }
         let mut live = self.live.lock().unwrap();
         ensure!(!(scheduled || ship) || !live.contains_key(&tid));
         if let Some(active) = live.get(&tid) {
             let command = if let Some(dir) = images {
                 ensure!(self.store.agent(&tid)? == "codex");
-                let mut paths = fs::read_dir(dir.path())?
-                    .map(|e| e.map(|x| x.path()))
-                    .collect::<std::io::Result<Vec<_>>>()?;
-                paths.retain(|p| uploads::image(p));
-                paths.sort();
                 self.images
                     .lock()
                     .unwrap()
@@ -160,13 +169,7 @@ impl App {
         {
             ensure!(!history::busy(id), "Codex session busy");
         }
-        if let Some(dir) = &images {
-            req.images = fs::read_dir(dir.path())?
-                .map(|e| e.map(|x| x.path()))
-                .collect::<std::io::Result<_>>()?;
-            req.images.retain(|p| uploads::image(p));
-            req.images.sort();
-        }
+        req.images = paths;
         let mut card = Card::new(&settings.agent, &settings.strategy, req, approval);
         let (tx, rx) = mpsc::unbounded_channel();
         recovery::starting(&self.store, &tid)?;
@@ -204,17 +207,19 @@ impl App {
             if card.state == State::Working {
                 card.finish(&app, &tid, State::Failed).await;
             }
-            drop(images);
             let outcome = if card.state == State::Complete && !matches!(result, Ok(true)) {
                 State::Unconfirmed
             } else {
                 card.state
             };
             let _ = recovery::finish(&app.store, &tid, outcome);
-            {
+            let followup_files = {
                 let mut live = app.live.lock().unwrap();
-                app.images.lock().unwrap().remove(&tid);
                 live.remove(&tid);
+                app.images.lock().unwrap().remove(&tid)
+            };
+            if images.is_some() || followup_files.is_some() {
+                tokio::task::spawn_blocking(move || drop((images, followup_files)));
             }
             if ship && matches!(result, Ok(true)) {
                 let _ = app.ship(&tid).await;
@@ -446,6 +451,11 @@ impl App {
         }
     }
     async fn launch(self: &Arc<Self>, v: &Value, cmd: &str) -> Result<String> {
+        const WAIT: &str =
+            "Maintenance pending. Wait for the online notice before starting a new thread.";
+        if cmd != "resume" && self.draining.load(Ordering::Acquire) {
+            return Ok(WAIT.into());
+        }
         let s = &self.store;
         let default_agent = if cmd == "resume"
             && option(v, "session").as_str().is_some_and(|id| {
@@ -475,6 +485,9 @@ impl App {
                     return Ok(format!("Continue in <#{id}> · {mode}"));
                 }
                 return Ok(format!("Continue in <#{id}>. Access unchanged."));
+            }
+            if self.draining.load(Ordering::Acquire) {
+                return Ok(WAIT.into());
             }
             session = Some(sid.clone());
             let kind = agent.clone();
@@ -530,6 +543,10 @@ impl App {
             }
             commands::clip(&format!("{title} · {topic}"), 100)
         };
+        let _launch = self.launches.read().await;
+        if self.draining.load(Ordering::Acquire) {
+            return Ok(WAIT.into());
+        }
         let thread = self
             .api
             .api(
@@ -760,6 +777,26 @@ async fn preflight(config: &std::path::Path) -> Result<()> {
     );
     Ok(())
 }
+/// Serialize intake per channel without waiting for the agent turn. Each task
+/// owns its message immediately, so idle receiver expiry cannot lose it.
+#[derive(Default)]
+struct Inbox(HashMap<String, tokio::task::JoinHandle<()>>);
+
+impl Inbox {
+    fn dispatch(&mut self, tid: String, action: impl Future<Output = ()> + Send + 'static) {
+        self.0.retain(|_, task| !task.is_finished());
+        let previous = self.0.remove(&tid);
+        let task = tokio::spawn(async move {
+            if let Some(task) = previous {
+                // A failed delivery must not strand later messages.
+                let _ = task.await;
+            }
+            action.await;
+        });
+        self.0.insert(tid, task);
+    }
+}
+
 async fn serve(config: PathBuf) -> Result<()> {
     let _ = LOG.set(config.with_file_name("logs").join("native-worker.log"));
     log_event("Worker starting");
@@ -774,6 +811,7 @@ async fn serve(config: PathBuf) -> Result<()> {
         decisions: Default::default(),
         choices: Default::default(),
         draining: AtomicBool::new(false),
+        launches: Default::default(),
         shutdown: tokio::sync::Notify::new(),
         api,
         store: s,
@@ -791,9 +829,7 @@ async fn serve(config: PathBuf) -> Result<()> {
     let mut sample = tokio::time::interval(Duration::from_secs(30));
     sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut ready = false;
-    // Keep message order within a channel even if a download or Discord lookup
-    // takes longer than the next one. Agent turns run outside these receivers.
-    let mut inbox: HashMap<String, UnboundedSender<Value>> = HashMap::new();
+    let mut inbox = Inbox::default();
     loop {
         let raw = tokio::select! {
             _=app.shutdown.notified()=>std::process::exit(75),
@@ -824,6 +860,11 @@ async fn serve(config: PathBuf) -> Result<()> {
         app.api.channels.observe(v["t"].as_str(), &d);
         match v["t"].as_str() {
             Some("READY") if !ready => {
+                let trial = env::var("NIGHTWIRE_TRIAL").as_deref() == Ok("1");
+                if trial && recovery::activate(&app.store, true).is_err() {
+                    log_event("Candidate inbox rehearsal failed before supervisor acceptance");
+                    std::process::exit(1);
+                }
                 fs::write(control.join("ready"), [])?;
                 while !control.join("accepted").exists() {
                     if control.join("stop").exists() {
@@ -831,7 +872,10 @@ async fn serve(config: PathBuf) -> Result<()> {
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                recovery::activate(&app.store)?;
+                if recovery::activate(&app.store, false).is_err() {
+                    log_event("Inbox activation failed");
+                    std::process::exit(1);
+                }
                 if let Some(runtime) = control.parent() {
                     let _ = fs::write(runtime.join("native-online"), app.release());
                 }
@@ -854,24 +898,12 @@ async fn serve(config: PathBuf) -> Result<()> {
                 if tid == app.store.parent {
                     continue;
                 }
-                inbox.retain(|_, tx| !tx.is_closed());
-                let sender = inbox.entry(tid.into()).or_insert_with(|| {
-                    let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
-                    let a = app.clone();
-                    tokio::spawn(async move {
-                        while let Ok(Some(message)) =
-                            tokio::time::timeout(Duration::from_secs(300), rx.recv()).await
-                        {
-                            if a.clone().handle("MESSAGE_CREATE", &message).await.is_err() {
-                                log_event("Message handling failed");
-                            }
-                        }
-                    });
-                    tx
+                let a = app.clone();
+                inbox.dispatch(tid.into(), async move {
+                    if a.handle("MESSAGE_CREATE", &d).await.is_err() {
+                        log_event("Message handling failed");
+                    }
                 });
-                if sender.send(d).is_err() {
-                    log_event("Message receiver unavailable");
-                }
             }
             Some("THREAD_DELETE")
                 if ready
@@ -936,4 +968,56 @@ async fn main() {
     );
     log_event("Worker unavailable");
     std::process::exit(76);
+}
+
+#[cfg(test)]
+mod inbox_tests {
+    use super::*;
+    use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn slow_upload_does_not_block_another_thread_or_reorder_steers() {
+        let mut inbox = Inbox::default();
+        let (release, wait) = oneshot::channel();
+        let (events, mut received) = mpsc::unbounded_channel();
+        let first = events.clone();
+        inbox.dispatch("slow".into(), async move {
+            wait.await.unwrap();
+            first.send(0).unwrap();
+        });
+        for n in 1..=32 {
+            let sender = events.clone();
+            inbox.dispatch("slow".into(), async move {
+                sender.send(n).unwrap();
+            });
+        }
+        inbox.dispatch("fast".into(), async move {
+            events.send(100).unwrap();
+        });
+        let next = tokio::time::timeout(Duration::from_secs(5), received.recv()).await;
+        assert_eq!(next.unwrap(), Some(100));
+        release.send(()).unwrap();
+        for n in 0..=32 {
+            assert_eq!(received.recv().await, Some(n));
+        }
+        assert_eq!(received.recv().await, None);
+    }
+
+    #[tokio::test]
+    async fn inbox_accepts_messages_after_idle_and_cancellation() {
+        let mut inbox = Inbox::default();
+        inbox.dispatch("thread".into(), std::future::pending());
+        inbox.0["thread"].abort();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        for i in 0..3 {
+            let sender = tx.clone();
+            inbox.dispatch("thread".into(), async move {
+                sender.send(i).unwrap();
+            });
+            inbox.0.get_mut("thread").unwrap().await.unwrap();
+            assert_eq!(rx.try_recv().unwrap(), i);
+        }
+        inbox.dispatch("other".into(), async {});
+        assert!(!inbox.0.contains_key("thread"));
+    }
 }

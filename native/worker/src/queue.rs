@@ -123,13 +123,9 @@ pub async fn advance(app: &Arc<App>, tid: &str) -> Result<bool> {
     start(app, tid)
 }
 
-fn flush(app: &App, tid: &str) -> Result<String> {
+fn flush(app: &App, tid: &str, tx: UnboundedSender<Command>) -> Result<String> {
     let s = &app.store;
     let mut count = 0;
-    let live = app.live.lock().unwrap();
-    let Some(tx) = live.get(tid) else {
-        return Ok("Turn ended. Resume with /queue resume:True.".into());
-    };
     if s.agent(tid)? != "codex"
         || s.mode(tid, None)? == "ask"
         || !s.db()?.query_row(
@@ -205,8 +201,17 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str) -> Result<String> {
         tx.commit()?;
         return Ok(text);
     }
-    ensure!(!app.draining.load(Ordering::Acquire));
-    let live = app.live.lock().unwrap().contains_key(tid);
+    // Pin the intended turn without holding the global map during SQLite I/O.
+    let sender = app.live.lock().unwrap().get(tid).cloned();
+    let live = sender.is_some();
+    if app.draining.load(Ordering::Acquire) && !(live && flush_now) {
+        return Ok(
+            "Maintenance pending. Steer an active turn or wait for the online notice.".into(),
+        );
+    }
+    if live && flush_now && app.waiting(tid) {
+        return Ok("Answer the pending decision before flushing. Queue unchanged.".into());
+    }
     if resume && live {
         return Ok("A turn is running. Use /queue flush:True to steer it.".into());
     }
@@ -256,8 +261,8 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str) -> Result<String> {
         )?;
     }
     tx.commit()?;
-    if live && flush_now {
-        return flush(app, tid);
+    if flush_now && let Some(sender) = sender {
+        return flush(app, tid, sender);
     }
     if start(app, tid)? {
         return Ok(

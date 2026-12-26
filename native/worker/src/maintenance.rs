@@ -43,6 +43,7 @@ impl App {
             )
         }
         let active = {
+            let _launches = self.launches.write().await;
             let live = self.live.lock().unwrap();
             ensure!(
                 !self.draining.swap(true, Ordering::AcqRel),
@@ -81,7 +82,11 @@ impl App {
 
     pub async fn ship(&self, tid: &str) -> Result<()> {
         let request = handoff(&self.store, tid, "local")?;
-        ensure!(!self.draining.swap(true, Ordering::AcqRel));
+        {
+            let _launches = self.launches.write().await;
+            let _live = self.live.lock().unwrap();
+            ensure!(!self.draining.swap(true, Ordering::AcqRel));
+        }
         if let Err(e) = self.drain(request, tid).await {
             self.draining.store(false, Ordering::Release);
             return Err(e);

@@ -52,9 +52,13 @@ impl MockDiscord {
                     json!({"type":0,"id":self.parent,"guild_id":self.guild,"permission_overwrites":[{"type":0,"id":self.guild,"deny":deny}]}),
                 );
             }
-            assert_eq!(path, "channels/100");
+            let id = match path {
+                "channels/100" => "100",
+                "channels/200" => "200",
+                _ => panic!("Unexpected GET {path}"),
+            };
             return Ok(
-                json!({"type":11,"id":"100","guild_id":self.guild,"parent_id":self.parent,"thread_metadata":{"locked":false}}),
+                json!({"type":11,"id":id,"guild_id":self.guild,"parent_id":self.parent,"thread_metadata":{"locked":false}}),
             );
         }
         if let Some(text) = data["content"].as_str() {
@@ -149,6 +153,21 @@ impl Ui {
     fn mock(&self) -> &MockDiscord {
         self.app.api.mock.as_ref().unwrap()
     }
+    fn pair() -> Result<Self> {
+        let ui = Self::new("codex", "read", None)?;
+        ui.app
+            .store
+            .bind_agent("codex", "200", ui._dir.path(), None, ("read", true), None)?;
+        Ok(ui)
+    }
+    async fn message(&self, tid: &str, id: &str, text: &str) -> Result<()> {
+        let mut message = self.interaction();
+        message["type"] = json!(0);
+        message["id"] = json!(id);
+        message["channel_id"] = json!(tid);
+        message["content"] = json!(text);
+        self.app.clone().handle("MESSAGE_CREATE", &message).await
+    }
     fn posts(&self) -> Vec<(String, Value)> {
         self.mock().messages.lock().unwrap().clone()
     }
@@ -206,6 +225,98 @@ impl Ui {
             .unwrap()
     }
 }
+#[tokio::test]
+async fn stalled_progress_allows_parallel_completion_and_live_steering() -> Result<()> {
+    let ui = Ui::pair()?;
+    let (started, editing) = tokio::sync::oneshot::channel();
+    let (release, blocked) = tokio::sync::oneshot::channel();
+    *ui.mock().stalled_edit.lock().unwrap() = Some((started, blocked));
+    ui.script(|mut rx, tx| async move {
+        tx.send(Event::Progress("Reading".into())).unwrap();
+        assert!(matches!(rx.recv().await, Some(Command::Steer(text, Some(301))) if text == "first follow-up"));
+        tx.send(Event::Commentary("First follow-up received.".into())).unwrap();
+        assert!(matches!(rx.recv().await, Some(Command::Steer(text, Some(303))) if text == "second follow-up"));
+        tx.send(Event::Answer("First result".into())).unwrap();
+        Ok(())
+    });
+    ui.message("100", "101", "first task").await?;
+    tokio::time::timeout(Duration::from_secs(5), editing).await??;
+
+    // Keep the first PATCH blocked until both threads have delivered output.
+    ui.script(|mut rx, tx| async move {
+        assert!(matches!(rx.recv().await, Some(Command::Steer(text, Some(302))) if text == "other follow-up"));
+        tx.send(Event::Answer("Other result".into())).unwrap();
+        Ok(())
+    });
+    ui.message("200", "201", "other task").await?;
+    ui.message("100", "301", "first follow-up").await?;
+    ui.message("200", "302", "other follow-up").await?;
+    ui.until(|| !ui.app.live.lock().unwrap().contains_key("200"))
+        .await;
+    assert_eq!(ui.app.store.last("200")?, "Other result");
+    assert!(ui.posts().iter().any(|(route, body)| {
+        route == "POST channels/200/messages"
+            && body["content"]
+                .as_str()
+                .is_some_and(|s| s.ends_with("Other result"))
+    }));
+    ui.message("100", "303", "second follow-up").await?;
+    ui.until(|| {
+        ui.posts().iter().any(|(route, body)| {
+            route == POST
+                && body["content"]
+                    .as_str()
+                    .is_some_and(|s| s.ends_with("First result"))
+        })
+    })
+    .await;
+    release.send(()).unwrap();
+    ui.idle().await;
+    assert_eq!(ui.app.store.last("100")?, "First result");
+    for tid in ["100", "200"] {
+        assert_eq!(ui.app.store.pending(tid)?, 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn stopping_one_active_thread_keeps_other_thread_steerable() -> Result<()> {
+    let ui = Ui::pair()?;
+    ui.script(|mut rx, tx| async move {
+        assert!(matches!(rx.recv().await, Some(Command::Stop)));
+        tx.send(Event::Stopped).unwrap();
+        Ok(())
+    });
+    ui.message("100", "101", "stop me").await?;
+    ui.until(|| ui.mock().script.lock().unwrap().is_none())
+        .await;
+    ui.script(|mut rx, tx| async move {
+        assert!(
+            matches!(rx.recv().await, Some(Command::Steer(text, Some(202))) if text == "keep going")
+        );
+        tx.send(Event::Answer("Still working".into())).unwrap();
+        Ok(())
+    });
+    ui.message("200", "201", "keep me").await?;
+    ui.until(|| ui.mock().script.lock().unwrap().is_none())
+        .await;
+    for tid in ["100", "200"] {
+        ui.app.store.enqueue(tid, "queued")?;
+    }
+    ui.click(1, 0, true).await?;
+    ui.until(|| !ui.app.live.lock().unwrap().contains_key("100"))
+        .await;
+    assert_eq!(ui.state(), "Stopped");
+    assert_eq!(ui.app.store.pending("100")?, 0);
+    assert_eq!(ui.app.store.pending("200")?, 1);
+    assert!(ui.app.live.lock().unwrap().contains_key("200"));
+    ui.message("200", "202", "keep going").await?;
+    ui.idle().await;
+    assert_eq!(ui.app.store.last("200")?, "Still working");
+    assert_eq!(ui.app.store.pending("200")?, 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn revoked_channel_cannot_use_warm_delivery_path() -> Result<()> {
     let ui = Ui::new("codex", "read", None)?;

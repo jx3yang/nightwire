@@ -18,7 +18,7 @@ fn fixture() -> (tempfile::TempDir, Store) {
  CREATE TABLE codex_full_host(owner TEXT,guild TEXT,channel TEXT,tid TEXT,enabled INTEGER);
  CREATE TABLE discord_cursor(tid TEXT PRIMARY KEY,guild TEXT,channel TEXT,last_id INTEGER);
  CREATE TABLE discord_receipts(tid TEXT,mid INTEGER,PRIMARY KEY(tid,mid));
- CREATE TABLE backlog(tid TEXT);
+ CREATE TABLE backlog(seq INTEGER PRIMARY KEY,tid TEXT,guild TEXT,channel TEXT,interactive INTEGER,prompt TEXT,image BLOB);
  CREATE TABLE schedules(tid TEXT,due INTEGER,remaining INTEGER);
  CREATE TABLE activity(tid TEXT PRIMARY KEY,state TEXT,updated INTEGER);
  CREATE TABLE events(tid TEXT,outcome TEXT,stamp INTEGER);
@@ -101,7 +101,7 @@ fn permissions() {
     db.execute_batch("UPDATE codex_modes SET mode='ask'")
         .unwrap();
     assert!(access().is_err());
-    db.execute_batch("UPDATE codex_modes SET mode='write';INSERT INTO backlog VALUES('101')")
+    db.execute_batch("UPDATE codex_modes SET mode='write';INSERT INTO backlog(tid) VALUES('101')")
         .unwrap();
     assert!(access().is_err());
 }
@@ -196,6 +196,7 @@ fn test_app(s: Store, dir: &std::path::Path, tid: &str, tx: UnboundedSender<Comm
         decisions: Default::default(),
         choices: Default::default(),
         draining: AtomicBool::new(false),
+        launches: Default::default(),
         shutdown: tokio::sync::Notify::new(),
         api: Discord {
             channels: Default::default(),
@@ -213,6 +214,99 @@ fn test_app(s: Store, dir: &std::path::Path, tid: &str, tx: UnboundedSender<Comm
 
 mod ui;
 pub(crate) use ui::MockDiscord;
+
+#[tokio::test]
+async fn history_checkpoints_once_and_stops_before_unseen_live_input() -> Result<()> {
+    let (dir, s) = fixture();
+    s.bind_agent("codex", "100", dir.path(), None, ("read", true), None)?;
+    let db = s.db()?;
+    db.execute_batch(
+        "UPDATE discord_cursor SET last_id=100;
+        CREATE TABLE checkpoints(mid INTEGER);
+        CREATE TRIGGER checkpoint AFTER UPDATE ON discord_cursor BEGIN
+        INSERT INTO checkpoints VALUES(NEW.last_id); END;
+        INSERT INTO discord_receipts VALUES('100',201),('100',203);",
+    )?;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let app = Arc::new(test_app(s, dir.path(), "100", tx));
+    let page = (101..=200)
+        .rev()
+        .map(|id| json!({"channel_id":"100","id":id.to_string()}))
+        .collect();
+    assert_eq!(
+        recovery::process_page(&app, "100", 100, Value::Array(page)).await?,
+        0
+    );
+    let owner_page = Value::Array((201..=203).rev().map(|id|json!({"channel_id":"100","id":id.to_string(),"type":0,"author":{"id":app.store.owner},"content":"old input"})).collect());
+    assert_eq!(
+        recovery::process_page(&app, "100", 200, owner_page.clone()).await?,
+        0
+    );
+    assert_eq!(
+        recovery::process_page(&app, "100", 201, owner_page).await?,
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT group_concat(mid) FROM checkpoints", [], |r| r
+            .get::<_, String>(0))?,
+        "200,201"
+    );
+    assert_eq!(
+        db.query_row("SELECT group_concat(mid) FROM discord_receipts", [], |r| {
+            r.get::<_, String>(0)
+        })?,
+        "203"
+    );
+    assert!(rx.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn drain_preserves_active_steering_without_starting_idle_work() -> Result<()> {
+    let (dir, s) = fixture();
+    let sid = "00000000-0000-0000-0000-000000000001";
+    s.bind_agent("codex", "100", dir.path(), Some(sid), ("read", true), None)?;
+    s.bind_agent("codex", "101", dir.path(), None, ("read", true), None)?;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let app = Arc::new(test_app(s, dir.path(), "100", tx));
+    let v = json!({"application_id":"app","id":"test","token":"dummy"});
+    let launch = app.launches.read().await;
+    let maintenance = app.maintain(&v, "100", "local");
+    tokio::pin!(maintenance);
+    assert!(futures_util::poll!(&mut maintenance).is_pending());
+    assert!(!app.draining.load(Ordering::Acquire));
+    drop(launch);
+    maintenance.await?;
+    assert!(app.draining.load(Ordering::Acquire));
+    assert!(!app.control.join("request.json").exists());
+    let ask = json!({"data":{"options":[{"name":"prompt","value":"new task"},{"name":"write","value":false}]}});
+    assert!(app.launch(&ask, "ask").await?.contains("Maintenance"));
+    let resume = json!({"data":{"options":[{"name":"session","value":sid}]}});
+    assert!(app.launch(&resume, "resume").await?.contains("<#100>"));
+    let msg = json!({"channel_id":"100","author":{"id":app.store.owner},"guild_id":app.store.guild,"id":"150","type":0,"content":"steer"});
+    app.clone().handle("MESSAGE_CREATE", &msg).await?;
+    assert!(matches!(rx.try_recv(),Ok(Command::Steer(text,Some(150))) if text=="steer"));
+    for tid in ["100", "101"] {
+        app.store.enqueue(tid, "queued")?;
+    }
+    let flush = json!({"data":{"options":[{"name":"flush","value":true}]}});
+    assert!(
+        queue::handle(&app, &flush, "101")
+            .await?
+            .contains("Maintenance")
+    );
+    assert_eq!(app.store.queued("101")?, 1);
+    assert!(
+        queue::handle(&app, &flush, "100")
+            .await?
+            .contains("1 follow-up")
+    );
+    assert!(matches!(rx.try_recv(),Ok(Command::Steer(text,None)) if text=="queued"));
+    app.live.lock().unwrap().remove("100");
+    tokio::time::timeout(Duration::from_secs(5), app.shutdown.notified()).await?;
+    assert!(app.control.join("request.json").exists());
+    Ok(())
+}
 #[test]
 fn notification_modes_match_legacy_profiles() -> Result<()> {
     let (dir, s) = fixture();

@@ -10,6 +10,17 @@ The old task definition and first legacy state backup are under `runtime/task.be
 
 ## Routine operation
 
+### Activating a local build with other sessions
+
+1. Check `/health`, `/board inbox:True` and the affected threads’ `/queue`. Note the current release. Finish decisions and active turns, including the one preparing the change. Choose a gap between scheduled jobs.
+2. Once idle, use `/update source:local` from the command channel. Check the working tree first because local edits are included. Avoid force restart. Wait for the online notice before sending work. The currently running build controls the drain.
+3. Check the release in `/health`, run `/recover`, then inspect the board and queues again. Review held messages before resuming. Use `/resend` for a missing saved answer. For a live smoke test, steer a test turn while a second thread is busy and confirm each receipt and Stop button stays in its own thread.
+4. If activation was skipped, verify the original release is online before retrying. If a promoted worker regresses, wait for idle and use `/rollback`. Check the release and inbox again.
+
+During a drain on builds with the launch gate, existing turns still accept steering and `/queue flush:True` after any pending decision. New thread creation waits for maintenance to finish or returns a maintenance notice. The offline build and test phase cannot accept live steering. A trial worker rehearses inbox activation in a rolled-back transaction before signaling readiness. This checks recovery logic but cannot guarantee a later disk write will succeed.
+
+### Commands
+
 - Use `/health` for worker and supervisor labels, memory, latency and queue counts. `/recover` checks Discord history. Review interrupted work before explicitly resuming a queue.
 - `/restart` waits for work to finish. The force option interrupts running work. `/update` fetches GitHub main. `/update source:local` includes local source edits. The supervisor builds and tests while the bot is offline. Wait for the online message.
 - `/rollback` changes code. It cannot undo agent edits or database writes. A new supervisor executable is picked up at the next service start.
