@@ -476,6 +476,9 @@ async fn thread(app: &Arc<App>, tid: String) -> Result<usize> {
     app.api.check(s, &tid).await?;
     if !active(app, &tid) && s.queued(&tid)? > 0 {
         let _guard = app.recovery.lock(&tid).await;
+        let Ok(_launch) = app.launches.try_read() else {
+            return Ok(0);
+        };
         if !active(app, &tid)
             && !app.draining.load(Ordering::Acquire)
             && let Some(prompt) = take_auto(s, &tid)?
@@ -515,6 +518,9 @@ pub(super) async fn process_page(
         }
         if owner(&message, s) {
             let _guard = app.recovery.lock(tid).await;
+            let Ok(_launch) = app.launches.try_read() else {
+                break;
+            };
             // Stop before the first unseen owner message during a live turn.
             if active(app, tid) && unseen(&s.db()?, s, tid, mid)? {
                 break;

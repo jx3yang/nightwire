@@ -17,7 +17,7 @@ The old task definition and first legacy state backup are under `runtime/task.be
 3. Check the release in `/health`, run `/recover`, then inspect the board and queues again. Review held messages before resuming. Use `/resend` for a missing saved answer. For a live smoke test, steer a test turn while a second thread is busy and confirm each receipt and Stop button stays in its own thread.
 4. If activation was skipped, verify the original release is online before retrying. If a promoted worker regresses, wait for idle and use `/rollback`. Check the release and inbox again.
 
-During a drain on builds with the launch gate, existing turns still accept steering and `/queue flush:True` after any pending decision. New thread creation waits for maintenance to finish or returns a maintenance notice. The offline build and test phase cannot accept live steering. A trial worker rehearses inbox activation in a rolled-back transaction before signaling readiness. This checks recovery logic but cannot guarantee a later disk write will succeed.
+Both update sources wait for idle. While an update is queued, keep starting turns, creating threads and steering. Automatic follow-ups run before the update. A continuous stream of work can postpone it indefinitely. A second request leaves the first one in place. Once “Maintenance starting” appears, wait for the online notice. Restart and rollback still close admission immediately. The offline build and test phase cannot accept live steering. A trial worker rehearses inbox activation in a rolled-back transaction before signaling readiness. This checks recovery logic but cannot guarantee a later disk write will succeed.
 
 ### Commands
 

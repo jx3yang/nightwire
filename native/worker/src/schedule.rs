@@ -265,6 +265,9 @@ async fn thread(app: &Arc<App>, tid: &str, scheduled: bool, now: i64) -> Result<
         .api
         .api(Method::GET, &format!("channels/{tid}"), Value::Null)
         .await?;
+    let Ok(_launch) = app.launches.try_read() else {
+        return Ok(());
+    };
     if app.draining.load(Ordering::Acquire) || info["thread_metadata"]["locked"] != false {
         return Ok(());
     }

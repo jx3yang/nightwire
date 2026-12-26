@@ -196,6 +196,7 @@ fn test_app(s: Store, dir: &std::path::Path, tid: &str, tx: UnboundedSender<Comm
         decisions: Default::default(),
         choices: Default::default(),
         draining: AtomicBool::new(false),
+        maintenance_pending: AtomicBool::new(false),
         launches: Default::default(),
         shutdown: tokio::sync::Notify::new(),
         api: Discord {
@@ -271,7 +272,7 @@ async fn drain_preserves_active_steering_without_starting_idle_work() -> Result<
     let app = Arc::new(test_app(s, dir.path(), "100", tx));
     let v = json!({"application_id":"app","id":"test","token":"dummy"});
     let launch = app.launches.read().await;
-    let maintenance = app.maintain(&v, "100", "local");
+    let maintenance = app.maintain(&v, "100", "restart");
     tokio::pin!(maintenance);
     assert!(futures_util::poll!(&mut maintenance).is_pending());
     assert!(!app.draining.load(Ordering::Acquire));

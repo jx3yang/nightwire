@@ -42,30 +42,40 @@ impl App {
                 "No previous release"
             )
         }
-        let active = {
+        if self.maintenance_pending.swap(true, Ordering::AcqRel) {
+            return self
+                .respond(
+                    v,
+                    "Maintenance is already pending. The original request is unchanged.".into(),
+                )
+                .await;
+        }
+        let message = if matches!(action, "local" | "update") {
+            "Update queued. Keep sending work. Maintenance starts when all turns finish.".to_owned()
+        } else {
             let _launches = self.launches.write().await;
             let live = self.live.lock().unwrap();
-            ensure!(
-                !self.draining.swap(true, Ordering::AcqRel),
-                "Already draining"
-            );
+            self.draining.store(true, Ordering::Release);
             if action == "restart" && option(v, "force") == true {
                 for tx in live.values() {
                     let _ = tx.send(Command::Stop);
                 }
             }
-            live.len()
+            format!(
+                "Rust worker · {action} requested. Waiting for {} active turn(s). Watch for the online notice.",
+                live.len()
+            )
         };
-        let result=self.respond(v,format!("Rust worker · {action} requested. Waiting for {active} active turn(s). Watch for the online notice.")).await;
+        let result = self.respond(v, message).await;
         if result.is_err() {
-            self.draining.store(false, Ordering::Release);
+            self.cancel_maintenance();
             return result;
         }
         let app = self.clone();
         let channel = tid.to_owned();
         tokio::spawn(async move {
             if app.drain(request, &channel).await.is_err() {
-                app.draining.store(false, Ordering::Release);
+                app.cancel_maintenance();
                 let _ = app
                     .api
                     .send(
@@ -82,20 +92,33 @@ impl App {
 
     pub async fn ship(&self, tid: &str) -> Result<()> {
         let request = handoff(&self.store, tid, "local")?;
-        {
-            let _launches = self.launches.write().await;
-            let _live = self.live.lock().unwrap();
-            ensure!(!self.draining.swap(true, Ordering::AcqRel));
-        }
+        ensure!(!self.maintenance_pending.swap(true, Ordering::AcqRel));
         if let Err(e) = self.drain(request, tid).await {
-            self.draining.store(false, Ordering::Release);
+            self.cancel_maintenance();
             return Err(e);
         }
         Ok(())
     }
+    fn cancel_maintenance(&self) {
+        self.draining.store(false, Ordering::Release);
+        self.maintenance_pending.store(false, Ordering::Release);
+    }
+    fn begin_when_idle(&self) -> bool {
+        // Never queue a writer ahead of new work. Commit to the handoff
+        // under the same lock submit_inner uses to register a turn.
+        let live = self.live.lock().unwrap();
+        if !live.is_empty() {
+            return false;
+        }
+        let Ok(_gate) = self.launches.try_write() else {
+            return false;
+        };
+        self.draining.store(true, Ordering::Release);
+        true
+    }
     async fn drain(&self, request: Value, tid: &str) -> Result<()> {
         let started = epoch();
-        while !self.live.lock().unwrap().is_empty() {
+        while !self.begin_when_idle() {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         self.api

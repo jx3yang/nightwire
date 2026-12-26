@@ -44,9 +44,10 @@ struct App {
     decisions: workflow::Decisions,
     choices: workflow::Choices,
     draining: AtomicBool,
+    maintenance_pending: AtomicBool,
     // New Discord threads may be created concurrently. Maintenance waits for
     // their bindings and initial submissions, without gating live steering.
-    launches: tokio::sync::RwLock<()>,
+    launches: Arc<tokio::sync::RwLock<()>>,
     control: PathBuf,
     shutdown: tokio::sync::Notify,
     recovery: recovery::Recovery,
@@ -222,6 +223,8 @@ impl App {
                 card.state
             };
             let _ = recovery::finish(&app.store, &tid, outcome);
+            // Cover the gap between removing a turn and starting its queued successor.
+            let continuation = app.launches.try_read().ok();
             let followup_files = {
                 let mut live = app.live.lock().unwrap();
                 live.remove(&tid);
@@ -231,6 +234,7 @@ impl App {
                 tokio::task::spawn_blocking(move || drop((images, followup_files)));
             }
             if ship && matches!(result, Ok(true)) {
+                drop(continuation);
                 let _ = app.ship(&tid).await;
             } else if matches!(result, Ok(true)) {
                 let _ = queue::advance(&app, &tid).await;
@@ -556,7 +560,9 @@ impl App {
             }
             commands::clip(&format!("{title} · {topic}"), 100)
         };
-        let _launch = self.launches.read().await;
+        let Ok(_launch) = self.launches.try_read() else {
+            return Ok(WAIT.into());
+        };
         if self.draining.load(Ordering::Acquire) {
             return Ok(WAIT.into());
         }
@@ -824,6 +830,7 @@ async fn serve(config: PathBuf) -> Result<()> {
         decisions: Default::default(),
         choices: Default::default(),
         draining: AtomicBool::new(false),
+        maintenance_pending: AtomicBool::new(false),
         launches: Default::default(),
         shutdown: tokio::sync::Notify::new(),
         api,
@@ -912,7 +919,10 @@ async fn serve(config: PathBuf) -> Result<()> {
                     continue;
                 }
                 let a = app.clone();
+                // Include queued intake and downloads in the update's idle check.
+                let intake = app.launches.clone().try_read_owned().ok();
                 inbox.dispatch(tid.into(), async move {
+                    let _intake = intake;
                     if a.handle("MESSAGE_CREATE", &d).await.is_err() {
                         log_event("Message handling failed");
                     }
@@ -932,7 +942,13 @@ async fn serve(config: PathBuf) -> Result<()> {
             }
             Some("INTERACTION_CREATE") if ready => {
                 let a = app.clone();
+                let intake = if maintenance::action(&d).is_none() {
+                    app.launches.clone().try_read_owned().ok()
+                } else {
+                    None
+                };
                 tokio::spawn(async move {
+                    let _intake = intake;
                     if a.handle("INTERACTION_CREATE", &d).await.is_err() {
                         log_event("Interaction failed");
                     }

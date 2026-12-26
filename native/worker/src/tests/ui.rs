@@ -842,6 +842,65 @@ async fn scheduled_notices_are_silent_and_not_duplicated() -> Result<()> {
     Ok(())
 }
 #[tokio::test]
+async fn pending_update_accepts_more_turns_and_waits_for_intake() -> Result<()> {
+    let ui = Ui::pair()?;
+    let (finish, wait) = tokio::sync::oneshot::channel();
+    ui.script(|_, tx| async move {
+        wait.await.unwrap();
+        tx.send(Event::Answer("first".into())).unwrap();
+        Ok(())
+    });
+    ui.message("100", "101", "first").await?;
+    ui.until(|| ui.mock().script.lock().unwrap().is_none())
+        .await;
+    ui.slash("update").await?;
+    ui.app.maintain(&ui.interaction(), "100", "local").await?;
+    assert!(ui.app.maintenance_pending.load(Ordering::Acquire));
+    assert!(!ui.app.draining.load(Ordering::Acquire));
+    ui.script(|mut rx, tx| async move {
+        assert!(matches!(rx.recv().await,Some(Command::Steer(text,_)) if text=="steer"));
+        tx.send(Event::Answer("second".into())).unwrap();
+        Ok(())
+    });
+    ui.message("200", "201", "new work").await?;
+    assert_eq!(ui.app.live.lock().unwrap().len(), 2);
+    finish.send(()).unwrap();
+    ui.until(|| !ui.app.live.lock().unwrap().contains_key("100"))
+        .await;
+    ui.until(|| ui.mock().script.lock().unwrap().is_none())
+        .await;
+    let queued = json!({"data":{"options":[{"name":"prompt","value":"queued successor"}]}});
+    queue::handle(&ui.app, &queued, "200").await?;
+    let (complete, wait) = tokio::sync::oneshot::channel();
+    ui.script(|_, tx| async move {
+        wait.await.unwrap();
+        tx.send(Event::Answer("successor".into())).unwrap();
+        Ok(())
+    });
+    ui.message("200", "202", "steer").await?;
+    ui.until(|| ui.mock().script.lock().unwrap().is_none())
+        .await;
+    assert_eq!(ui.app.store.last("200")?, "second");
+    let intake = ui.app.launches.read().await;
+    complete.send(()).unwrap();
+    ui.idle().await;
+    assert_eq!(ui.app.store.last("200")?, "successor");
+    let path = ui.app.control.join("request.json");
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert!(!path.exists());
+    assert!(!ui.app.draining.load(Ordering::Acquire));
+    drop(intake);
+    tokio::time::timeout(Duration::from_secs(5), ui.app.shutdown.notified()).await?;
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(path)?)?["action"],
+        "update"
+    );
+    assert!(ui.app.draining.load(Ordering::Acquire));
+    assert!(ui.start().is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn update_posts_drain_and_rollback_notices_in_a_disposable_profile() -> Result<()> {
     let ui = Ui::new("codex", "read", None)?;
     ui.slash("update").await?;
