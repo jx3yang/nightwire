@@ -4,7 +4,7 @@ The Windows logon task starts a [supervisor](supervisor/README.md) that owns the
 
 - `worker/src/main.rs` handles Discord dispatch, per-thread sequencing and active turns.
 - `worker/src/service.rs`, `setup.rs`, `schema.sql` and `commands.json` handle setup, the scheduled task, SQLite and guild command registration.
-- `agent` speaks Codex app-server JSON over stdio. `worker/src/claude.rs` streams the Claude CLI. The Koji adapter runs its isolated bridge only during a Koji turn.
+- `agent` speaks Codex app-server JSON over stdio. `worker/src/claude.rs` streams the Claude CLI. `worker/src/koji.rs` launches `koji-code.exe bridge` for a single turn with JSONL on stdin and stdout.
 - `worker/src/providers.rs` reads Claude metadata and local Koji DPAPI checkpoints. `history.rs` handles Codex session discovery and writer locks.
 - `worker/src/output` handles local rendering, attachments and loopback HTTP previews. `admin` implements settings, optional native voice transcription and account tools.
 - `jobs` tracks child processes and terminates descendants on cancellation or abrupt exit.

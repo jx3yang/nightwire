@@ -538,7 +538,9 @@ impl App {
             None => s.default_mode()?,
         };
         ensure!(matches!(mode.as_str(), "ask" | "read" | "write"));
-        ensure!(agent != "koji" || koji::installed());
+        if agent == "koji" && !koji::installed() {
+            return Ok(koji::MISSING.into());
+        }
         ensure!(agent != "claude" || claude::installed());
         let title = thread_title(&agent, strategy, &cwd);
         let name = if let Some(name) = option(v, "name").as_str() {

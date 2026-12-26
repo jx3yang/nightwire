@@ -1,4 +1,3 @@
-//! Koji itself runs in Python. Keep that interpreter scoped to one turn.
 use anyhow::{Context, Result, bail, ensure};
 use nightwire_agent::{Access, Command, Event, Request};
 use nightwire_jobs::{Job, SPAWN_FLAGS};
@@ -14,32 +13,23 @@ use tokio::{
     sync::mpsc::{UnboundedReceiver, UnboundedSender},
 };
 
-const CHECKOUT: &str = r"C:\Projects\koji-code";
+// Native JSONL transport. Never dispatch through the Python root launcher.
+pub const EXE: &str = r"C:\Projects\koji-code\rust\target\release\koji-code.exe";
 
 pub fn installed() -> bool {
-    Path::new(CHECKOUT).join("koji/agent.py").is_file()
+    Path::new(EXE).is_file()
 }
+pub const MISSING: &str = "Koji’s Rust executable is missing. Build koji-code from its rust directory with `cargo build --locked --release`.";
 
+fn bridge() -> Process {
+    let mut cmd = Process::new(EXE);
+    cmd.arg("bridge");
+    cmd
+}
 fn valid(s: &str) -> bool {
     s.len() == 32
         && s.bytes()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-}
-
-pub(crate) fn release() -> Result<PathBuf> {
-    [
-        env::current_dir().ok(),
-        env::var_os("NIGHTWIRE_SOURCE").map(PathBuf::from),
-        #[cfg(test)]
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(|p| p.parent())
-            .map(PathBuf::from),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|p| p.is_absolute() && p.join("nightwire/koji_bridge.py").is_file())
-    .context("Nightwire release missing")
 }
 
 pub(super) fn paths() -> Vec<PathBuf> {
@@ -228,19 +218,8 @@ async fn converse(
     events: UnboundedSender<Event>,
 ) -> Result<()> {
     ensure!(installed() && req.session.as_deref().is_none_or(valid));
-    let root = release()?;
-    let mut cmd = Process::new(
-        paths()
-            .iter()
-            .map(|d| d.join("python.exe"))
-            .find(|p| p.is_file())
-            .context("Koji needs Python")?,
-    );
-    cmd.args(["-I", "-B", "-S", "-X", "utf8"])
-        .arg(root.join("nightwire/koji_bridge.py"))
-        .arg(CHECKOUT);
     let data = payload(&req)?;
-    let mut pipe = Pipe::spawn(cmd, &req, commands, events)?;
+    let mut pipe = Pipe::spawn(bridge(), &req, commands, events)?;
     pipe.send(data).await?;
     let mut current = None;
     while let Some(v) = pipe.next().await? {
@@ -298,8 +277,11 @@ pub async fn run(
     commands: UnboundedReceiver<Command>,
     events: UnboundedSender<Event>,
 ) -> Result<(), String> {
+    if !installed() {
+        return Err(MISSING.into());
+    }
     converse(req, commands, events).await.map_err(|_| {
-        "Koji failed. Check the checkout, checkpoint, credentials and Git Bash.".into()
+        "Koji failed. Check the Rust executable, checkpoint, credentials and Git Bash.".into()
     })
 }
 
@@ -329,6 +311,37 @@ mod tests {
             assert_eq!(p[key], true);
         }
         assert_eq!(p["windows_access"], false);
+    }
+
+    #[tokio::test]
+    async fn native_bridge_validates_session_before_api_access() -> Result<()> {
+        let cmd = bridge();
+        assert_eq!(cmd.as_std().get_program(), EXE);
+        assert_eq!(cmd.as_std().get_args().collect::<Vec<_>>(), ["bridge"]);
+        if !installed() {
+            return Ok(());
+        }
+        let cwd = tempfile::tempdir()?;
+        let req = Request {
+            cwd: cwd.path().to_owned(),
+            session: Some("invalid".into()),
+            prompt: "offline probe".into(),
+            model: None,
+            effort: None,
+            images: vec![],
+            access: Access::FullHost,
+        };
+        let (_input, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _events) = tokio::sync::mpsc::unbounded_channel();
+        let mut pipe = Pipe::spawn(cmd, &req, rx, tx)?;
+        pipe.send(payload(&req)?).await?;
+        pipe.shutdown_input().await?;
+        assert_eq!(
+            pipe.next().await?,
+            Some(json!({"type":"error","reason":"session"}))
+        );
+        assert!(!pipe.child.wait().await?.success());
+        Ok(())
     }
 
     #[tokio::test]

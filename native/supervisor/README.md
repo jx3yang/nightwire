@@ -4,7 +4,7 @@ Nightwire uses a Windows logon task, a Rust supervisor and an independent Rust D
 
 ## Installation
 
-Use the main Windows installer for normal deployment. The low-level command below requires an existing private profile and a stopped service. The package directory must contain `nightwire.exe`, `nightwire-supervisor.exe` and `nightwire/koji_bridge.py`. The Koji bridge is copied as data. Building, verifying, installing and supervising a release require no Python runtime.
+Use the main Windows installer for normal deployment. The low-level command below requires an existing private profile and a stopped service. The package directory needs only `nightwire.exe` and `nightwire-supervisor.exe`. The checkout retains an empty `nightwire/koji_bridge.py` for old updaters. Delegated supervisors create an empty compatibility marker for fixed launchers that verify three files. Rollback still checks all hashes in older releases.
 
 ~~~powershell
 $cfg = Join-Path $env:LOCALAPPDATA 'Nightwire\config.toml'
@@ -16,7 +16,7 @@ The launcher should be outside the Cargo target directory. Installation writes a
 
 ## Updates
 
-The scheduled task runs the same supervisor command without `--install`. A local update copies the working tree’s native build inputs and Koji bridge into a temporary directory. A GitHub update validates the official origin, checks that release inputs are clean, fetches main, and rejects non-fast-forward history against local HEAD and the previous tracking ref. It reads Git objects without replacing checkout files. Both paths build and test the locked workspace, reuse the checkout’s Cargo cache, recheck source bytes, and publish only the worker, supervisor, bridge and SHA-256 manifest. The fixed launcher forwards to the verified supervisor from the current release at the next service start if the binary changed.
+The scheduled task runs the same supervisor command without `--install`. A local update copies the working tree’s native build inputs into a temporary directory. A GitHub update validates the official origin, checks that release inputs are clean, fetches main, and rejects non-fast-forward history against local HEAD and the previous tracking ref. It reads Git objects without replacing checkout files. Both paths build and test the locked workspace, reuse the checkout’s Cargo cache, recheck source bytes, and publish only the worker, supervisor and SHA-256 manifest. The fixed launcher forwards to the verified supervisor from the current release at the next service start if the binary changed.
 
 For a standalone rehearsal pass `--stage local` or `--stage remote` instead of `--install`, using a disposable config path. This stages a release without changing the active release pointer or connecting to Discord. A remote rehearsal updates the tracking ref. The log is `runtime/supervisor-native.log` beside that config.
 

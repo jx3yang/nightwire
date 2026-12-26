@@ -33,9 +33,7 @@ fn release_validation_and_atomic_pending_state() {
         config: dir.join("config.toml"),
     };
     package(dir);
-    let previous = app
-        .publish("old", dir, &dir.join("nightwire/koji_bridge.py"))
-        .unwrap();
+    let previous = app.publish("old", dir).unwrap();
     let mut state = json!({"current":"new","previous":previous,"history":{}});
     let (name, notice) = app
         .prepare(&mut state, json!({"action":"rollback"}))
@@ -80,12 +78,7 @@ fn native_lifecycle() {
     assert!(!dir.join("runtime/state.json").exists());
 }
 fn package(dir: &Path) {
-    fs::create_dir_all(dir.join("nightwire")).unwrap();
-    for f in [
-        "nightwire.exe",
-        "nightwire-supervisor.exe",
-        "nightwire/koji_bridge.py",
-    ] {
+    for f in ["nightwire.exe", "nightwire-supervisor.exe"] {
         fs::write(dir.join(f), f).unwrap();
     }
 }
@@ -127,8 +120,7 @@ fn build_uses_a_locked_snapshot_and_keeps_failed_tests_out_of_releases() -> io::
         worker: None,
     };
     fs::create_dir(&app.runtime)?;
-    fs::create_dir(dir.join("nightwire"))?;
-    fs::write(dir.join("nightwire/koji_bridge.py"), b"fixture")?;
+
     let native = dir.join("native");
     fs::create_dir_all(native.join("worker/src"))?;
     fs::write(

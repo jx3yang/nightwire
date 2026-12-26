@@ -130,11 +130,6 @@ fn package(source: &Path, config: &Path, runtime: &Path, worker: &Path) -> Resul
     let tmp = tempfile::tempdir_in(runtime)?;
     fs::copy(worker, tmp.path().join("nightwire.exe"))?;
     fs::copy(&exe, tmp.path().join("nightwire-supervisor.exe"))?;
-    fs::create_dir(tmp.path().join("nightwire"))?;
-    fs::write(
-        tmp.path().join("nightwire/koji_bridge.py"),
-        include_bytes!("../../../nightwire/koji_bridge.py"),
-    )?;
     ensure!(
         Process::new(&exe)
             .arg("--source")

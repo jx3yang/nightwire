@@ -8,8 +8,7 @@ use std::path::Component;
 const WORKER: &str = "nightwire.exe";
 const SUPERVISOR: &str = "nightwire-supervisor.exe";
 const BRIDGE: &str = "nightwire/koji_bridge.py";
-const FILES: [&str; 3] = [WORKER, SUPERVISOR, BRIDGE];
-const SCOPES: [&str; 2] = ["native", BRIDGE];
+const FILES: [&str; 2] = [WORKER, SUPERVISOR];
 
 fn check(path: &Path, dir: bool) -> io::Result<()> {
     let m = fs::symlink_metadata(path)?;
@@ -26,17 +25,19 @@ fn sha(path: &Path) -> io::Result<String> {
 }
 fn manifest(root: &Path) -> io::Result<Value> {
     check(root, true)?;
-    check(&root.join("nightwire"), true)?;
+
     let mut hashes = json!({});
     for f in FILES {
         hashes[f] = json!(sha(&root.join(f))?);
     }
+    // Verify old three-file manifests on rollback, including the original bridge.
+    if root.join("nightwire").try_exists()? {
+        check(&root.join("nightwire"), true)?;
+        hashes[BRIDGE] = json!(sha(&root.join(BRIDGE))?);
+    }
     Ok(hashes)
 }
 fn selected(s: &str) -> bool {
-    if s == BRIDGE {
-        return true;
-    }
     let Some(relative) = s.strip_prefix("native/") else {
         return false;
     };
@@ -124,7 +125,7 @@ impl App {
         Ok(root)
     }
 
-    pub(super) fn publish(&self, label: &str, bin: &Path, bridge: &Path) -> io::Result<Value> {
+    pub(super) fn publish(&self, label: &str, bin: &Path) -> io::Result<Value> {
         let releases = self.runtime.join("releases");
         fs::create_dir_all(&releases)?;
         check(&releases, true)?;
@@ -132,13 +133,14 @@ impl App {
         let unique = stage.path().file_name().unwrap().to_string_lossy();
         let name = format!("{label}-{}", unique.trim_start_matches(".stage-"));
         let root = stage.path();
-        fs::create_dir(root.join("nightwire"))?;
+        // A legacy fixed launcher checks for this path before delegating.
+        // Only delegated supervisors need the zero-byte compatibility marker.
+        if env::var_os("NIGHTWIRE_DELEGATED").is_some() {
+            fs::create_dir(root.join("nightwire"))?;
+            File::create(root.join(BRIDGE))?;
+        }
         for file in FILES {
-            let src = if file == BRIDGE {
-                bridge.to_owned()
-            } else {
-                bin.join(file)
-            };
+            let src = bin.join(file);
             check(&src, false)?;
             fs::copy(src, root.join(file))?;
         }
@@ -176,12 +178,12 @@ impl App {
                 fs::copy(self.state_path(), backup)?;
             }
         }
-        let target = self.publish("installed", dir, &dir.join(BRIDGE))?;
+        let target = self.publish("installed", dir)?;
         self.release(&target)?;
         state["migrated_from"] = state["current"].clone();
         state["previous"] = match previous {
             Some(name) => name,
-            None => self.publish("baseline", dir, &dir.join(BRIDGE))?,
+            None => self.publish("baseline", dir)?,
         };
         state["current"] = target;
         state["pending"] = Value::Null;
@@ -232,8 +234,7 @@ impl App {
                 "--porcelain",
                 "--untracked-files=all",
                 "--",
-                SCOPES[0],
-                SCOPES[1],
+                "native",
             ])?
             .is_empty()
         {
@@ -276,7 +277,7 @@ impl App {
         if !object_id(id) {
             return Err(invalid());
         }
-        let records = self.git(&["ls-tree", "-rz", id, "--", SCOPES[0], SCOPES[1]], &[])?;
+        let records = self.git(&["ls-tree", "-rz", id, "--", "native"], &[])?;
         let mut wanted = vec![];
         let mut input = String::new();
         for entry in records.split(|b| *b == 0).filter(|s| !s.is_empty()) {
@@ -337,9 +338,7 @@ impl App {
             "local" => {
                 let mut files = BTreeMap::new();
                 local(&self.source, &self.source.join("native"), &mut files)?;
-                check(&self.source.join("nightwire"), true)?;
-                check(&self.source.join(BRIDGE), false)?;
-                files.insert(BRIDGE.into(), fs::read(self.source.join(BRIDGE))?);
+
                 (files, "local".to_owned())
             }
             _ => return Err(invalid()),
@@ -409,7 +408,7 @@ impl App {
                 return Err(invalid());
             }
         }
-        self.publish(&label, &binaries, &tmp.path().join(BRIDGE))
+        self.publish(&label, &binaries)
     }
 
     // Windows cannot replace a running image. At next startup the fixed
@@ -445,6 +444,21 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_rollback_still_checks_bridge_hash() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        for f in FILES {
+            fs::write(root.join(f), f)?;
+        }
+        assert!(manifest(root)?.get(BRIDGE).is_none());
+        fs::create_dir(root.join("nightwire"))?;
+        fs::write(root.join(BRIDGE), "legacy")?;
+        let old = manifest(root)?;
+        fs::write(root.join(BRIDGE), "")?;
+        assert_ne!(manifest(root)?, old);
+        Ok(())
+    }
     #[test]
     fn remote_and_path_validation() {
         assert!(official("https://github.com/jx3yang/nightwire.git"));
@@ -482,12 +496,12 @@ mod tests {
         app.git(&["add", "-f", "."], &[])?;
         let tree = text(app.git(&["write-tree"], &[])?)?;
         let files = app.tree(&tree)?;
-        assert_eq!(files.len(), 5);
+        assert_eq!(files.len(), 4);
         assert_eq!(files["native/worker/src/icon.png"], [0, 13, 10, 255]);
-        assert!(files.contains_key(BRIDGE));
+        assert!(!files.contains_key(BRIDGE));
         let mut local_files = BTreeMap::new();
         local(root, &root.join("native"), &mut local_files)?;
-        local_files.insert(BRIDGE.to_owned(), fs::read(root.join(BRIDGE))?);
+
         assert_eq!(files, local_files);
         Ok(())
     }

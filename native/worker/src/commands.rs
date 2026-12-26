@@ -190,7 +190,7 @@ fn release_session(
                             && sid.bytes().all(|c| c.is_ascii_hexdigit()))
                 );
                 let prefix = match a {
-                    "koji" => r"C:\Projects\koji-code\koji-code.cmd resume",
+                    "koji" => &format!("{} resume", koji::EXE),
                     "codex" => "codex resume",
                     _ => "claude --resume",
                 };

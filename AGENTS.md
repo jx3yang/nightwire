@@ -6,7 +6,7 @@ Work in the Windows checkout using native PowerShell. The running service uses a
 
 Nightwire should preserve the convenience and capabilities of running an agent in a terminal. Avoid additional prompts, setup steps, timeouts and wrappers. Keep the implementation simple. Start with native CLI behavior and the host environment. Never silently promote a read-only thread or remove an owner's approval setting.
 
-Maintain Nightwire in Rust. Only `nightwire/koji_bridge.py` may require Python, and only during Koji execution. Keep setup, builds, updates, renderers, tests, metadata lookup, diagnostics and the main service independent of it.
+Maintain Nightwire in Rust, including Koji integration. Use the native `koji-code.exe bridge` protocol. Keep `nightwire/koji_bridge.py` empty for older updaters that require its path. Never use it to launch an agent.
 
 ## Where to work
 
