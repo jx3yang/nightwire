@@ -16,6 +16,7 @@ use tokio::sync::Mutex;
 
 #[derive(Default)]
 pub struct Recovery {
+    deferred: std::sync::Mutex<std::collections::HashSet<String>>,
     scanning: Mutex<()>,
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
@@ -304,6 +305,15 @@ pub async fn incoming(app: &Arc<App>, message: &Value) -> Result<()> {
     let tid = field(message, "channel_id")?;
     // accept checks the scoped cursor under the thread lock.
     let _guard = app.recovery.lock(tid).await;
+    if app.draining.load(Ordering::Acquire) && !active(app, tid) {
+        // Discord is the durable inbox, including attachments. Do not mark
+        // delivery or move the history cursor until the next worker claims it.
+        let s = &app.store;
+        if owner(message, s) && unseen(&s.db()?, s, tid, field(message, "id")?.parse()?)? {
+            app.api.send(s,tid,"🛠️ Maintenance in progress. I’ll pick up your message from this thread when I’m back online. No need to resend.",false).await?;
+        }
+        return Ok(());
+    }
     accept(app, tid, message, false).await?;
     Ok(())
 }
@@ -523,6 +533,7 @@ pub(super) async fn process_page(
             };
             // Stop before the first unseen owner message during a live turn.
             if active(app, tid) && unseen(&s.db()?, s, tid, mid)? {
+                app.recovery.deferred.lock().unwrap().insert(tid.into());
                 break;
             }
             if accept(app, tid, &message, true).await? {
@@ -538,6 +549,16 @@ pub(super) async fn process_page(
         advance(s, tid, through)?;
     }
     Ok(count)
+}
+
+pub async fn resume_deferred(app: &Arc<App>, tid: &str) {
+    let deferred = {
+        let _guard = app.recovery.lock(tid).await;
+        app.recovery.deferred.lock().unwrap().remove(tid)
+    };
+    if deferred && thread(app, tid.to_owned()).await.is_err() {
+        crate::log_event("Deferred thread will retry on history scan");
+    }
 }
 
 pub async fn scan(app: &Arc<App>) -> Result<String> {

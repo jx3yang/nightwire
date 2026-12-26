@@ -12,6 +12,7 @@ type Script = Box<
 >;
 
 pub struct MockDiscord {
+    history: Mutex<Option<Value>>,
     pub stalled_edit: Mutex<
         Option<(
             tokio::sync::oneshot::Sender<()>,
@@ -29,6 +30,7 @@ pub struct MockDiscord {
 impl MockDiscord {
     pub fn new(s: &Store) -> Self {
         Self {
+            history: Default::default(),
             stalled_edit: Default::default(),
             gets: AtomicUsize::new(0),
             parent_public: AtomicBool::new(false),
@@ -41,6 +43,9 @@ impl MockDiscord {
     }
     pub fn reply(&self, method: &Method, path: &str, data: &Value) -> Result<Value> {
         if method == Method::GET {
+            if path.starts_with("channels/100/messages?after=") {
+                return Ok(self.history.lock().unwrap().clone().unwrap());
+            }
             self.gets.fetch_add(1, Ordering::Relaxed);
             if path == format!("channels/{}", self.parent) {
                 let deny = if self.parent_public.load(Ordering::Relaxed) {
@@ -841,6 +846,83 @@ async fn scheduled_notices_are_silent_and_not_duplicated() -> Result<()> {
     assert_eq!(s.last("100")?, "Scheduled result");
     Ok(())
 }
+#[tokio::test]
+async fn maintenance_acks_then_recovers_in_order_without_replay() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let dir = &ui.app.control;
+    fs::write(dir.join("listen-supported"), [])?;
+    ui.slash("update").await?;
+    ui.until(|| dir.join("prepare.json").exists()).await;
+    assert!(!dir.join("request.json").exists());
+    ui.slash("ask").await?;
+    let callback = &ui.posts().last().unwrap().1.clone();
+    assert_eq!(callback["data"]["flags"], 64);
+    assert!(
+        callback["data"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Retry this command")
+    );
+    let before = ui.posts().len();
+    ui.message("300", "301", "unbound thread").await?;
+    assert_eq!(ui.posts().len(), before);
+    ui.message("100", "101", "one").await?;
+    ui.message("100", "102", "two").await?;
+    assert_eq!(
+        ui.posts()
+            .iter()
+            .filter(|(_, v)| v["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("Maintenance in progress")))
+            .count(),
+        2
+    );
+    assert!(ui.app.live.lock().unwrap().is_empty());
+    assert_eq!(
+        ui.app
+            .store
+            .db()?
+            .query_row("SELECT count(*) FROM discord_receipts", [], |r| r
+                .get::<_, i64>(0))?,
+        0
+    );
+    let page = json!([{"id":"102","type":0,"channel_id":"100","author":{"id":ui.app.store.owner},"content":"two"},
+        {"id":"101","type":0,"channel_id":"100","author":{"id":ui.app.store.owner},"content":"one"}]);
+    *ui.mock().history.lock().unwrap() = Some(page.clone());
+    ui.app.draining.store(false, Ordering::Release);
+    let (finish, wait) = tokio::sync::oneshot::channel();
+    ui.script(|_, tx| async move {
+        wait.await.unwrap();
+        tx.send(Event::Answer("first answer".into())).unwrap();
+        Ok(())
+    });
+    assert_eq!(
+        recovery::process_page(&ui.app, "100", 100, page.clone()).await?,
+        1
+    );
+    let db = ui.app.store.db()?;
+    assert_eq!(
+        db.query_row(
+            "SELECT last_id FROM discord_cursor WHERE tid='100'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        101
+    );
+    ui.until(|| ui.mock().script.lock().unwrap().is_none())
+        .await;
+    ui.script(|_, tx| async move {
+        tx.send(Event::Answer("second answer".into())).unwrap();
+        Ok(())
+    });
+    finish.send(()).unwrap();
+    ui.until(|| ui.app.store.last("100").is_ok_and(|s| s == "second answer"))
+        .await;
+    ui.idle().await;
+    assert_eq!(recovery::process_page(&ui.app, "100", 100, page).await?, 0);
+    Ok(())
+}
+
 #[tokio::test]
 async fn pending_update_accepts_more_turns_and_waits_for_intake() -> Result<()> {
     let ui = Ui::pair()?;

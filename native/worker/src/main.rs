@@ -238,6 +238,7 @@ impl App {
                 let _ = app.ship(&tid).await;
             } else if matches!(result, Ok(true)) {
                 let _ = queue::advance(&app, &tid).await;
+                recovery::resume_deferred(&app, &tid).await;
             }
             if result.is_err() {
                 let _ = app
@@ -650,6 +651,28 @@ impl App {
         }
         let start = Instant::now();
         let tid = field(v, "channel_id")?;
+        if kind == "INTERACTION_CREATE"
+            && self.draining.load(Ordering::Acquire)
+            && self.live.lock().unwrap().is_empty()
+        {
+            let reply = if v["type"] == 4 {
+                json!({"type":8,"data":{"choices":[]}})
+            } else {
+                json!({"type":4,"data":{"flags":64,"content":"🛠️ Maintenance in progress. Post a normal message in an existing task thread for automatic pickup. Retry this command or button when online."}})
+            };
+            self.api
+                .api(
+                    Method::POST,
+                    &format!(
+                        "interactions/{}/{}/callback",
+                        field(v, "id")?,
+                        field(v, "token")?
+                    ),
+                    reply,
+                )
+                .await?;
+            return Ok(());
+        }
         if kind == "INTERACTION_CREATE" && v["type"] == 3 {
             let id = field(&v["data"], "custom_id")?;
             if let Some(index) = id.strip_prefix("choice:") {
@@ -853,7 +876,7 @@ async fn serve(config: PathBuf) -> Result<()> {
     loop {
         let raw = tokio::select! {
             _=app.shutdown.notified()=>std::process::exit(75),
-            due = sample.tick(), if ready => {
+            due = sample.tick(), if ready && !app.draining.load(Ordering::Acquire) => {
                 let a = app.clone();
                 tokio::spawn(async move {
                     if a.hourly().await.is_err() { log_event("Hourly report failed"); }

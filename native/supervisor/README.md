@@ -22,7 +22,7 @@ For a standalone rehearsal pass `--stage local` or `--stage remote` instead of `
 
 ## Recovery
 
-The worker signals ready and waits for three seconds of probation before accepting work. A candidate that fails startup returns to the previous release. Startup has a 90-second deadline. Offline exits retry with backoff while repeated crashes can activate the previous release. The worker requests restart, update or rollback by writing an approved action and returning exit code 75. The supervisor accepts no paths or commands from the request.
+The worker signals ready and waits for three seconds of probation before accepting work. A candidate that fails startup returns to the previous release. Startup has a 90-second deadline. Offline exits retry with backoff while repeated crashes can activate the previous release. When the supervisor advertises `listen-supported`, the idle worker writes an update request to `prepare.json` and stays connected to acknowledge messages during preparation. The supervisor stops this listener before launching the replacement, including on preparation failure. Restart, rollback and legacy updates still use `request.json` with exit code 75. The supervisor accepts no paths or commands from the request.
 
 The runtime stop marker signals cooperative shutdown. The supervisor waits up to 15 seconds before closing the job. `--worker EXE` is for disposable standalone tests only and omits update support.
 

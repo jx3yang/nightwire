@@ -78,8 +78,26 @@ fn command(exe: &Path, cwd: &Path) -> Command {
 struct Exit {
     healthy: bool,
     code: i32,
-    request: Option<Value>,
+    request: Option<Handoff>,
     uptime: Duration,
+}
+
+struct Handoff {
+    request: Value,
+    // Keep the read-only Discord listener alive until preparation finishes.
+    listener: Option<(Job, std::process::Child, tempfile::TempDir)>,
+}
+
+impl Handoff {
+    fn finish(self) {
+        if let Some((_job, mut child, control)) = self.listener {
+            let _ = File::create(control.path().join("stop"));
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(3) && matches!(child.try_wait(), Ok(None)) {
+                sleep(POLL);
+            }
+        }
+    }
 }
 
 enum Action {
@@ -170,6 +188,7 @@ impl App {
     fn boot(&self, state: &mut Value, target: &Value, notice: &Value) -> io::Result<Exit> {
         let tmp = Builder::new().prefix("boot-").tempdir_in(&self.runtime)?;
         let control = tmp.path();
+        File::create(control.join("listen-supported"))?;
         let pending = control.join("notice.json");
         if notice.is_object() {
             fs::write(&pending, serde_json::to_vec(notice)?)?;
@@ -234,8 +253,24 @@ impl App {
                 return Ok(Exit {
                     healthy,
                     code,
-                    request,
+                    request: request.map(|request| Handoff {
+                        request,
+                        listener: None,
+                    }),
                     uptime: ready.map_or(Duration::ZERO, |r: Instant| r.elapsed()),
+                });
+            }
+            if healthy && control.join("prepare.json").is_file() {
+                let request = request(&read(&control.join("prepare.json"))?).ok_or_else(invalid)?;
+                self.log("Preparing update with Discord listener online");
+                return Ok(Exit {
+                    healthy,
+                    code: MAINTENANCE,
+                    request: Some(Handoff {
+                        request,
+                        listener: Some((job, child, tmp)),
+                    }),
+                    uptime: started.elapsed(),
                 });
             }
             if !healthy {
@@ -358,7 +393,8 @@ impl App {
             if let Some(req) = exit.request {
                 failures = 0;
                 fallback = false;
-                (target, notice) = self.prepare(&mut state, req)?;
+                (target, notice) = self.prepare(&mut state, req.request.clone())?;
+                req.finish();
                 continue;
             }
             if target != state["current"] {

@@ -77,7 +77,7 @@ In an idle **read-only thread**, `/schedule minutes:60 repeat:daily runs:7 promp
         r#"sleep maintenance crash logs deploy bot"#,
         r#"From either location, `/health` shows the release, uptime, queue, memory, CPU, Windows GPU and latency in a text dashboard. Use `/health hours:24` for a longer latency and memory peak window. `/recover` checks thread history for missed replies. Expired slash commands must be resubmitted.
 `/awake test:True` checks sleep prevention. `/awake enabled:True` requests it while agents work.
-`/restart` reloads the running release after active work finishes. `/update` tests GitHub main. `/update source:local` tests the checkout, including uncommitted changes. Keep sending work while an update waits for idle. After “Maintenance starting”, wait for the online notice. `/rollback` restores the previous release. These operations require the supervisor.
+`/restart` reloads the running release after active work finishes. `/update` tests GitHub main. `/update source:local` tests the checkout, including uncommitted changes. Keep sending work while an update waits for idle. During maintenance, keep posting messages in existing threads. Nightwire automatically checks them on return. Wait for the online notice for slash commands and buttons. `/rollback` restores the previous release. These operations require the supervisor.
 `/ship prompt:Fix the failing test` requests an edit and deployment from an idle writable Nightwire checkout thread.
 `/avatar` previews the icon. `apply:True` changes it everywhere.
 `/help topic:status` explains model, effort, context and account usage."#,

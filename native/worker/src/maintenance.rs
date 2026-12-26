@@ -121,17 +121,26 @@ impl App {
         while !self.begin_when_idle() {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
+        let listen = matches!(request["action"].as_str(), Some("local" | "update"))
+            && self.control.join("listen-supported").is_file();
         self.api
             .send(
                 &self.store,
                 tid,
-                "Maintenance starting. Please wait for the online notice.",
+                "🛠️ **Maintenance starting.** Keep posting in existing task threads. Nightwire will pick up those messages from Discord when it returns. Wait for the online notice for slash commands.",
                 false,
             )
             .await?;
         let temporary = self.control.join("request.tmp");
         fs::write(&temporary, serde_json::to_vec(&request)?)?;
-        fs::rename(temporary, self.control.join("request.json"))?;
+        fs::rename(
+            temporary,
+            self.control.join(if listen {
+                "prepare.json"
+            } else {
+                "request.json"
+            }),
+        )?;
         if matches!(request["action"].as_str(), Some("update" | "local")) {
             let _ = self.store.db().and_then(|db| {
                 Ok(db.execute(
@@ -140,7 +149,9 @@ impl App {
                 )?)
             });
         }
-        self.shutdown.notify_one();
+        if !listen {
+            self.shutdown.notify_one();
+        }
         Ok(())
     }
 
@@ -169,7 +180,7 @@ impl App {
             .map(|n| n.to_string())
             .unwrap_or_else(|| self.store.parent.clone());
         let text = format!(
-            "**Nightwire is back online · Rust** · Maintenance {status}.\nRunning `{}` · {} supervisor · /health · /help · /rollback",
+            "**Nightwire is back online · Rust** · Maintenance {status}.\nChecking task threads for missed messages. No need to resend.\nRunning `{}` · {} supervisor · /health · /help · /rollback",
             self.release(),
             if env::var_os("NIGHTWIRE_NATIVE_SUPERVISOR").is_some() {
                 "Rust"

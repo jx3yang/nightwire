@@ -75,6 +75,7 @@ fn native_lifecycle() {
     };
     app.run().unwrap();
     assert!(app.runtime.join("finished").exists());
+    assert!(app.runtime.join("listener-stopped").exists());
     assert!(read(&app.state_path()).unwrap()["pending"].is_null());
     assert!(!dir.join("runtime/state.json").exists());
 }
