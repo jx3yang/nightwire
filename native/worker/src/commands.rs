@@ -34,7 +34,7 @@ pub fn persona(name: &str, req: &mut nightwire_agent::Request) -> Result<()> {
     }
     Ok(())
 }
-fn valid_model(m: &str) -> bool {
+pub(super) fn valid_model(m: &str) -> bool {
     m.len() <= 128
         && m.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && m.bytes()

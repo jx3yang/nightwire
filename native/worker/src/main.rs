@@ -303,6 +303,10 @@ impl App {
                 self.metric("first_text", start);
             }
             let text = match event {
+                Event::CodexSettings(model, effort) => {
+                    card.settings(model.as_deref(), effort.as_deref());
+                    continue;
+                }
                 Event::Session(id) => {
                     self.store.session(tid, &id)?;
                     continue;

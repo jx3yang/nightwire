@@ -39,6 +39,7 @@ pub enum Command {
 }
 pub enum Event {
     Session(String),
+    CodexSettings(Option<String>, Option<String>),
     Progress(String),
     Commentary(String),
     PeerCommentary(String, String),
@@ -673,6 +674,17 @@ async fn converse(
                     let params = req.turn(result)?;
                     sid = params["threadId"].as_str().ok_or(PROTOCOL)?.to_owned();
                     emit(Event::Session(sid.clone()))?;
+                    // Thread settings include inherited defaults. A turn-level
+                    // effort override takes precedence over the thread value.
+                    let model = result["model"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| req.model.clone());
+                    let effort = req
+                        .effort
+                        .clone()
+                        .or_else(|| result["reasoningEffort"].as_str().map(str::to_owned));
+                    emit(Event::CodexSettings(model, effort))?;
                     send(
                         &mut writer,
                         json!({"id":3,"method":"turn/start","params":params}),

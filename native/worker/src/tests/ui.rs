@@ -391,6 +391,11 @@ async fn discord_rest_budget_per_turn() -> Result<()> {
 async fn discord_turn_transcript() -> Result<()> {
     let ui = Ui::new("codex", "ask", Some(true))?;
     ui.script(|_, tx| async move {
+        tx.send(Event::CodexSettings(
+            Some("test-model".into()),
+            Some("medium".into()),
+        ))
+        .unwrap();
         tx.send(Event::Commentary("Checking.".into())).unwrap();
         tx.send(Event::Answer("Done.".into())).unwrap();
         Ok(())
@@ -400,6 +405,12 @@ async fn discord_turn_transcript() -> Result<()> {
     let posts = ui.posts();
     assert_eq!(posts.len(), 3);
     assert_eq!(posts[0].0, POST);
+    assert!(
+        posts[0].1["content"]
+            .as_str()
+            .unwrap()
+            .contains("`default` · default effort")
+    );
     assert_eq!(
         posts[0].1["components"][0]["components"][0]["custom_id"],
         "turn:stop"
@@ -426,6 +437,12 @@ async fn discord_turn_transcript() -> Result<()> {
     assert_eq!(posts[5].0, EDIT);
     assert_eq!(posts[6].1["content"], "**🔷 Codex · Update**\nChecking.");
     assert_eq!(posts[7].0, EDIT);
+    assert!(
+        posts[7].1["content"]
+            .as_str()
+            .unwrap()
+            .contains("`test-model` · medium effort")
+    );
     assert_eq!(posts[7].1["components"], json!([]));
     assert!(
         posts[7].1["content"]

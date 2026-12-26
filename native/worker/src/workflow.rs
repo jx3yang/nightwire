@@ -120,6 +120,7 @@ async fn collect(
         while let Some(event) = events.recv().await {
             match event {
                 Event::Session(id) if peer => sid = Some(id),
+                Event::CodexSettings(..) if peer => {}
                 Event::Commentary(text) if peer => {
                     let _ = tx.send(Event::PeerCommentary(agent.into(), text));
                 }

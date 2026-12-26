@@ -46,7 +46,24 @@ pub enum State {
     Failed,
 }
 
-fn payload(title: &str, summary: &str, state: State, seconds: u64, activity: &str) -> Value {
+fn model_line(model: Option<&str>, effort: Option<&str>) -> String {
+    let model = model
+        .filter(|s| commands::valid_model(s))
+        .unwrap_or("default");
+    let effort = effort
+        .filter(|s| commands::valid_model(s))
+        .unwrap_or("default");
+    format!("\n> `{model}` · {effort} effort")
+}
+
+fn payload(
+    title: &str,
+    summary: &str,
+    settings: &str,
+    state: State,
+    seconds: u64,
+    activity: &str,
+) -> Value {
     let duration = if seconds >= 60 {
         format!("{}m {:02}s", seconds / 60, seconds % 60)
     } else {
@@ -62,6 +79,7 @@ fn payload(title: &str, summary: &str, state: State, seconds: u64, activity: &st
         "**{title}**  ·  {status}  ·  `{duration}`\n> {}",
         summary.chars().take(200).collect::<String>()
     );
+    content.push_str(settings);
     let components = if state == State::Working {
         if !activity.trim().is_empty() {
             content.push_str("\n> ");
@@ -82,6 +100,7 @@ fn payload(title: &str, summary: &str, state: State, seconds: u64, activity: &st
 }
 
 struct Surface {
+    settings: watch::Receiver<String>,
     title: String,
     summary: String,
     id: Option<String>,
@@ -89,6 +108,7 @@ struct Surface {
 }
 
 pub struct Card {
+    settings: watch::Sender<String>,
     surface: Arc<AsyncMutex<Surface>>,
     updates: Option<watch::Sender<String>>,
     active: Instant,
@@ -123,8 +143,15 @@ impl Card {
             _ => lead.to_owned(),
         };
         let started = Instant::now();
+        let (settings, current) = watch::channel(if agent == "codex" {
+            model_line(req.model.as_deref(), req.effort.as_deref())
+        } else {
+            String::new()
+        });
         Self {
+            settings,
             surface: Arc::new(AsyncMutex::new(Surface {
+                settings: current,
                 title,
                 summary: summary(req, approval),
                 id: None,
@@ -134,6 +161,10 @@ impl Card {
             active: started,
             state: State::Working,
         }
+    }
+    // Piggyback on the next normal edit without waiting for in-flight HTTP.
+    pub fn settings(&self, model: Option<&str>, effort: Option<&str>) {
+        self.settings.send_replace(model_line(model, effort));
     }
     pub fn touch(&mut self) {
         self.active = Instant::now();
@@ -215,6 +246,7 @@ impl Surface {
         let mut data = payload(
             &self.title,
             &self.summary,
+            &self.settings.borrow(),
             state,
             self.started.elapsed().as_secs(),
             activity,
@@ -325,11 +357,23 @@ mod tests {
     #[test]
     fn python_turn_card() {
         let info = "Projects · write · automatic · network on · FULL HOST";
-        let make = |state| payload(label("codex"), info, state, 844, "Running\n a command…");
+        let line = model_line(Some("test-model"), Some("high"));
+        let make = |state| {
+            payload(
+                label("codex"),
+                info,
+                &line,
+                state,
+                844,
+                "Running\n a command…",
+            )
+        };
         let working = make(State::Working);
         assert_eq!(
             working["content"],
-            format!("**🔷 Codex**  ·  🟡 Working  ·  `14m 04s`\n> {info}\n> Running a command…")
+            format!(
+                "**🔷 Codex**  ·  🟡 Working  ·  `14m 04s`\n> {info}\n> `test-model` · high effort\n> Running a command…"
+            )
         );
         assert_eq!(
             working["components"][0]["components"][0],
@@ -343,7 +387,9 @@ mod tests {
             let done = make(state);
             assert_eq!(
                 done["content"],
-                format!("**🔷 Codex**  ·  {status}  ·  `14m 04s`\n> {info}")
+                format!(
+                    "**🔷 Codex**  ·  {status}  ·  `14m 04s`\n> {info}\n> `test-model` · high effort"
+                )
             );
             assert_eq!(done["components"], json!([]));
         }
