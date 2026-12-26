@@ -312,12 +312,27 @@ impl App {
             let mut notify = false;
             let final_answer = matches!(event, Event::Answer(_));
             let delivery = Instant::now();
-            if first_text && matches!(event, Event::Answer(_) | Event::Commentary(_)) {
+            if first_text
+                && matches!(
+                    event,
+                    Event::Answer(_) | Event::Commentary(_) | Event::Draft(_)
+                )
+            {
                 first_text = false;
                 self.metric("first_text", start);
             }
             let text = match event {
-                Event::CodexSettings(model, effort) => {
+                Event::Draft(text) => {
+                    card.progress(self, tid, &format!("Draft · {text}"));
+                    continue;
+                }
+                Event::KojiTiming { elapsed, api } => {
+                    if let Ok(db) = self.store.db() {
+                        health::koji_timing(&db, elapsed, api);
+                    }
+                    continue;
+                }
+                Event::AgentSettings(model, effort) => {
                     card.settings(model.as_deref(), effort.as_deref());
                     continue;
                 }

@@ -39,7 +39,12 @@ pub enum Command {
 }
 pub enum Event {
     Session(String),
-    CodexSettings(Option<String>, Option<String>),
+    AgentSettings(Option<String>, Option<String>),
+    KojiTiming {
+        elapsed: std::time::Duration,
+        api: Option<(u64, u64)>,
+    },
+    Draft(String),
     Progress(String),
     Commentary(String),
     PeerCommentary(String, String),
@@ -684,7 +689,7 @@ async fn converse(
                         .effort
                         .clone()
                         .or_else(|| result["reasoningEffort"].as_str().map(str::to_owned));
-                    emit(Event::CodexSettings(model, effort))?;
+                    emit(Event::AgentSettings(model, effort))?;
                     send(
                         &mut writer,
                         json!({"id":3,"method":"turn/start","params":params}),

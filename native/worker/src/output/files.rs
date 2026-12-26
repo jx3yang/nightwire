@@ -58,7 +58,7 @@ fn allowed(root: &Path, path: &Path, folder: bool) -> bool {
     allowed_in(root, path, folder, &home())
 }
 fn library_media(path: &Path, home: &Path) -> bool {
-    among(&extension(path), MEDIA)
+    (among(&extension(path), MEDIA) || among(&extension(path), "html htm"))
         && path.strip_prefix(home).is_ok_and(|relative| {
             let mut parts = relative.iter();
             parts.next().is_some_and(|dir| {
@@ -326,6 +326,8 @@ mod tests {
         for name in [
             "Videos/Build-19-Three-Bouts.mp4",
             "Videos/Build-19-Defense.mp4",
+            "Videos/NightSignal/Build-25-Compare.html",
+            "Pictures/gallery.htm",
             "Pictures/Preview.png",
             "Music/sample.wav",
         ] {
@@ -337,6 +339,8 @@ mod tests {
             "Videos/.private/video.mp4",
             "AppData/secret.png",
             "Videos/../secret.png",
+            "Videos/.private/report.html",
+            "AppData/report.html",
         ] {
             assert!(!allowed_in(root, &home.join(name), false, home));
         }

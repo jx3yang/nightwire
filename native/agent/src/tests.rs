@@ -104,7 +104,7 @@ async fn resume_steer_question_and_final_message() {
         assert_eq!(turn["params"]["input"][1]["path"], "screen.png");
         assert!(matches!(received.recv().await,Some(Event::Session(id)) if id==SID));
         assert!(
-            matches!(received.recv().await,Some(Event::CodexSettings(Some(m),Some(e))) if m=="resolved-model" && e=="high")
+            matches!(received.recv().await,Some(Event::AgentSettings(Some(m),Some(e))) if m=="resolved-model" && e=="high")
         );
         send(&mut reply, json!({"id":3,"result":{"turn":{"id":"t"}}}))
             .await
@@ -251,7 +251,7 @@ async fn new_turn_decline_and_interrupt() {
         assert!(matches!(received.recv().await, Some(Event::Session(_))));
         assert!(matches!(
             received.recv().await,
-            Some(Event::CodexSettings(Some(m), Some(e))) if m=="inherited-model" && e=="medium"
+            Some(Event::AgentSettings(Some(m), Some(e))) if m=="inherited-model" && e=="medium"
         ));
         send(&mut reply, json!({"id":3,"result":{"turn":{"id":"t"}}}))
             .await

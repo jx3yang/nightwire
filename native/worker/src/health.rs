@@ -9,6 +9,14 @@ fn now() -> f64 {
         .as_secs_f64()
 }
 
+pub fn koji_timing(db: &Connection, elapsed: Duration, api: Option<(u64, u64)>) {
+    if let Some((tokens, saved)) = api {
+        let _=db.execute("INSERT INTO metrics VALUES(?1,'koji_api',?2),(?1,'koji_input',?3),(?1,'koji_saved',?4)",params![now(),elapsed.as_secs_f64(),tokens,saved]);
+    } else {
+        record(db, "koji_shell", elapsed);
+    }
+}
+
 pub fn record(db: &Connection, key: &str, elapsed: Duration) {
     let _ = db.execute(
         "INSERT INTO metrics(stamp,name,value) VALUES(?,?,?)",
@@ -416,7 +424,9 @@ pub fn report(db: &Connection, uptime: Duration, active: usize, hours: u32) -> S
             ("intake", "Message intake"),
             ("ack", "Slash ACK"),
             ("dispatch", "Agent dispatch"),
-            ("first_text", "First Codex text"),
+            ("first_text", "First agent text"),
+            ("koji_api", "Koji API"),
+            ("koji_shell", "Koji shell"),
             ("steer", "Steering ACK"),
             ("turn", "Agent turn"),
             ("delivery", "Final delivery"),
@@ -441,6 +451,9 @@ pub fn report(db: &Connection, uptime: Duration, active: usize, hours: u32) -> S
     }
     if let Ok(delay)=db.query_row("SELECT value FROM metrics WHERE name='update_ready' AND stamp>=? ORDER BY stamp DESC LIMIT 1",[t-86400.],|r|r.get::<_,f64>(0)){
         let _=writeln!(text,"Latest update → online  {}",duration(delay));
+    }
+    if let Ok((tokens,saved))=db.query_row("SELECT sum(CASE WHEN name='koji_input' THEN value ELSE 0 END),sum(CASE WHEN name='koji_saved' THEN value ELSE 0 END) FROM metrics WHERE stamp>=? AND name IN ('koji_input','koji_saved')", [start],|r|Ok((r.get::<_,f64>(0)?,r.get::<_,f64>(1)?))) {
+        let _=writeln!(text,"Koji · {tokens:.0} input tokens · {:.1} MiB replay trimmed",saved/1048576.);
     }
     text.push_str("```");
     text

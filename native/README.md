@@ -10,3 +10,5 @@ The Windows logon task starts a [supervisor](supervisor/README.md) that owns the
 - `jobs` tracks child processes and terminates descendants on cancellation or abrupt exit.
 
 Use the [root build instructions](../README.md) and [release guide](UPDATES.md). The release profile does not require a virtual environment.
+
+Nightwire requests optional Koji events with `KOJI_NIGHTWIRE_EVENTS=1` on the bridge process. Older builds can ignore it. New builds report settings, temporary streaming drafts, and numeric request and command timings. Health sums reported input tokens and replay bytes trimmed across requests in the selected period. These are cumulative measurements, not the current context size.

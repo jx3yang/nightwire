@@ -109,6 +109,9 @@ impl Pipe {
         events: UnboundedSender<Event>,
     ) -> Result<Self> {
         clean(cmd.as_std_mut())?;
+        if cmd.as_std().get_program() == EXE {
+            cmd.env("KOJI_NIGHTWIRE_EVENTS", "1");
+        }
         let job = Job::new()?;
         let mut child = cmd
             .current_dir(&req.cwd)
@@ -229,6 +232,28 @@ async fn converse(
                 ensure!(valid(id) && req.session.as_deref().is_none_or(|s| s == id));
                 current = Some(id.to_owned());
                 pipe.emit(Event::Session(id.into()))?;
+                if let Some(model) = v["model"].as_str() {
+                    pipe.emit(Event::AgentSettings(
+                        Some(model.to_owned()),
+                        v["effort"].as_str().map(str::to_owned),
+                    ))?;
+                }
+            }
+            Some("preview") if current.is_some() => pipe.emit(Event::Draft(
+                v["text"].as_str().context("missing preview")?.to_owned(),
+            ))?,
+            Some("timing") if current.is_some() => {
+                let elapsed =
+                    std::time::Duration::from_millis(v["ms"].as_u64().context("missing duration")?);
+                let api = match v["kind"].as_str() {
+                    Some("api") => Some((
+                        v["input_tokens"].as_u64().context("missing usage")?,
+                        v["saved_bytes"].as_u64().context("missing savings")?,
+                    )),
+                    Some("shell") => None,
+                    _ => bail!("invalid timing"),
+                };
+                pipe.emit(Event::KojiTiming { elapsed, api })?;
             }
             Some("commentary") if current.is_some() => pipe.emit(Event::Commentary(
                 v["text"].as_str().context("missing text")?.to_owned(),

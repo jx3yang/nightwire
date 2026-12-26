@@ -404,7 +404,7 @@ async fn discord_turn_transcript() -> Result<()> {
         .db()?
         .execute("UPDATE prefs SET effort='high' WHERE tid='100'", [])?;
     ui.script(|_, tx| async move {
-        tx.send(Event::CodexSettings(
+        tx.send(Event::AgentSettings(
             Some("test-model".into()),
             Some("medium".into()),
         ))
@@ -1086,5 +1086,81 @@ async fn update_posts_drain_and_rollback_notices_in_a_disposable_profile() -> Re
         );
         assert_eq!(posts[before].1["flags"], 4100);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn koji_drafts_are_transient_and_timings_reach_health() -> Result<()> {
+    let ui = Ui::new("koji", "read", None)?;
+    ui.app
+        .store
+        .db()?
+        .execute_batch(include_str!("../schema.sql"))?;
+    let (finish, wait) = tokio::sync::oneshot::channel();
+    ui.script(|_, tx| async move {
+        tx.send(Event::AgentSettings(
+            Some("workspace-model".into()),
+            Some("medium".into()),
+        ))
+        .unwrap();
+        tx.send(Event::Draft("streamed preview".into())).unwrap();
+        tx.send(Event::KojiTiming {
+            elapsed: Duration::from_millis(450),
+            api: Some((1200, 1048576)),
+        })
+        .unwrap();
+        wait.await.unwrap();
+        tx.send(Event::Answer("Final".into())).unwrap();
+        Ok(())
+    });
+    ui.start()?;
+    ui.until(|| {
+        ui.posts().iter().any(|(path, p)| {
+            path == EDIT
+                && p["content"].as_str().is_some_and(|s| {
+                    s.contains("streamed preview") && s.contains("workspace-model")
+                })
+        })
+    })
+    .await;
+    finish.send(()).unwrap();
+    ui.idle().await;
+    assert_eq!(ui.app.store.last("100")?, "Final");
+    let text = ui.app.health(1)?;
+    assert!(
+        text.contains("Koji API")
+            && text.contains("1200 input tokens")
+            && text.contains("1.0 MiB replay trimmed"),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn html_next_to_video_gets_open_controls() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let root = ui._dir.path();
+    fs::write(root.join("Drive.mp4"), b"video")?;
+    fs::write(
+        root.join("Compare.html"),
+        b"<video src='Drive.mp4'></video>",
+    )?;
+    let dir = root.display().to_string().replace('\\', "/");
+    output::send(
+        &ui.app,
+        "100",
+        &format!("[Watch]({dir}/Drive.mp4) · [Compare Build 24 vs. 25]({dir}/Compare.html)"),
+        false,
+    )
+    .await?;
+    let posts = ui.posts();
+    assert!(!posts[0].1["content"].as_str().unwrap().contains("]("));
+    assert!(
+        posts.iter().any(|(_, v)| v["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("Compare.html"))
+            && v["components"].to_string().contains("Open original")),
+        "{posts:?}"
+    );
     Ok(())
 }
