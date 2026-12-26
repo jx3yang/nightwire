@@ -695,6 +695,36 @@ async fn transient_final_edit_does_not_leave_working_card() -> Result<()> {
     Ok(())
 }
 #[tokio::test]
+async fn video_links_offer_attach_on_failed_upload_and_preview_inline() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let root = ui._dir.path();
+    fs::write(root.join("Three-Bouts.mp4"), b"video")?;
+    fs::write(root.join("Defense.mp4"), b"video")?;
+    fs::write(root.join("Preview.png"), b"\x89PNG")?;
+    let dir = root.display().to_string().replace('\\', "/");
+    let answer = format!(
+        "[▶ Watch]({dir}/Three-Bouts.mp4)\n[Defense]({dir}/Defense.mp4)\n![Combat]({dir}/Preview.png)"
+    );
+    *ui.mock().fail.lock().unwrap() = Some(("POST mock-upload", 413));
+    output::send(&ui.app, "100", &answer, false).await?;
+    let posts = ui.posts();
+    assert!(!posts[0].1["content"].as_str().unwrap().contains("]("));
+    assert_eq!(
+        posts[1].1["components"][0]["components"][2]["label"],
+        "Attach file"
+    );
+    assert_eq!(posts[2].1["name"], "Defense.mp4");
+    assert_eq!(posts[3].1["name"], "Preview.png");
+    ui.click(2, 2, true).await?;
+    assert!(
+        ui.posts()
+            .iter()
+            .any(|(_, v)| v["name"] == "Three-Bouts.mp4")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn rich_answer_upload_failure_preserves_tail_and_one_ping() -> Result<()> {
     let ui = Ui::new("codex", "read", None)?;
     *ui.mock().fail.lock().unwrap() = Some(("POST mock-upload", 503));

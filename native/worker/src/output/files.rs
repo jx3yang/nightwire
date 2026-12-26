@@ -55,6 +55,20 @@ fn home() -> PathBuf {
     PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default())
 }
 fn allowed(root: &Path, path: &Path, folder: bool) -> bool {
+    allowed_in(root, path, folder, &home())
+}
+fn library_media(path: &Path, home: &Path) -> bool {
+    among(&extension(path), MEDIA)
+        && path.strip_prefix(home).is_ok_and(|relative| {
+            let mut parts = relative.iter();
+            parts.next().is_some_and(|dir| {
+                ["Videos", "Pictures", "Music"]
+                    .iter()
+                    .any(|name| dir.eq_ignore_ascii_case(name))
+            }) && parts.all(|s| !s.to_string_lossy().starts_with('.'))
+        })
+}
+fn allowed_in(root: &Path, path: &Path, folder: bool, home: &Path) -> bool {
     if !local(path) {
         return false;
     }
@@ -62,7 +76,10 @@ fn allowed(root: &Path, path: &Path, folder: bool) -> bool {
         return true;
     }
     if folder {
-        return path.starts_with(home());
+        return path.starts_with(home);
+    }
+    if library_media(path, home) {
+        return true;
     }
     let ext = extension(path);
     path.strip_prefix(root)
@@ -199,7 +216,11 @@ pub async fn offer(
         controls.push(add("explore", "Open in Explorer")?);
     } else {
         let html = among(&ext, "html htm");
-        let auto = generated || among(&ext, MEDIA) || (among(&ext, DOCS) && modified >= since);
+        // Media from personal libraries outside the workspace needs an owner click.
+        let personal = !path.starts_with(root) && library_media(path, &home());
+        let auto = generated
+            || (!personal && among(&ext, MEDIA))
+            || (among(&ext, DOCS) && modified >= since);
         let fits = size > 0 && size < 25 * 1024 * 1024 - 65536;
         if auto && fits && upload(app, tid, path, &v).await.is_ok() {
             return Ok(());
@@ -283,7 +304,13 @@ pub async fn click(app: &App, tid: &str, key: &str) -> Result<String> {
     let folder = action == "explore";
     ensure!(allowed(Path::new(&root), &path, folder) && version(&path, folder)?.0 == expected);
     if action == "attach" {
-        upload(app, tid, &path, &expected).await?;
+        if upload(app, tid, &path, &expected).await.is_err() {
+            ensure!(version(&path, false)?.0 == expected);
+            return Ok(
+                "Upload failed. Check Discord’s file size limit and Attach Files permission."
+                    .into(),
+            );
+        }
         return Ok("Attached.".into());
     }
     tokio::task::spawn_blocking(move || launch(&path, &action)).await??;
@@ -292,6 +319,28 @@ pub async fn click(app: &App, tid: &str, key: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn personal_media_outside_workspace() {
+        let root = Path::new(r"C:\Projects");
+        let home = Path::new(r"C:\Users\example");
+        for name in [
+            "Videos/Build-19-Three-Bouts.mp4",
+            "Videos/Build-19-Defense.mp4",
+            "Pictures/Preview.png",
+            "Music/sample.wav",
+        ] {
+            let path = resolve(root, &format!("C:/Users/example/{name}")).unwrap();
+            assert!(allowed_in(root, &path, false, home));
+        }
+        for name in [
+            "Videos/secrets.txt",
+            "Videos/.private/video.mp4",
+            "AppData/secret.png",
+            "Videos/../secret.png",
+        ] {
+            assert!(!allowed_in(root, &home.join(name), false, home));
+        }
+    }
     #[test]
     fn links_and_citations() {
         let tmp = tempfile::tempdir().unwrap();
