@@ -97,30 +97,70 @@ fn migrate(db: &Connection, s: &Store, tid: &str, ask: bool) -> Result<bool> {
     Ok(true)
 }
 
-fn start(app: &Arc<App>, tid: &str) -> Result<bool> {
+fn insert_auto(db: &Connection, s: &Store, tid: &str, body: &str) -> Result<()> {
+    db.execute(
+        "INSERT INTO native_queue(tid,owner,prompt) VALUES(?,?,?)",
+        params![tid, s.owner, body],
+    )?;
+    db.execute(
+        "INSERT INTO native_automatic VALUES(?)",
+        [db.last_insert_rowid()],
+    )?;
+    Ok(())
+}
+
+// Only for confirmed unsent input. The current turn's finish transaction
+// removes automatic flags on failure, cancellation or uncertain delivery.
+pub fn unsent(s: &Store, tid: &str, prompt: &str) -> Result<()> {
+    let mut db = s.db()?;
+    let tx = db.transaction()?;
+    insert_auto(&tx, s, tid, prompt)?;
+    tx.commit()?;
+    Ok(())
+}
+
+enum Start {
+    Idle,
+    Started,
+    Failed,
+}
+
+fn start(app: &Arc<App>, tid: &str) -> Result<Start> {
     let s = &app.store;
     if app.draining.load(Ordering::Acquire)
         || app.live.lock().unwrap().contains_key(tid)
         || s.queued(tid)? == 0
     {
-        return Ok(false);
+        return Ok(Start::Idle);
     }
     if let Some(prompt) = recovery::take_auto(s, tid)? {
         if app.submit(tid.into(), prompt.clone(), None).is_ok() {
-            return Ok(true);
+            return Ok(Start::Started);
         }
         let mut db = s.db()?;
         let tx = db.transaction()?;
         front(&tx, s, tid, &prompt)?;
         tx.commit()?;
         recovery::finish(s, tid, State::Failed)?;
+        return Ok(Start::Failed);
     }
-    Ok(false)
+    Ok(Start::Idle)
 }
 
 pub async fn advance(app: &Arc<App>, tid: &str) -> Result<bool> {
     let _guard = app.recovery.lock(tid).await;
-    start(app, tid)
+    advance_locked(app, tid).await
+}
+
+pub(super) async fn advance_locked(app: &Arc<App>, tid: &str) -> Result<bool> {
+    match start(app, tid)? {
+        Start::Started => Ok(true),
+        Start::Idle => Ok(false),
+        Start::Failed => {
+            app.api.send(&app.store,tid,"Couldn’t start the queued reply. It’s still first in /queue. Check /status and retry with /queue resume:True.",false).await?;
+            Ok(false)
+        }
+    }
 }
 
 fn flush(app: &App, tid: &str, tx: UnboundedSender<Command>) -> Result<String> {
@@ -222,12 +262,7 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str) -> Result<String> {
     }
     if let Some(body) = prompt {
         ensure!(!body.trim().is_empty());
-        tx.execute(
-            "INSERT INTO native_queue(tid,owner,prompt) VALUES(?,?,?)",
-            params![tid, s.owner, body],
-        )?;
-        let seq = tx.last_insert_rowid();
-        tx.execute("INSERT INTO native_automatic VALUES(?)", [seq])?;
+        insert_auto(&tx, s, tid, body)?;
         if !live
             && tx.query_row(
                 "SELECT count(*) FROM native_queue WHERE tid=? AND owner=?",
@@ -264,7 +299,7 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str) -> Result<String> {
     if flush_now && let Some(sender) = sender {
         return flush(app, tid, sender);
     }
-    if start(app, tid)? {
+    if matches!(start(app, tid)?, Start::Started) {
         return Ok(
             "Started the next queued turn. Remaining replies run in order after success.".into(),
         );

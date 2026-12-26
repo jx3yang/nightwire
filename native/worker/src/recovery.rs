@@ -341,7 +341,8 @@ async fn accept(app: &Arc<App>, tid: &str, v: &Value, recovered: bool) -> Result
         .to_ascii_lowercase();
     let send = command == "!send";
     let add = command == "!add";
-    let hold = recovered && !live && (interrupted(&s.db()?, tid)? || s.queued(tid)? > 0);
+    let pending = recovered && !live && s.queued(tid)? > 0;
+    let hold = pending || (recovered && !live && interrupted(&s.db()?, tid)?);
     let reject = if (send || command == "!clearfiles") && files.is_some() {
         Some("Use !add with your files, then !send with the instructions.")
     } else if add && files.is_none() {
@@ -421,7 +422,12 @@ async fn accept(app: &Arc<App>, tid: &str, v: &Value, recovered: bool) -> Result
         return Ok(false);
     }
     if hold {
-        app.api.send(s,tid,"Missed reply held after interruption or pending work. Use /queue resume:True to submit.",false).await?;
+        let reason = if pending {
+            "An earlier reply needs review. Open /queue to inspect it, then use /queue resume:True to run the replies in order."
+        } else {
+            "The previous turn did not finish cleanly. Review /queue before using /queue resume:True."
+        };
+        app.api.send(s, tid, reason, false).await?;
         return Ok(false);
     }
     if !recovered {
@@ -489,23 +495,11 @@ async fn thread(app: &Arc<App>, tid: String) -> Result<usize> {
         let Ok(_launch) = app.launches.try_read() else {
             return Ok(0);
         };
-        if !active(app, &tid)
-            && !app.draining.load(Ordering::Acquire)
-            && let Some(prompt) = take_auto(s, &tid)?
-        {
-            if app.submit(tid.clone(), prompt.clone(), None).is_ok() {
-                return Ok(1);
-            }
-            finish(s, &tid, State::Failed)?;
-            s.enqueue(&tid, &prompt)?;
-            app.api
-                .send(
-                    s,
-                    &tid,
-                    "Legacy reply held. Check access and use /queue resume:True.",
-                    false,
-                )
-                .await?;
+        if crate::queue::advance_locked(app, &tid).await? {
+            // Check history as soon as the saved work finishes, even if it
+            // finished before the next periodic scan.
+            app.recovery.deferred.lock().unwrap().insert(tid);
+            return Ok(1);
         }
     }
     let path = format!("channels/{tid}/messages?after={after}&limit=100");
@@ -747,6 +741,22 @@ mod tests {
         assert!(!interrupted(&s.db()?, "2")?);
         Ok(())
     }
+    #[test]
+    fn unsent_followup_survives_clean_update_but_not_uncertain_delivery() -> Result<()> {
+        let (_dir, s) = fixture()?;
+        starting(&s, "2")?;
+        crate::queue::unsent(&s, "2", "next")?;
+        finish(&s, "2", State::Complete)?;
+        activate_at(&s, "native", Some("python"), 100)?;
+        assert_eq!(take_auto(&s, "2")?.as_deref(), Some("next"));
+        crate::queue::unsent(&s, "2", "later")?;
+        finish(&s, "2", State::Unconfirmed)?;
+        finish(&s, "2", State::Complete)?;
+        assert!(take_auto(&s, "2")?.is_none());
+        assert_eq!(s.queued("2")?, 1);
+        Ok(())
+    }
+
     #[test]
     fn uncertain_recovery_is_never_replayed_or_duplicated() -> Result<()> {
         let (_dir, s) = fixture()?;

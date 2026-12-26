@@ -359,8 +359,8 @@ impl App {
                     continue;
                 }
                 Event::SteerFailed(prompt) => {
-                    self.store.enqueue(tid, &prompt)?;
-                    "Follow-up saved. Use /queue resume:True to submit it.".into()
+                    queue::unsent(&self.store, tid, &prompt)?;
+                    "Follow-up queued. It will run automatically after this turn succeeds.".into()
                 }
                 Event::Stopped => {
                     card.finish(self, tid, State::Stopped).await;

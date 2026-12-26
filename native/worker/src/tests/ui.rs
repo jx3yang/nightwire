@@ -847,6 +847,76 @@ async fn scheduled_notices_are_silent_and_not_duplicated() -> Result<()> {
     Ok(())
 }
 #[tokio::test]
+async fn koji_unsent_followup_runs_after_success_without_resume() -> Result<()> {
+    let ui = Ui::new("koji", "read", None)?;
+    let (finish, wait) = tokio::sync::oneshot::channel();
+    ui.script(|mut rx, tx| async move {
+        let Some(Command::Steer(body, _)) = rx.recv().await else {
+            panic!("missing follow-up")
+        };
+        tx.send(Event::SteerFailed(body)).unwrap();
+        wait.await.unwrap();
+        tx.send(Event::Answer("first".into())).unwrap();
+        Ok(())
+    });
+    ui.message("100", "101", "first").await?;
+    ui.message("100", "102", "follow up").await?;
+    ui.until(|| {
+        ui.posts().iter().any(|(_, p)| {
+            p["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("run automatically"))
+        })
+    })
+    .await;
+    assert_eq!(ui.app.store.queued("100")?, 1);
+    ui.script(|_, tx| async move {
+        tx.send(Event::Answer("second".into())).unwrap();
+        Ok(())
+    });
+    finish.send(()).unwrap();
+    ui.until(|| ui.app.store.last("100").is_ok_and(|s| s == "second"))
+        .await;
+    ui.idle().await;
+    assert_eq!(ui.app.store.queued("100")?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn startup_runs_saved_koji_work_then_missed_discord_reply() -> Result<()> {
+    let ui = Ui::new("koji", "read", None)?;
+    queue::unsent(&ui.app.store, "100", "first")?;
+    recovery::finish(&ui.app.store, "100", State::Complete)?;
+    *ui.mock().history.lock().unwrap() = Some(
+        json!([{"id":"102","type":0,"channel_id":"100","author":{"id":ui.app.store.owner},"content":"second"}]),
+    );
+    let (finish, wait) = tokio::sync::oneshot::channel();
+    ui.script(|_, tx| async move {
+        wait.await.unwrap();
+        tx.send(Event::Answer("first".into())).unwrap();
+        Ok(())
+    });
+    recovery::scan(&ui.app).await?;
+    ui.until(|| ui.mock().script.lock().unwrap().is_none())
+        .await;
+    ui.script(|_, tx| async move {
+        tx.send(Event::Answer("second".into())).unwrap();
+        Ok(())
+    });
+    finish.send(()).unwrap();
+    ui.until(|| ui.app.store.last("100").is_ok_and(|s| s == "second"))
+        .await;
+    ui.idle().await;
+    assert_eq!(ui.app.store.queued("100")?, 0);
+    assert!(!ui.posts().iter().any(|(_, p)| {
+        p["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("resume:True"))
+    }));
+    Ok(())
+}
+
+#[tokio::test]
 async fn maintenance_acks_then_recovers_in_order_without_replay() -> Result<()> {
     let ui = Ui::new("codex", "read", None)?;
     let dir = &ui.app.control;
