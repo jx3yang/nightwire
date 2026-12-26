@@ -49,10 +49,10 @@ pub enum State {
 fn model_line(model: Option<&str>, effort: Option<&str>) -> String {
     let model = model
         .filter(|s| commands::valid_model(s))
-        .unwrap_or("default");
+        .unwrap_or("model unknown");
     let effort = effort
         .filter(|s| commands::valid_model(s))
-        .unwrap_or("default");
+        .unwrap_or("unknown");
     format!("\n> `{model}` · {effort} effort")
 }
 
@@ -108,6 +108,8 @@ struct Surface {
 }
 
 pub struct Card {
+    model: Option<String>,
+    effort: Option<String>,
     settings: watch::Sender<String>,
     surface: Arc<AsyncMutex<Surface>>,
     updates: Option<watch::Sender<String>>,
@@ -149,6 +151,8 @@ impl Card {
             String::new()
         });
         Self {
+            model: req.model.clone(),
+            effort: req.effort.clone(),
             settings,
             surface: Arc::new(AsyncMutex::new(Surface {
                 settings: current,
@@ -162,9 +166,44 @@ impl Card {
             state: State::Working,
         }
     }
+    // Display only. Never force the global model onto a resumed session.
+    pub async fn inherit(&mut self, path: &std::path::Path) {
+        if self.model.is_some() && self.effort.is_some() {
+            return;
+        }
+        let Ok(text) = tokio::fs::read_to_string(path).await else {
+            return;
+        };
+        let Ok(config) = text.parse::<toml::Value>() else {
+            return;
+        };
+        let profile = config
+            .get("profile")
+            .and_then(|p| config.get("profiles")?.get(p.as_str()?));
+        let value = |key: &str| {
+            profile
+                .and_then(|p| p.get(key))
+                .or_else(|| config.get(key))
+                .and_then(toml::Value::as_str)
+        };
+        self.settings(
+            self.model.is_none().then(|| value("model")).flatten(),
+            self.effort
+                .is_none()
+                .then(|| value("model_reasoning_effort"))
+                .flatten(),
+        );
+    }
     // Piggyback on the next normal edit without waiting for in-flight HTTP.
-    pub fn settings(&self, model: Option<&str>, effort: Option<&str>) {
-        self.settings.send_replace(model_line(model, effort));
+    pub fn settings(&mut self, model: Option<&str>, effort: Option<&str>) {
+        if let Some(m) = model.filter(|m| commands::valid_model(m)) {
+            self.model = Some(m.to_owned());
+        }
+        if let Some(e) = effort.filter(|e| commands::valid_model(e)) {
+            self.effort = Some(e.to_owned());
+        }
+        self.settings
+            .send_replace(model_line(self.model.as_deref(), self.effort.as_deref()));
     }
     pub fn touch(&mut self) {
         self.active = Instant::now();

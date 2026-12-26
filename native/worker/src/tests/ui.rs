@@ -390,6 +390,14 @@ async fn discord_rest_budget_per_turn() -> Result<()> {
 #[tokio::test]
 async fn discord_turn_transcript() -> Result<()> {
     let ui = Ui::new("codex", "ask", Some(true))?;
+    fs::write(
+        ui.app.store.file.with_file_name("codex-test.toml"),
+        "model='configured-model'\nmodel_reasoning_effort='medium'",
+    )?;
+    ui.app
+        .store
+        .db()?
+        .execute("UPDATE prefs SET effort='high' WHERE tid='100'", [])?;
     ui.script(|_, tx| async move {
         tx.send(Event::CodexSettings(
             Some("test-model".into()),
@@ -409,7 +417,7 @@ async fn discord_turn_transcript() -> Result<()> {
         posts[0].1["content"]
             .as_str()
             .unwrap()
-            .contains("`default` · default effort")
+            .contains("`configured-model` · high effort")
     );
     assert_eq!(
         posts[0].1["components"][0]["components"][0]["custom_id"],

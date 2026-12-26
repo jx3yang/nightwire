@@ -179,6 +179,15 @@ impl App {
             let mut rx = rx;
             let result = async {
                 let dispatch = Instant::now();
+                if settings.agent == "codex" {
+                    #[cfg(test)]
+                    let config = Some(app.store.file.with_file_name("codex-test.toml"));
+                    #[cfg(not(test))]
+                    let config = history::home().ok().map(|dir| dir.join("config.toml"));
+                    if let Some(path) = config {
+                        card.inherit(&path).await;
+                    }
+                }
                 card.render(
                     &app,
                     &tid,

@@ -4,7 +4,7 @@ Start with what the owner sees on a phone. For each action, check what arrived, 
 
 ## Rust regression checks
 
-Codex turn cards show model and reasoning effort below permissions. Check Working, Complete, Stopped and Failed. Inherited values can read `default` until Codex reports them and the card next updates. A thread’s explicit `/tune effort` takes precedence over the reported session default.
+Codex turn cards show model and reasoning effort below permissions. Check Working, Complete, Stopped and Failed. The first card fills missing thread settings from the active Codex profile or user config. Unavailable values read as unknown. Later edits use settings reported by Codex, with explicit `/tune effort` taking precedence.
 
 Use `cargo test --manifest-path native/Cargo.toml --workspace --locked --release`. The last Python reference is commit `d139999`. Compare Discord posts, edits, components and mentions whenever a handler changes. Matching slash command names alone misses changes to the conversation.
 
