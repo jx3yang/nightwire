@@ -198,8 +198,11 @@ pub fn held(s: &Store, tid: &str) -> Result<String> {
 }
 
 pub fn starting(s: &Store, tid: &str) -> Result<()> {
+    // A gateway claim normally committed this exact row already. Preserve
+    // the fallback for scheduled turns and for a turn that just went idle.
     s.db()?.execute(
-        "INSERT OR REPLACE INTO activity VALUES(?,'Running',unixepoch())",
+        "INSERT OR REPLACE INTO activity SELECT ?1,'Running',unixepoch()
+         WHERE NOT EXISTS (SELECT 1 FROM activity WHERE tid=?1 AND state='Running' AND updated=unixepoch())",
         [tid],
     )?;
     Ok(())
@@ -330,6 +333,7 @@ async fn accept(app: &Arc<App>, tid: &str, v: &Value, recovered: bool) -> Result
     ensure!(!app.draining.load(Ordering::Acquire) || (!recovered && active(app, tid)));
     let start = Instant::now();
     app.api.check(s, tid).await?;
+    let verification = start.elapsed();
     let live = active(app, tid);
     let mut prompt = field(v, "content")?.trim().to_owned();
     let files = v["attachments"].as_array().filter(|a| !a.is_empty());
@@ -430,9 +434,7 @@ async fn accept(app: &Arc<App>, tid: &str, v: &Value, recovered: bool) -> Result
         app.api.send(s, tid, reason, false).await?;
         return Ok(false);
     }
-    if !recovered {
-        app.metric("intake", start);
-    }
+    let intake = start.elapsed();
     let can_keep = images.is_none();
     if app
         .submit_inner(
@@ -456,6 +458,20 @@ async fn accept(app: &Arc<App>, tid: &str, v: &Value, recovered: bool) -> Result
         };
         app.api.send(s, tid, notice, false).await?;
         return Ok(false);
+    }
+    if !recovered {
+        // Receipt durability is required before dispatch. Numeric telemetry
+        // can wait without holding up the agent or a follow-up steer.
+        let stamp = super::epoch();
+        let app = app.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Ok(db) = app.store.db() {
+                let _ = db.execute(
+                    "INSERT INTO metrics(stamp,name,value) VALUES(?1,'intake',?2),(?1,'intake_check',?3)",
+                    params![stamp,intake.as_secs_f64(),verification.as_secs_f64()],
+                );
+            }
+        });
     }
     if send {
         uploads::batch(s, tid, mid, None)?;

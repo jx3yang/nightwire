@@ -34,6 +34,12 @@ Run `cargo test --manifest-path native/Cargo.toml -p nightwire --release --locke
 
 Channel validation runs both reads concurrently. Successful checks expire after 15 seconds. Gateway channel changes, reconnects and access errors invalidate them earlier. A missed permission event can therefore leave the previous result in use until expiry. A long turn may need fresh checks at completion.
 
+Nightwire starts the same checks in the background when the owner types in a bound thread, during a slash acknowledgement and on the first nonempty Codex text delta of each message. No partial Codex text is displayed. A typing event alone never starts a turn. If a client omits typing events, a message arrives immediately or a check expires, the normal intake path still verifies access. Abandoned drafts can incur extra reads.
+
+Run `cargo test --manifest-path native/Cargo.toml -p nightwire --release --locked typing_and_text_delta -- --nocapture` for a paired check with 200 ms simulated channel reads and instant message writes. The test clears the cache before the answer to represent a long turn. Compare the cold case with the case where both hints arrive early enough for checks to finish. The printed times cover message handling through submission and final answer through idle. They exclude the preceding typing and generation time.
+
+In `/health`, **Channel check** is the verification portion of **Message intake**. **First Codex delta** measures time from agent launch to the first observed nonempty Codex text fragment. **First agent text** still measures the first deliverable text event. These measurements overlap. Compare similar thread workloads and separate attachments from short text when investigating slow turns.
+
 `blocked_progress_cannot_block_answer_or_overwrite_completion` holds a progress edit open while the agent emits 100 more updates and a final answer. The answer must arrive before the edit is released. The completed card must be the last edit. Only routine activity labels are coalesced.
 
 For live comparisons, use matched workloads and compare `/health` intake, dispatch and delivery percentiles. Delivery now ends when the answer and associated files finish sending. A parallel status edit may still be settling. Request counts alone do not predict elapsed time.

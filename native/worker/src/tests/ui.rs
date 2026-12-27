@@ -20,6 +20,8 @@ pub struct MockDiscord {
         )>,
     >,
     gets: AtomicUsize,
+    pub get_delay_ms: AtomicUsize,
+    pub ack_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     parent_public: AtomicBool,
     guild: String,
     parent: String,
@@ -33,6 +35,8 @@ impl MockDiscord {
             history: Default::default(),
             stalled_edit: Default::default(),
             gets: AtomicUsize::new(0),
+            get_delay_ms: AtomicUsize::new(0),
+            ack_gate: Default::default(),
             parent_public: AtomicBool::new(false),
             guild: s.guild.clone(),
             parent: s.parent.clone(),
@@ -319,6 +323,109 @@ async fn stopping_one_active_thread_keeps_other_thread_steerable() -> Result<()>
     ui.idle().await;
     assert_eq!(ui.app.store.last("200")?, "Still working");
     assert_eq!(ui.app.store.pending("200")?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn slash_verifies_during_ack_without_running_the_command_early() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let (release, wait) = tokio::sync::oneshot::channel();
+    *ui.mock().ack_gate.lock().unwrap() = Some(wait);
+    let (result, ()) = tokio::join!(ui.slash("health"), async {
+        ui.until(|| ui.mock().gets.load(Ordering::Relaxed) == 2)
+            .await;
+        assert!(ui.posts().is_empty());
+        release.send(()).unwrap();
+    });
+    result?;
+    assert_eq!(ui.mock().gets.load(Ordering::Relaxed), 2);
+    assert_eq!(ui.posts()[0].1["type"], 5);
+    assert!(
+        ui.posts().last().unwrap().1["content"]
+            .as_str()
+            .unwrap()
+            .contains("System health")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn typing_and_text_delta_hide_discord_verification_latency() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    ui.app
+        .store
+        .db()?
+        .execute_batch(include_str!("../schema.sql"))?;
+    let gets = || ui.mock().gets.load(Ordering::Relaxed);
+    let s = &ui.app.store;
+    let typing = json!({"guild_id":s.guild,"user_id":s.owner,"channel_id":"100"});
+    for field in ["guild_id", "user_id", "channel_id"] {
+        let mut invalid = typing.clone();
+        invalid[field] = json!("unknown");
+        ui.app.typing(&invalid);
+    }
+    tokio::task::yield_now().await;
+    assert_eq!(gets(), 0);
+    ui.mock().get_delay_ms.store(200, Ordering::Relaxed);
+    for warm in [false, true] {
+        ui.app.api.channels.clear();
+        let before = gets();
+        if warm {
+            ui.app.typing(&typing);
+            ui.app.typing(&typing);
+            ui.until(|| gets() == before + 2).await;
+        }
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let (draft, wait) = tokio::sync::oneshot::channel();
+        let (done, finish) = tokio::sync::oneshot::channel();
+        ui.script(move |_, tx| async move {
+            ready.send(()).unwrap();
+            wait.await.unwrap();
+            if warm {
+                tx.send(Event::TextStarted).unwrap();
+            }
+            finish.await.unwrap();
+            tx.send(Event::Answer("final".into())).unwrap();
+            Ok(())
+        });
+        let start = Instant::now();
+        ui.message("100", if warm { "102" } else { "101" }, "test")
+            .await?;
+        let elapsed = start.elapsed();
+        assert_eq!(gets(), before + 2);
+        started.await?;
+        ui.app.api.channels.clear();
+        draft.send(()).unwrap();
+        if warm {
+            ui.until(|| gets() == before + 4).await;
+        }
+        let final_start = Instant::now();
+        done.send(()).unwrap();
+        ui.idle().await;
+        eprintln!(
+            "typing={warm} intake={elapsed:?} delivery through idle={:?}",
+            final_start.elapsed()
+        );
+        assert_eq!(gets(), before + 4);
+        assert_eq!(ui.state(), "Done");
+    }
+    let db = s.db()?;
+    ui.until(|| {
+        db.query_row(
+            "SELECT count(*) FROM metrics WHERE name='intake_check'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .ok()
+            == Some(2)
+    })
+    .await;
+    let times = db
+        .prepare("SELECT value FROM metrics WHERE name='intake_check' ORDER BY rowid")?
+        .query_map([], |r| r.get::<_, f64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    assert_eq!(times.len(), 2);
+    assert!(times[0] >= 0.2 && times[1] < times[0], "{times:?}");
     Ok(())
 }
 

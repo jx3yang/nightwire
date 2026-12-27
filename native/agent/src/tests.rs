@@ -179,6 +179,10 @@ async fn resume_steer_question_and_final_message() {
             read(&mut lines).await["result"]["answers"]["field"]["answers"][0],
             "B"
         );
+        for (tid, delta) in [("other", "ignore"), ("t", ""), ("t", "one"), ("t", "two")] {
+            send(&mut reply,json!({"method":"item/agentMessage/delta","params":{"threadId":SID,"turnId":tid,"delta":delta}})).await.unwrap();
+        }
+        assert!(matches!(received.recv().await, Some(Event::TextStarted)));
         for (tid, phase, body) in [
             ("unrelated", "commentary", "ignore"),
             ("t", "commentary", "progress"),

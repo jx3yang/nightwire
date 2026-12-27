@@ -422,8 +422,10 @@ pub fn report(db: &Connection, uptime: Duration, active: usize, hours: u32) -> S
         for (key, label) in [
             ("gateway", "Discord gateway"),
             ("intake", "Message intake"),
+            ("intake_check", "Channel check"),
             ("ack", "Slash ACK"),
             ("dispatch", "Agent dispatch"),
+            ("first_delta", "First Codex delta"),
             ("first_text", "First agent text"),
             ("koji_api", "Koji API"),
             ("koji_shell", "Koji shell"),

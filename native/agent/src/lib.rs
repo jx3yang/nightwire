@@ -45,6 +45,8 @@ pub enum Event {
         api: Option<(u64, u64)>,
     },
     Draft(String),
+    /// First nonempty Codex text delta for a message. Never expose partial text.
+    TextStarted,
     Progress(String),
     Commentary(String),
     PeerCommentary(String, String),
@@ -532,6 +534,7 @@ async fn converse(
     let mut sid = String::new();
     let mut turn = String::new();
     let mut answer = String::new();
+    let mut streaming_text = false;
     let mut pending: Option<(String, Vec<PathBuf>, String)> = None;
     let mut receipts = std::collections::HashMap::<String, Receipt>::new();
     let mut queued = VecDeque::<(String, Vec<PathBuf>, Option<i64>)>::new();
@@ -758,6 +761,17 @@ async fn converse(
                 Some("interrupted") => Ok(Event::Stopped),
                 _ => Err("Codex turn failed. Check the session before retrying.".into()),
             };
+        }
+        if p["turnId"] == turn {
+            if method == "item/agentMessage/delta"
+                && !streaming_text
+                && p["delta"].as_str().is_some_and(|s| !s.is_empty())
+            {
+                streaming_text = true;
+                emit(Event::TextStarted)?;
+            } else if method == "item/completed" && p["item"]["type"] == "agentMessage" {
+                streaming_text = false;
+            }
         }
         if p["turnId"] == turn
             && let Some(update) = public_update(method, p, &mut answer)

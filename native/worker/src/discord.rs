@@ -211,6 +211,18 @@ impl Discord {
     pub async fn api(&self, method: Method, path: &str, data: Value) -> Result<Value> {
         #[cfg(test)]
         if let Some(mock) = &self.mock {
+            if path.starts_with("interactions/") {
+                let gate = mock.ack_gate.lock().unwrap().take();
+                if let Some(wait) = gate {
+                    wait.await.unwrap();
+                }
+            }
+            if method == Method::GET {
+                let delay = mock.get_delay_ms.load(std::sync::atomic::Ordering::Relaxed);
+                if delay > 0 {
+                    tokio::time::sleep(Duration::from_millis(delay as u64)).await;
+                }
+            }
             if method == Method::PATCH {
                 let stall = mock.stalled_edit.lock().unwrap().take();
                 if let Some((started, release)) = stall {

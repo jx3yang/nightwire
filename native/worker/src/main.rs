@@ -81,6 +81,28 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 impl App {
+    // Hints can only initiate the normal scoped REST checks. They never claim
+    // a message or grant access. The actual send/receive still checks again.
+    fn warm_channel(self: &Arc<Self>, tid: &str) {
+        let app = self.clone();
+        let tid = tid.to_owned();
+        tokio::spawn(async move {
+            if !app.draining.load(Ordering::Acquire)
+                && (tid == app.store.parent || app.store.agent(&tid).is_ok())
+            {
+                let _ = app.api.check(&app.store, &tid).await;
+            }
+        });
+    }
+    fn typing(self: &Arc<Self>, event: &Value) {
+        if event["guild_id"] == self.store.guild
+            && event["user_id"] == self.store.owner
+            && let Some(tid) = event["channel_id"].as_str()
+            && tid != self.store.parent
+        {
+            self.warm_channel(tid);
+        }
+    }
     fn waiting(&self, tid: &str) -> bool {
         self.decisions.lock().unwrap().contains_key(tid)
             || self
@@ -302,6 +324,7 @@ impl App {
         let mut pulse = tokio::time::interval(Duration::from_secs(15));
         pulse.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut first_text = true;
+        let mut first_delta = true;
         let mut receipts = HashMap::new();
         loop {
             let event = tokio::select! {
@@ -322,6 +345,14 @@ impl App {
                 self.metric("first_text", start);
             }
             let text = match event {
+                Event::TextStarted => {
+                    self.warm_channel(tid);
+                    if first_delta {
+                        self.metric("first_delta", start);
+                        first_delta = false;
+                    }
+                    continue;
+                }
                 Event::Draft(text) => {
                     card.progress(self, tid, &format!("Draft · {text}"));
                     continue;
@@ -731,6 +762,9 @@ impl App {
         }
         if kind == "INTERACTION_CREATE" && v["type"] == 2 {
             let token = field(v, "token")?;
+            // Overlap the scoped check with the ephemeral acknowledgement.
+            // No command runs until both the ACK and its own check succeed.
+            self.warm_channel(tid);
             self.api
                 .api(
                     Method::POST,
@@ -883,7 +917,10 @@ async fn serve(config: PathBuf) -> Result<()> {
     let mut shard = Shard::new(
         ShardId::ONE,
         token,
-        Intents::GUILDS | Intents::GUILD_MESSAGES | Intents::MESSAGE_CONTENT,
+        Intents::GUILDS
+            | Intents::GUILD_MESSAGES
+            | Intents::MESSAGE_CONTENT
+            | Intents::GUILD_MESSAGE_TYPING,
     );
     let mut timer = tokio::time::interval(Duration::from_millis(250));
     let mut sample = tokio::time::interval(Duration::from_secs(30));
@@ -951,6 +988,7 @@ async fn serve(config: PathBuf) -> Result<()> {
                     }
                 });
             }
+            Some("TYPING_START") if ready => app.typing(&d),
             Some("MESSAGE_CREATE") if ready && owner(&d, &app.store) => {
                 let Some(tid) = d["channel_id"].as_str() else {
                     continue;
