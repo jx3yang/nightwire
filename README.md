@@ -31,6 +31,8 @@ Check **Warm coverage** on the dashboard. If every observed start was warm, that
 
 ## Phone previews on Windows
 
+Open an HTML studio from Discord and stream its videos from your PC. See the [phone preview guide](docs/phone-previews.md) for setup, an example studio, connection checks and troubleshooting.
+
 After a release build, double-click [setup-phone.cmd](setup-phone.cmd). Sign in to Tailscale on Windows and connect the [mobile app](https://tailscale.com/download) with the same account. The launcher pairs the only matching Android or iOS device. If several match, set `NIGHTWIRE_PHONE_ID` to the desired peer's stable `ID` from `tailscale status --json` locally before running the launcher. Keep that output private.
 
 With the updated worker running, use `/resend` on a reply linking an HTML file and tap **Open on phone**. Use `/health` for **Open dashboard on phone**. Keep both devices connected and the PC awake. Links last up to one hour or until the worker exits. Run `native\target\release\nightwire.exe phone-off` to stop accepting new phone requests.
@@ -45,7 +47,7 @@ After a release build, double-click [dashboard.cmd](dashboard.cmd) in the Window
 
 Choose 1, 6 or 24 hours to compare latency, memory and Codex startup. Warm coverage counts acknowledged starts. An unused warmup can expire without a cold start. The Python figures are a fixed historical reference from three Windows health reports, with the calculation shown in the dashboard. [Measurement notes](docs/discord-ux.md#codex-warmup-measurements) explain the timing boundaries.
 
-The report contains 24 hours of numeric samples, including timestamps, even when viewing a shorter window. It runs locally without a web server. Keep the file private if you don't want to share activity times.
+The report contains 24 hours of numeric samples, including timestamps, even when viewing a shorter window. The desktop report opens directly from disk. With phone pairing enabled, `/health` also provides a temporary link to the report over Tailscale. Keep the file and links private if you don't want to share activity times.
 
 ## Upgrade an existing Windows installation
 
