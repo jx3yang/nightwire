@@ -256,15 +256,26 @@ fn advance(s: &Store, tid: &str, mid: i64) -> Result<()> {
 // Commit the receipt and any held prompt together. Never retry a claimed turn
 // after an ambiguous crash. An explicit new live message may start a fresh turn.
 fn claim(s: &Store, tid: &str, mid: i64, held: Option<&str>, starting: bool) -> Result<bool> {
+    claim_batch(s, tid, &[mid], held, starting)
+}
+fn claim_batch(
+    s: &Store,
+    tid: &str,
+    ids: &[i64],
+    held: Option<&str>,
+    starting: bool,
+) -> Result<bool> {
     let mut db = s.db()?;
     let tx = db.transaction()?;
-    if !unseen(&tx, s, tid, mid)? {
-        return Ok(false);
+    for &mid in ids {
+        if !unseen(&tx, s, tid, mid)? {
+            return Ok(false);
+        }
+        tx.execute(
+            "INSERT INTO discord_receipts VALUES(?,?)",
+            params![tid, mid],
+        )?;
     }
-    tx.execute(
-        "INSERT INTO discord_receipts VALUES(?,?)",
-        params![tid, mid],
-    )?;
     if let Some(prompt) = held {
         tx.execute(
             "INSERT INTO native_queue(tid,owner,prompt) VALUES(?,?,?)",
@@ -317,16 +328,19 @@ pub async fn incoming(app: &Arc<App>, message: &Value) -> Result<()> {
         }
         return Ok(());
     }
-    accept(app, tid, message, false).await?;
+    accept(app, tid, message, None).await?;
     Ok(())
 }
 
-async fn accept(app: &Arc<App>, tid: &str, v: &Value, recovered: bool) -> Result<bool> {
+async fn accept(app: &Arc<App>, tid: &str, v: &Value, batch: Option<&[i64]>) -> Result<bool> {
+    let recovered = batch.is_some();
     let s = &app.store;
     if !owner(v, s) || v["channel_id"] != tid || !matches!(v["type"].as_u64(), Some(0 | 19)) {
         return Ok(false);
     }
     let mid = field(v, "id")?.parse::<i64>()?;
+    let single = [mid];
+    let ids = batch.unwrap_or(&single);
     if !unseen(&s.db()?, s, tid, mid)? {
         return Ok(false);
     }
@@ -387,6 +401,12 @@ async fn accept(app: &Arc<App>, tid: &str, v: &Value, recovered: bool) -> Result
         Some(dir)
     } else if let Some(items) = files {
         let Ok(dir) = uploads::download(&app.api.http, items).await else {
+            if ids.len() > 1 {
+                if claim_batch(s, tid, ids, Some(&prompt), false)? {
+                    app.api.send(s,tid,"File download failed. Combined text saved in /queue. Review it and resend the files.",false).await?;
+                }
+                return Ok(false);
+            }
             app.api
                 .send(s, tid, "File download failed. Please resend.", false)
                 .await?;
@@ -422,7 +442,7 @@ async fn accept(app: &Arc<App>, tid: &str, v: &Value, recovered: bool) -> Result
         None
     };
     ensure!(!app.draining.load(Ordering::Acquire) || (!recovered && active(app, tid)));
-    if prompt.is_empty() || !claim(s, tid, mid, hold.then_some(&prompt), !live)? {
+    if prompt.is_empty() || !claim_batch(s, tid, ids, hold.then_some(&prompt), !live)? {
         return Ok(false);
     }
     if hold {
@@ -518,44 +538,132 @@ async fn thread(app: &Arc<App>, tid: String) -> Result<usize> {
             return Ok(1);
         }
     }
-    let path = format!("channels/{tid}/messages?after={after}&limit=100");
-    let page = app.api.api(Method::GET, &path, Value::Null).await?;
-    process_page(app, &tid, after, page).await
+    let mut next = after;
+    let mut history = Vec::new();
+    loop {
+        ensure!(!app.draining.load(Ordering::Acquire));
+        let path = format!("channels/{tid}/messages?after={next}&limit=100");
+        let page = app.api.api(Method::GET, &path, Value::Null).await?;
+        let items = ordered(page, s, &tid, next)?;
+        let full = items.len() == 100;
+        if let Some((last, _)) = items.last() {
+            next = *last;
+        }
+        history.extend(items);
+        if !full {
+            break;
+        }
+    }
+    process_history(app, &tid, after, history).await
 }
 
+#[cfg(test)]
 pub(super) async fn process_page(
     app: &Arc<App>,
     tid: &str,
     after: i64,
     page: Value,
 ) -> Result<usize> {
+    process_history(app, tid, after, ordered(page, &app.store, tid, after)?).await
+}
+
+fn ordinary(v: &Value, held: bool) -> bool {
+    let has_files = v["attachments"].as_array().is_some_and(|a| !a.is_empty());
+    let Some(text) = v["content"].as_str() else {
+        return false;
+    };
+    let command = text
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    !matches!(command.as_str(), "!send" | "!add" | "!clearfiles")
+        && !v["flags"].as_u64().is_some_and(|f| f & 8192 != 0)
+        && !(held && has_files)
+        && (has_files || !text.trim().is_empty())
+}
+
+fn merge(messages: &[(i64, Value)]) -> Value {
+    let mut v = messages[0].1.clone();
+    if messages.len() > 1 {
+        let text = messages
+            .iter()
+            .filter_map(|(_, m)| m["content"].as_str())
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        v["content"] = Value::String(text);
+        v["attachments"] = Value::Array(
+            messages
+                .iter()
+                .filter_map(|(_, m)| m["attachments"].as_array())
+                .flatten()
+                .cloned()
+                .collect(),
+        );
+    }
+    v
+}
+
+async fn process_history(
+    app: &Arc<App>,
+    tid: &str,
+    after: i64,
+    mut history: Vec<(i64, Value)>,
+) -> Result<usize> {
     let s = &app.store;
-    let mut count = 0;
+    let _guard = app.recovery.lock(tid).await;
+    let Ok(_launch) = app.launches.try_read() else {
+        return Ok(0);
+    };
+    history.dedup_by_key(|(id, _)| *id);
+    let last = history.last().map_or(after, |m| m.0);
+    let mut pending = Vec::new();
     let mut through = after;
-    for (mid, message) in ordered(page, s, tid, after)? {
+    {
+        let db = s.db()?;
+        for (mid, v) in history {
+            if owner(&v, s)
+                && matches!(v["type"].as_u64(), Some(0 | 19))
+                && unseen(&db, s, tid, mid)?
+            {
+                pending.push((mid, v));
+            } else if pending.is_empty() {
+                through = mid;
+            }
+        }
+    }
+    let mut count = 0;
+    let mut rest = pending.as_slice();
+    while !rest.is_empty() {
         if app.draining.load(Ordering::Acquire) {
             break;
         }
-        if owner(&message, s) {
-            let _guard = app.recovery.lock(tid).await;
-            let Ok(_launch) = app.launches.try_read() else {
-                break;
-            };
-            // Stop before the first unseen owner message during a live turn.
-            if active(app, tid) && unseen(&s.db()?, s, tid, mid)? {
-                app.recovery.deferred.lock().unwrap().insert(tid.into());
-                break;
-            }
-            if accept(app, tid, &message, true).await? {
-                count += 1;
-            }
+        if active(app, tid) {
+            app.recovery.deferred.lock().unwrap().insert(tid.into());
+            break;
         }
-        through = mid;
+        let held = s.queued(tid)? > 0 || interrupted(&s.db()?, tid)?;
+        let n = rest
+            .iter()
+            .take_while(|(_, v)| ordinary(v, held))
+            .count()
+            .max(1);
+        let (group, tail) = rest.split_at(n);
+        let ids = group.iter().map(|m| m.0).collect::<Vec<_>>();
+        if accept(app, tid, &merge(group), Some(&ids)).await? {
+            count += 1;
+        }
+        through = group[n - 1].0;
+        rest = tail;
     }
-    // Claims are durable individually. If we crash before this checkpoint,
+    if rest.is_empty() {
+        through = last;
+    }
+    // Each batch commits all its receipts together. If we crash before this checkpoint,
     // their receipts deduplicate the replay of the same page.
     if through > after {
-        let _guard = app.recovery.lock(tid).await;
         advance(s, tid, through)?;
     }
     Ok(count)
@@ -785,6 +893,47 @@ mod tests {
         assert_eq!(s.queued("2")?, 1);
         Ok(())
     }
+    #[test]
+    fn offline_files_keep_order_and_commands_split_batches() {
+        let messages = [
+            (
+                1,
+                json!({"content":"","attachments":[{"filename":"first.png"}]}),
+            ),
+            (
+                2,
+                json!({"content":"compare","attachments":[{"filename":"second.png"}]}),
+            ),
+        ];
+        assert!(messages.iter().all(|(_, v)| ordinary(v, false)));
+        let combined = merge(&messages);
+        assert_eq!(combined["content"], "compare");
+        assert_eq!(
+            combined["attachments"],
+            json!([{"filename":"first.png"},{"filename":"second.png"}])
+        );
+        assert!(!ordinary(&combined, true));
+        for cmd in ["!ADD", "!send now", "!clearfiles"] {
+            assert!(!ordinary(&json!({"content":cmd}), false));
+        }
+        assert!(!ordinary(&json!({"content":"voice","flags":8192}), false));
+    }
+
+    #[test]
+    fn batch_receipts_commit_together_or_roll_back() -> Result<()> {
+        let (_dir, s) = fixture()?;
+        assert!(claim(&s, "1", 52, None, false)?);
+        assert!(!claim_batch(&s, "1", &[51, 52], Some("partial"), false)?);
+        assert!(unseen(&s.db()?, &s, "1", 51)?);
+        assert_eq!(s.queued("1")?, 0);
+        assert!(claim_batch(&s, "1", &[51, 53], Some("combined"), false)?);
+        for mid in [51, 53] {
+            assert!(!unseen(&s.db()?, &s, "1", mid)?);
+        }
+        assert_eq!(s.queued("1")?, 1);
+        Ok(())
+    }
+
     #[test]
     fn history_pages_validate_channel_and_sort_snowflakes_numerically() -> Result<()> {
         let (_dir, s) = fixture()?;

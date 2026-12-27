@@ -1182,19 +1182,36 @@ async fn maintenance_acks_then_recovers_in_order_without_replay() -> Result<()> 
             [],
             |r| r.get::<_, i64>(0)
         )?,
-        101
+        102
     );
     ui.until(|| ui.mock().script.lock().unwrap().is_none())
         .await;
-    ui.script(|_, tx| async move {
-        tx.send(Event::Answer("second answer".into())).unwrap();
-        Ok(())
-    });
+    assert_eq!(ui.app.store.queued("100")?, 0);
     finish.send(()).unwrap();
-    ui.until(|| ui.app.store.last("100").is_ok_and(|s| s == "second answer"))
+    ui.until(|| ui.app.store.last("100").is_ok_and(|s| s == "first answer"))
         .await;
     ui.idle().await;
     assert_eq!(recovery::process_page(&ui.app, "100", 100, page).await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn offline_batch_preserves_order_and_excludes_claimed_messages() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let s = &ui.app.store;
+    recovery::finish(s, "100", State::Failed)?;
+    s.db()?
+        .execute("INSERT INTO discord_receipts VALUES('100',102)", [])?;
+    let msg = |id: &str, text: &str| json!({"channel_id":"100","id":id,"type":19,"author":{"id":s.owner},"content":text});
+    let page = json!([msg("104","last"),msg("102","already delivered"),msg("101","first"),msg("104","last"),{"channel_id":"100","id":"103","author":{"id":"other"},"type":0,"content":"ignore"}]);
+    for _ in 0..2 {
+        assert_eq!(
+            recovery::process_page(&ui.app, "100", 100, page.clone()).await?,
+            0
+        );
+    }
+    assert_eq!(s.queued("100")?, 1);
+    assert_eq!(s.take("100")?.as_deref(), Some("first\n\nlast"));
     Ok(())
 }
 
