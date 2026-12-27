@@ -24,6 +24,25 @@ The supervisor runs these workspace tests before activating an update. The trans
 
 ## Response time checks
 
+### Codex warmup measurements
+
+Use `/health hours:24` for the largest retained window. Compare **Resume warm** against **Resume cold**, and **New warm** against **New cold**. Rows show p50, p95 and count, measured from solo Codex launch (before warmup checkout) to a validated `turn/start` response. A cold fallback includes time spent waiting on the candidate. Failed starts without an acknowledgement have no latency sample. Discord intake, working-card creation and model generation are outside this interval. A difference between medians estimates the opportunity for savings. Fast sends and different workloads can bias this comparison.
+
+The worker saves numeric samples asynchronously in the existing SQLite `metrics` table for 24 hours. No message, path, session ID or PID is stored with these metrics. Compare time to the first nonempty Codex text delta separately using the same four groups with a `_delta` suffix. Durations are seconds.
+
+```sql
+SELECT name, count(*) AS n, round(avg(value)*1000,1) AS mean_ms
+FROM metrics
+WHERE stamp >= unixepoch()-86400
+  AND (name GLOB 'warm_*' OR name GLOB 'cold_*'
+       OR name IN ('pre_init','pre_used'))
+GROUP BY name;
+```
+
+`pre_init` measures speculative initialization, and `pre_used` measures remaining checkout wait for a usable candidate. Warmup counters describe events in the window. A start and its outcome can fall in different windows. Expired and replaced slots indicate speculative work that may have gone unused.
+
+**Idle Codex avg** reports paired `pre_rss` and `pre_private` snapshots in MiB for the prepared server and visible descendants at readiness. Samples are skipped if the server leaves the slot during measurement. This is neither a peak nor a time-weighted average. The same processes may already appear in **Children**. Compare **Worker** plus **Launcher** with the historical Python service, then add idle Codex separately to estimate the cost while waiting. RSS can include shared pages.
+
 Run `cargo test --manifest-path native/Cargo.toml -p nightwire --release --locked discord_rest_budget_per_turn -- --nocapture` to count requests in two consecutive, short, single-message turns. The fixture dispatches a gateway message and waits for the working card, agent answer and final edit. It excludes periodic history scans, startup, retries, HTTP rate limits and media uploads.
 
 | Turn | Channel reads on intake | Reads before agent launch | Reads at completion | Writes | Total |

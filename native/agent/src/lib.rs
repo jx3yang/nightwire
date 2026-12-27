@@ -246,7 +246,7 @@ impl Server {
 }
 
 mod warm;
-pub use warm::Warmup;
+pub use warm::{Sample, Warmup};
 
 pub async fn run(req: Request, commands: Commands, events: Events) -> Result<()> {
     Warmup::default().run(req, commands, events).await
@@ -257,8 +257,8 @@ async fn execute(
     commands: Commands,
     events: Events,
     prepared: Option<warm::Ready>,
+    trace: warm::Trace,
 ) -> Result<()> {
-    let initialized = prepared.is_some();
     let (mut server, reader) = match prepared {
         Some(ready) => ready,
         None => {
@@ -273,7 +273,7 @@ async fn execute(
         &events,
         reader,
         server.child.stdin.take().ok_or(LOST)?,
-        initialized,
+        trace,
     )
     .await;
     server.close().await;
@@ -564,8 +564,10 @@ async fn converse(
     events: &Events,
     reader: impl AsyncRead + Unpin,
     mut writer: impl AsyncWrite + Unpin,
-    initialized: bool,
+    trace: warm::Trace,
 ) -> Result<Event> {
+    let initialized = trace.initialized;
+    let mut first_delta = true;
     let mut lines = BufReader::new(reader).lines();
     let emit = |event| events.send(event).map_err(|_| LOST);
     let mut next = if initialized { 2 } else { 1 };
@@ -735,6 +737,7 @@ async fn converse(
                         .filter(|s| !s.is_empty())
                         .ok_or(PROTOCOL)?
                         .to_owned();
+                    trace.mark(req.session.is_some(), false);
                 }
                 _ => return Err(PROTOCOL.into()),
             }
@@ -798,6 +801,10 @@ async fn converse(
                 && p["delta"].as_str().is_some_and(|s| !s.is_empty())
             {
                 streaming_text = true;
+                if first_delta {
+                    first_delta = false;
+                    trace.mark(req.session.is_some(), true);
+                }
                 emit(Event::TextStarted)?;
             } else if method == "item/completed" && p["item"]["type"] == "agentMessage" {
                 streaming_text = false;

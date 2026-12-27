@@ -8,9 +8,43 @@ use tokio::sync::oneshot;
 pub(super) type Ready = (Server, BufReader<ChildStdout>);
 
 #[derive(Clone, Default)]
-pub struct Warmup(Arc<Mutex<Option<Slot>>>);
+pub struct Warmup(Arc<Mutex<Option<Slot>>>, Option<UnboundedSender<Sample>>);
+
+pub enum Sample {
+    Metric(&'static str, f64),
+    Ready(u32, std::sync::Weak<()>),
+}
+
+fn record(tx: &Option<UnboundedSender<Sample>>, name: &'static str, seconds: f64) {
+    if let Some(tx) = tx {
+        let _ = tx.send(Sample::Metric(name, seconds));
+    }
+}
+
+pub(super) struct Trace {
+    pub initialized: bool,
+    pub start: std::time::Instant,
+    pub tx: Option<UnboundedSender<Sample>>,
+}
+
+impl Trace {
+    pub fn mark(&self, resume: bool, delta: bool) {
+        let name = match (self.initialized, resume, delta) {
+            (true, true, false) => "warm_resume",
+            (false, true, false) => "cold_resume",
+            (true, false, false) => "warm_new",
+            (false, false, false) => "cold_new",
+            (true, true, true) => "warm_resume_delta",
+            (false, true, true) => "cold_resume_delta",
+            (true, false, true) => "warm_new_delta",
+            (false, false, true) => "cold_new_delta",
+        };
+        record(&self.tx, name, self.start.elapsed().as_secs_f64());
+    }
+}
 
 struct Slot {
+    _idle: Arc<()>,
     cwd: PathBuf,
     config: u64,
     access: Access,
@@ -57,6 +91,9 @@ async fn prepare(cmd: tokio::process::Command) -> Result<Ready> {
 }
 
 impl Warmup {
+    pub fn monitored(tx: UnboundedSender<Sample>) -> Self {
+        Self(Default::default(), Some(tx))
+    }
     pub fn start(&self, cwd: PathBuf, access: Access) {
         self.schedule(cwd, access, Duration::from_secs(30), command);
     }
@@ -79,8 +116,16 @@ impl Warmup {
             return;
         }
         let (mut tx, ready) = oneshot::channel();
+        let idle = Arc::new(());
+        let waiting = Arc::downgrade(&idle);
+        let metrics = self.1.clone();
+        if slot.is_some() {
+            record(&metrics, "pre_replaced", 1.);
+        }
+        record(&metrics, "pre_attempt", 1.);
         let expires = now + ttl;
         *slot = Some(Slot {
+            _idle: idle,
             config,
             cwd: cwd.clone(),
             access,
@@ -90,6 +135,7 @@ impl Warmup {
         let weak = Arc::downgrade(&self.0);
         tokio::spawn(async move {
             let Ok(cmd) = build(&cwd, Some(access)) else {
+                record(&metrics, "pre_failed", 1.);
                 return;
             };
             tokio::select! {
@@ -97,7 +143,11 @@ impl Warmup {
                 _=tx.closed()=>return,
                 _=tokio::time::sleep_until(expires)=>{},
                 result=prepare(cmd)=>{
-                    let Ok(server)=result else{return};
+                    let Ok(server)=result else{record(&metrics,"pre_failed",1.);return};
+                    record(&metrics,"pre_init",now.elapsed().as_secs_f64());
+                    if let (Some(tx),Some(pid))=(&metrics,server.0.child.id()){
+                        let _=tx.send(Sample::Ready(pid,waiting));
+                    }
                     if tx.send(server).is_err(){return}
                     tokio::time::sleep_until(expires).await;
                 }
@@ -108,6 +158,7 @@ impl Warmup {
                     .as_ref()
                     .is_some_and(|s| s.expires <= tokio::time::Instant::now())
                 {
+                    record(&metrics, "pre_expired", 1.);
                     *slot = None;
                 }
             }
@@ -130,6 +181,7 @@ impl Warmup {
         // bounded fallback before any thread or prompt has been submitted.
         let mut ready = item.ready.await.ok()?;
         if config_key(&req.cwd) != Some(item.config) {
+            record(&self.1, "pre_stale", 1.);
             return None;
         }
         if ready.0.child.try_wait().ok()?.is_some() {
@@ -139,11 +191,22 @@ impl Warmup {
     }
 
     pub async fn run(&self, req: Request, commands: Commands, events: Events) -> Result<()> {
+        let start = std::time::Instant::now();
         let prepared = tokio::time::timeout(Duration::from_millis(500), self.take(&req))
             .await
-            .ok()
-            .flatten();
-        execute(req, commands, events, prepared).await
+            .unwrap_or_else(|_| {
+                record(&self.1, "pre_timeout", 1.);
+                None
+            });
+        if prepared.is_some() {
+            record(&self.1, "pre_used", start.elapsed().as_secs_f64());
+        }
+        let trace = Trace {
+            initialized: prepared.is_some(),
+            start,
+            tx: self.1.clone(),
+        };
+        execute(req, commands, events, prepared, trace).await
     }
 }
 
@@ -197,9 +260,20 @@ mod tests {
         assert!(cache.take(&req).await.is_none());
         let (_guard, commands) = unbounded_channel();
         let (events, mut received) = unbounded_channel();
+        let (metrics, mut samples) = unbounded_channel();
         tokio::time::timeout(
             Duration::from_secs(10),
-            execute(req, commands, events, Some(prepared)),
+            execute(
+                req,
+                commands,
+                events,
+                Some(prepared),
+                Trace {
+                    initialized: true,
+                    start: std::time::Instant::now(),
+                    tx: Some(metrics),
+                },
+            ),
         )
         .await
         .unwrap()
@@ -209,6 +283,10 @@ mod tests {
             matches!(received.recv().await,Some(Event::AgentSettings(Some(m),Some(e))) if m=="fresh-model" && e=="high")
         );
         assert!(matches!(received.recv().await, Some(Event::Answer(_))));
+        assert!(matches!(
+            samples.recv().await,
+            Some(Sample::Metric("warm_resume", _))
+        ));
     }
     #[tokio::test]
     async fn changed_config_discards_prepared_slot() {

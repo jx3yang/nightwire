@@ -925,7 +925,7 @@ async fn serve(config: PathBuf) -> Result<()> {
     let token = api.token.clone();
     s.init()?;
     let app = Arc::new(App {
-        warmup: Default::default(),
+        warmup: health::monitor(s.file.clone()),
         control: control.clone(),
         recovery: recovery::Recovery::default(),
         decisions: Default::default(),

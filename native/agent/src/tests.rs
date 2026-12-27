@@ -211,10 +211,31 @@ async fn resume_steer_question_and_final_message() {
             matches!(received.recv().await,Some(Event::Steered(r)) if r.message==Some(789) && r.recorded.is_some())
         );
     };
+    let (metrics, mut samples) = unbounded_channel();
     let (result, _) = tokio::join!(
-        converse(request(), rx, &events, reader, writer, false),
+        converse(
+            request(),
+            rx,
+            &events,
+            reader,
+            writer,
+            warm::Trace {
+                initialized: false,
+                start: std::time::Instant::now(),
+                tx: Some(metrics)
+            }
+        ),
         server
     );
+    assert!(matches!(
+        samples.try_recv(),
+        Ok(Sample::Metric("cold_resume", _))
+    ));
+    assert!(matches!(
+        samples.try_recv(),
+        Ok(Sample::Metric("cold_resume_delta", _))
+    ));
+    assert!(samples.try_recv().is_err());
     assert!(matches!(result,Ok(Event::Answer(answer)) if answer=="done"));
 }
 
@@ -226,7 +247,19 @@ async fn stop_before_handshake() {
     let (a, _b) = tokio::io::duplex(4096);
     let (reader, writer) = tokio::io::split(a);
     assert!(matches!(
-        converse(request(), rx, &events, reader, writer, false).await,
+        converse(
+            request(),
+            rx,
+            &events,
+            reader,
+            writer,
+            warm::Trace {
+                initialized: false,
+                start: std::time::Instant::now(),
+                tx: None
+            }
+        )
+        .await,
         Ok(Event::Stopped)
     ));
 }
@@ -279,7 +312,21 @@ async fn new_turn_decline_and_interrupt() {
         assert_eq!(interrupt["method"], "turn/interrupt");
         assert_eq!(interrupt["params"]["turnId"], "t");
     };
-    let (result, _) = tokio::join!(converse(req, rx, &events, reader, writer, false), server);
+    let (result, _) = tokio::join!(
+        converse(
+            req,
+            rx,
+            &events,
+            reader,
+            writer,
+            warm::Trace {
+                initialized: false,
+                start: std::time::Instant::now(),
+                tx: None
+            }
+        ),
+        server
+    );
     assert!(matches!(result, Ok(Event::Stopped)));
 }
 

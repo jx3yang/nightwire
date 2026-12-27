@@ -38,8 +38,7 @@ use windows_sys::Win32::{
 const MIB: f64 = 1048576.0;
 
 // Follow only contiguous launcher ancestors, never sibling agents.
-fn tree() -> HashMap<u32, usize> {
-    let root = std::process::id();
+fn tree(root: u32) -> HashMap<u32, usize> {
     let mut ids = HashMap::from([(root, 0)]);
     let mut entries = HashMap::new();
     // SAFETY: a valid process snapshot is closed once, and the entry declares its size.
@@ -89,6 +88,9 @@ fn tree() -> HashMap<u32, usize> {
             break;
         }
     }
+    if root != std::process::id() {
+        return ids;
+    }
     let mut child = root;
     while let Some(&(parent, _)) = entries.get(&child) {
         if ids.contains_key(&parent) || !entries.get(&parent).is_some_and(|e| e.1) {
@@ -98,6 +100,77 @@ fn tree() -> HashMap<u32, usize> {
         child = parent;
     }
     ids
+}
+
+pub fn monitor(path: std::path::PathBuf) -> nightwire_agent::Warmup {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut batch = Vec::new();
+        while rx.recv_many(&mut batch, 64).await > 0 {
+            let path = path.clone();
+            let samples = std::mem::take(&mut batch);
+            let result = tokio::task::spawn_blocking(move || {
+                let db =
+                    Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+                save_startup(&db, samples)
+            })
+            .await;
+            if !matches!(result, Ok(Ok(()))) {
+                crate::log_event("Codex telemetry write failed");
+            }
+        }
+    });
+    nightwire_agent::Warmup::monitored(tx)
+}
+
+fn save_startup(db: &Connection, samples: Vec<nightwire_agent::Sample>) -> rusqlite::Result<()> {
+    use nightwire_agent::Sample;
+    let stamp = now();
+    let mut rows = vec![];
+    for sample in samples {
+        match sample {
+            Sample::Metric(key, v) => rows.push((key, v)),
+            Sample::Ready(pid, idle) => {
+                // Don't count an active turn if checkout raced the snapshot.
+                if idle.strong_count() == 0 {
+                    continue;
+                }
+                let mut rss = 0.;
+                let mut private = 0.;
+                let mut root = false;
+                for id in tree(pid).into_keys() {
+                    let mut mem = PROCESS_MEMORY_COUNTERS_EX {
+                        cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+                        ..Default::default()
+                    };
+                    // SAFETY: initialized, sized buffer and one close per valid handle.
+                    unsafe {
+                        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+                        if h.is_null() {
+                            continue;
+                        }
+                        if K32GetProcessMemoryInfo(h, (&raw mut mem).cast(), mem.cb) != 0 {
+                            root |= id == pid;
+                            rss += mem.WorkingSetSize as f64 / MIB;
+                            private += mem.PrivateUsage as f64 / MIB;
+                        }
+                        CloseHandle(h);
+                    }
+                }
+                if root && idle.strong_count() > 0 {
+                    rows.extend([("pre_rss", rss), ("pre_private", private)]);
+                }
+            }
+        }
+    }
+    let tx = db.unchecked_transaction()?;
+    for (key, v) in rows {
+        tx.execute(
+            "INSERT INTO metrics(stamp,name,value) VALUES(?,?,?)",
+            params![stamp, key, v],
+        )?;
+    }
+    tx.commit()
 }
 
 fn gpu(ids: &HashSet<u32>) -> Option<(f64, f64)> {
@@ -211,7 +284,7 @@ fn resources() -> Vec<(&'static str, f64)> {
             (host.ullTotalPhys - host.ullAvailPhys) as f64 / MIB,
         ));
     }
-    let ids = tree();
+    let ids = tree(std::process::id());
     let mut previous = PREVIOUS.lock().unwrap();
     let t = Instant::now();
     let mut baseline = HashMap::new();
@@ -425,6 +498,10 @@ pub fn report(db: &Connection, uptime: Duration, active: usize, hours: u32) -> S
             ("intake_check", "Channel check"),
             ("ack", "Slash ACK"),
             ("dispatch", "Agent dispatch"),
+            ("warm_resume", "Resume warm"),
+            ("cold_resume", "Resume cold"),
+            ("warm_new", "New warm"),
+            ("cold_new", "New cold"),
             ("first_delta", "First Codex delta"),
             ("first_text", "First agent text"),
             ("koji_api", "Koji API"),
@@ -457,6 +534,22 @@ pub fn report(db: &Connection, uptime: Duration, active: usize, hours: u32) -> S
     if let Ok((tokens,saved))=db.query_row("SELECT sum(CASE WHEN name='koji_input' THEN value ELSE 0 END),sum(CASE WHEN name='koji_saved' THEN value ELSE 0 END) FROM metrics WHERE stamp>=? AND name IN ('koji_input','koji_saved')", [start],|r|Ok((r.get::<_,f64>(0)?,r.get::<_,f64>(1)?))) {
         let _=writeln!(text,"Koji · {tokens:.0} input tokens · {:.1} MiB replay trimmed",saved/1048576.);
     }
+    if let Ok((attempts,used,expired,replaced,failed,timeout,stale))=db.query_row(
+        "SELECT sum(name='pre_attempt'),sum(name='pre_used'),sum(name='pre_expired'),
+        sum(name='pre_replaced'),sum(name='pre_failed'),sum(name='pre_timeout'),sum(name='pre_stale')
+        FROM metrics WHERE stamp>=? AND name GLOB 'pre_*'",[start],
+        |r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?,r.get::<_,i64>(4)?,r.get::<_,i64>(5)?,r.get::<_,i64>(6)?))){
+        let _=writeln!(text,"Warmup · {attempts} started · {used} used · {expired} expired");
+        if replaced+failed+timeout+stale>0 {
+            let _=writeln!(text,"{replaced} replaced · {failed} failed · {timeout} timed out · {stale} stale");
+        }
+    }
+    if let Ok((rss,private,n))=db.query_row(
+        "SELECT avg(CASE WHEN name='pre_rss' THEN value END),avg(CASE WHEN name='pre_private' THEN value END),count(*)/2
+        FROM metrics WHERE stamp>=? AND name IN ('pre_rss','pre_private')",[start],
+        |r|Ok((r.get::<_,f64>(0)?,r.get::<_,f64>(1)?,r.get::<_,i64>(2)?))){
+        let _=writeln!(text,"Idle Codex avg · {rss:.1} RSS · {private:.1} private MiB (n={n})");
+    }
     text.push_str("```");
     text
 }
@@ -464,6 +557,41 @@ pub fn report(db: &Connection, uptime: Duration, active: usize, hours: u32) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn warmup_dashboard_separates_startup_and_ignores_claimed_memory() {
+        use nightwire_agent::Sample::*;
+        use std::sync::Arc;
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE metrics(stamp REAL,name TEXT,value REAL)")
+            .unwrap();
+        let idle = Arc::new(());
+        save_startup(
+            &db,
+            vec![
+                Metric("warm_new", 0.044),
+                Metric("cold_resume", 0.261),
+                Metric("pre_attempt", 1.),
+                Metric("pre_used", 0.004),
+                Ready(std::process::id(), Arc::downgrade(&idle)),
+                Ready(std::process::id(), Default::default()),
+            ],
+        )
+        .unwrap();
+        let text = report(&db, Duration::ZERO, 0, 1);
+        assert!(
+            text.contains("1 started · 1 used · 0 expired") && text.contains("private MiB (n=1)"),
+            "{text}"
+        );
+        assert!(
+            text.lines()
+                .any(|s| s.contains("New warm") && s.contains("44ms"))
+        );
+        assert!(
+            text.lines()
+                .any(|s| s.contains("Resume cold") && s.contains("261ms"))
+        );
+        assert!(!text.contains("Resume warm"));
+    }
     #[test]
     fn dashboard() {
         let db = Connection::open_in_memory().unwrap();
