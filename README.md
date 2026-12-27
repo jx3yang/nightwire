@@ -6,6 +6,14 @@ Run local Codex, Claude Code and Koji sessions from a private Discord channel on
 
 Nightwire and its agent integrations run in Rust. No Python installation is required. Koji runs as a separate native process using its JSONL bridge.
 
+## Performance dashboard
+
+After a release build, double-click [dashboard.cmd](dashboard.cmd) in the Windows checkout. It reads the local metrics database and opens the report in your browser. Bookmark `%LOCALAPPDATA%\Nightwire\dashboard.html`. A worker with dashboard support regenerates it roughly once a minute. For older workers, run the launcher again to update the snapshot.
+
+Choose 1, 6 or 24 hours to compare latency, memory and Codex startup. Warm coverage counts acknowledged starts. An unused warmup can expire without a cold start. The Python figures are a fixed historical reference from three Windows health reports, with the calculation shown in the dashboard. [Measurement notes](docs/discord-ux.md#codex-warmup-measurements) explain the timing boundaries.
+
+The report contains 24 hours of numeric samples, including timestamps, even when viewing a shorter window. It runs locally without a web server. Keep the file private if you don't want to share activity times.
+
 ## Upgrade an existing Windows installation
 
 Run this once from the checkout after building both executables. Finish active turns first. The old updater requires a Python package and cannot install the native release directly.

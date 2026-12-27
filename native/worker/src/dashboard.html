@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Nightwire · Performance</title>
+<style>
+*{box-sizing:border-box}body{background:#0c1119;color:#ecf2fb;margin:auto;max-width:1220px;padding:28px;font:15px/1.5 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums}header,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid #283344;padding-bottom:20px}strong{font-size:19px;letter-spacing:-.5px}strong i{display:inline-grid;place-items:center;width:36px;height:36px;background:#89efd2;color:#0d2331;border-radius:12px;font:bold 24px system-ui;margin-right:10px}
+h1{font-size:30px;letter-spacing:-1px;margin:0}h2{font-size:17px;margin:0 0 12px}p{margin:6px 0}small,p,footer,summary,th{color:#a1b1c6;font-size:13px}nav{margin:24px 0 18px}button{color:#b3bfd1;background:none;border:0;padding:8px 15px;border-radius:7px;cursor:pointer;font:inherit}button:hover{color:white}button.on{background:#274844;color:#9bf9db}
+section,.tabs{border:1px solid #293546;border-radius:15px;background:#121b27;padding:20px;min-width:0}.tabs{padding:4px;border-radius:11px}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:14px}.pair{grid-template-columns:1fr 1fr}
+.big{font-size:31px;letter-spacing:-1px;font-weight:600;margin:5px 0}.green{color:#80ebc8}.blue{color:#91baff}.amber{color:#ffca87}.badge{background:#192432;border-radius:8px;padding:6px 11px;font-size:13px}
+table{border-collapse:collapse;width:100%;font-size:14px;white-space:nowrap}td,th{text-align:right;padding:9px 7px;border-bottom:1px solid #233041}td:first-child,th:first-child{text-align:left;padding-left:0}th{font-weight:500}tr:last-child td{border:0}tbody tr:hover{background:#182434}.scroll{overflow:auto}.track{height:7px;background:#273447;border-radius:8px;overflow:hidden;margin:6px 0 14px}.track div{background:currentColor;height:100%;border-radius:8px}.track .ref{color:#7e8ea8}details,footer{margin:18px 0}summary{cursor:pointer}svg{display:block;width:100%;margin-top:12px}svg text{fill:#a1b1c6;font:12px 'Segoe UI'}section>small{font-weight:600}footer{border-top:1px solid #293546;padding-top:13px}
+@media(max-width:900px){.grid{grid-template-columns:1fr 1fr}.pair{grid-template-columns:1fr}body{padding:15px}section{padding:14px}.big{font-size:25px}}@media(max-width:480px){.grid{gap:8px}.big{font-size:22px}h1{font-size:25px}small,p{font-size:12px}}
+</style>
+<header><strong><i>N</i>Nightwire</strong><div id="stamp" class="badge"></div></header>
+<nav><h1>Performance</h1><div class="tabs" id="tabs"></div></nav>
+<main id="report"></main>
+<details><summary>How to read the Python comparison</summary>
+<p>Python reference · Three saved Windows health reports at 4, 5 and 6 PM Eastern on Dec 25, 2026. Latency uses the median of available hourly p50s. Intake used 10, 13 and 9 ms, dispatch 321, 264 and 286 ms, delivery 579, 904 and 647 ms. Steering had two populated hours at 3 ms each. Memory uses the mean of three service snapshots. These are historical observations on one machine.</p>
+<p>Rust p50 is the median of individual samples. p95 uses nearest rank. Rust and Python ran different tasks and their timing boundaries differ. A lower number suggests better performance for this window. Missing measurements stay blank. Startup runs from Codex launch request to turn acknowledgement, including any wait for initialization. A warm checkout by itself excludes thread restoration.</p>
+<p>Service memory combines worker and launcher at matching timestamps. Idle Codex includes visible helpers at readiness. It may already be counted under children. Private memory measures committed private bytes. RSS is resident memory and may include shared pages.</p></details>
+<footer>Local report · Last 24 hours retained · Rechecks every minute while visible. Run dashboard.cmd to regenerate on demand.</footer>
+<script>
+const data=__SERIES__, end=__STAMP__, $=id=>document.getElementById(id);
+const time=t=>new Date(t*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+const fmt=x=>x==null?'—':x>=1?x.toFixed(2)+' s':(1000*x).toFixed(x<.01?2:0)+' ms';
+const mib=x=>x==null?'—':x.toFixed(1)+' MiB';
+const pct=(n,d)=>d?+(100*n/d).toFixed(1)+'%':'—';
+const avg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null;
+function stats(a){
+ a=[...a].sort((x,y)=>x-y);let n=a.length;
+ return {n,mid:n?(a[Math.floor((n-1)/2)]+a[Math.floor(n/2)])/2:null,tail:n?a[Math.ceil(.95*n)-1]:null}
+}
+function table(labels,rows){return '<div class="scroll"><table><thead><tr>'+labels.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'}
+function card(label,value,sub,cls=''){return '<section><small>'+label+'</small><div class="big '+cls+'">'+value+'</div><p>'+sub+'</p></section>'}
+function diff(x,ref){if(x==null||!ref)return '—';let v=(x/ref-1)*100;return '<span class="'+(v<=0?'green':'amber')+'">'+(v>0?'+':'')+v.toFixed(1)+'%</span>'}
+function graph(points,start){
+ if(!points.length)return '<p>No service samples yet.</p>';
+ const max=Math.max(5,Math.ceil(Math.max(...points.map(r=>r[1]))/5)*5);
+ let d='',prev=-Infinity;
+ for(const [t,v] of points){d+=(t-prev>95?'M':'L')+(40+454*(t-start)/(end-start)).toFixed(1)+' '+(109-96*v/max).toFixed(1)+' ';prev=t}
+ return '<svg role="img" aria-label="Service private memory in MiB" viewBox="0 0 510 140">'+[0,.5,1].map(a=>'<path stroke="#2a394b" d="M40 '+(109-a*96)+'H495"/><text x="1" y="'+(113-a*96)+'">'+max*a+'</text><text text-anchor="'+(a===0?'start':a===1?'end':'middle')+'" x="'+(40+454*a)+'" y="133">'+time(start+(end-start)*a)+'</text>').join('')+'<path d="'+d+'" fill="none" stroke="#80ebc8" stroke-width="2"/></svg>'
+}
+function render(){
+ let h=Number(location.hash.slice(1));if(![1,6,24].includes(h))h=1;
+ $('tabs').innerHTML=[1,6,24].map(x=>'<button class="'+(x===h?'on':'')+'" onclick="location.hash='+x+'">'+x+'h</button>').join('')+'<button onclick="location.reload()">↻ Refresh</button>';
+ const start=end-h*3600, series=k=>data[k].filter(r=>r[0]>=start), vals=k=>series(k).map(r=>r[1]), n=k=>vals(k).length, s=k=>stats(vals(k));
+ const combined=k=>{let b=new Map(series('launcher_'+k));return series('rust_'+k).filter(r=>b.has(r[0])).map(([t,v])=>[t,v+b.get(t)])};
+ const ram=combined('private'), service=avg(ram.map(r=>r[1])),rss=avg(combined('rss').map(r=>r[1])),extra=avg(vals('pre_private')),total=service!=null&&extra!=null?service+extra:null;
+ const hits=n('warm_resume')+n('warm_new'),cold=n('cold_resume')+n('cold_new'),used=n('pre_used'),attempts=n('pre_attempt');
+ const latency=[['Message intake','intake',.010],['Channel check','intake_check'],['Slash ACK','ack'],['Agent dispatch','dispatch',.286],['Steering ACK','steer',.003],['Final delivery','delivery',.647],['Discord gateway','gateway'],['First Codex text delta','first_delta'],['First agent text','first_text'],['Agent turn','turn'],['Event loop lag','loop'],['Update to online','update_ready'],['Koji API','koji_api'],['Koji shell','koji_shell']];
+ const bar=(label,v,cls)=>'<div class="row"><small>'+label+'</small><b>'+mib(v)+'</b></div><div class="track"><div class="'+cls+'" style="width:'+100*v/Math.max(114.5,total||0,service||0)+'%"></div></div>';
+ let html='<div class="grid">'+card('Warm coverage',pct(hits,hits+cold),hits+' warm · '+cold+' cold starts','green')+card('Process checkout',fmt(s('pre_used').mid),used+' used · '+n('pre_expired')+' expired','blue')+card('Message intake',fmt(s('intake').mid),diff(s('intake').mid,.010)+' vs Python median')+card('Service private',mib(service),diff(service,114.5)+' vs Python mean')+'</div>';
+ html+='<div class="grid pair"><section><h2>Codex startup</h2>'+table(['Session','Warm p50','Cold p50','Warm / cold'],[['Resume','resume'],['New','new'],['Resume → text','resume_delta'],['New → text','new_delta']].map(([label,k])=>[label,fmt(s('warm_'+k).mid),fmt(s('cold_'+k).mid),n('warm_'+k)+' / '+n('cold_'+k)]))+'<p>'+(!cold&&hits?'All observed starts were warm. No cold comparison yet.':'Compare like sessions. Text timings include model response time.')+'</p><p>'+attempts+' attempts · '+n('pre_init')+' initialized · '+fmt(s('pre_init').mid)+' median initialization</p><p>'+n('pre_replaced')+' replaced · '+n('pre_failed')+' failed · '+n('pre_timeout')+' timed out · '+n('pre_stale')+' stale</p></section>';
+ html+='<section><h2>Private memory</h2>'+bar('Python service',114.5,'ref')+bar('Rust service',service,'green')+bar('Rust + waiting Codex · estimate',total,'blue')+'<p>Waiting Codex adds '+mib(extra)+' private and '+mib(avg(vals('pre_rss')))+' RSS on average ('+n('pre_private')+' snapshots).</p><p>Service RSS · '+mib(rss)+' Rust / 32.0 MiB Python</p></section></div>';
+ html+='<section><div class="row"><h2>Latency</h2><small>Change compares medians · lower is faster</small></div>'+table(['Stage','Rust p50','Rust p95','Python p50','Change','Samples'],latency.filter(r=>r[2]||n(r[1])).map(([label,k,b])=>{let a=s(k);return [label,fmt(a.mid),fmt(a.tail),fmt(b),diff(a.mid,b),a.n]}))+'</section>';
+ html+='<div class="grid pair" style="margin-top:14px"><section><h2>Service private memory · MiB</h2>'+graph(ram,start)+'</section><section><h2>Resource use</h2>'+table(['Metric','Mean','Peak'],[['Service CPU',combined('cpu').map(r=>r[1]),true],['Child CPU',vals('child_cpu'),true],['Child RSS',vals('child_rss')],['GPU engine',vals('gpu'),true],['Dedicated VRAM',vals('vram')],['Host RAM',vals('host_used')]].map(([k,a,c])=>{let f=x=>c?x.toFixed(2)+'%':mib(x);return [k,a.length?f(avg(a)):'—',a.length?f(Math.max(...a)):'—']}))+'</section></div>';
+ $('report').innerHTML=html;
+}
+function statusLine(){const age=Date.now()/1000-end;$('stamp').textContent=(age>120?'Snapshot · ':'Updated · ')+new Date(end*1000).toLocaleString()}
+window.onhashchange=render;render();statusLine();setInterval(()=>{if(!document.hidden)location.reload()},60000);
+</script></html>

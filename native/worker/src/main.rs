@@ -3,6 +3,7 @@ mod card;
 use card::{Card, State};
 mod claude;
 mod commands;
+mod dashboard;
 mod koji;
 mod maintenance;
 mod output;
@@ -954,6 +955,7 @@ async fn serve(config: PathBuf) -> Result<()> {
     sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut ready = false;
     let mut inbox = Inbox::default();
+    let mut dashboard_due = Instant::now();
     loop {
         let raw = tokio::select! {
             _=app.shutdown.notified()=>std::process::exit(75),
@@ -964,8 +966,11 @@ async fn serve(config: PathBuf) -> Result<()> {
                 });
                 let a=app.clone();
                 let latency=shard.latency().recent().first().copied();
+                let refresh=Instant::now()>=dashboard_due;
+                if refresh {dashboard_due=Instant::now()+Duration::from_secs(60);}
                 tokio::task::spawn_blocking(move||{
                     if let Ok(db)=a.store.db(){health::record(&db,"loop",due.elapsed());health::sample(&db);if let Some(value)=latency{health::record(&db,"gateway",value);}}
+                    if refresh && dashboard::write(&a.store.file).is_err(){log_event("Dashboard refresh failed");}
                 });
                 continue;
             }

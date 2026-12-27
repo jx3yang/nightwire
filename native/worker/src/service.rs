@@ -237,6 +237,9 @@ fn install(
 }
 pub async fn run(action: &str) -> Result<()> {
     let home = PathBuf::from(env::var_os("LOCALAPPDATA").context("profile")?).join("Nightwire");
+    if action == "dashboard" {
+        return dashboard::write(&home.join("sessions.sqlite"));
+    }
     let cfg = home.join("config.toml");
     let runtime = home.join("runtime");
     let sid = account()?;
