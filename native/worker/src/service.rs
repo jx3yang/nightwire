@@ -237,6 +237,9 @@ fn install(
 }
 pub async fn run(action: &str) -> Result<()> {
     let home = PathBuf::from(env::var_os("LOCALAPPDATA").context("profile")?).join("Nightwire");
+    if matches!(action, "phone" | "phone-off") {
+        return phone::pair(&home, action == "phone").await;
+    }
     if action == "dashboard" {
         return dashboard::write(&home.join("sessions.sqlite"));
     }

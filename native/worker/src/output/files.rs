@@ -229,7 +229,7 @@ pub async fn offer(
             anyhow::bail!("Generated image unavailable");
         }
         if html && let Ok(link) = preview::link(app, tid, root, path).await {
-            title = format!("[Quick preview]({link}) · {title}");
+            title = format!("{link} · {title}");
         }
         if html || among(&ext, DOCS) || among(&ext, MEDIA) || among(&ext, "txt md markdown") {
             controls.push(add("original", "Open original")?);

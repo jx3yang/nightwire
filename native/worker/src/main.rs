@@ -8,6 +8,7 @@ mod delivery;
 mod koji;
 mod maintenance;
 mod output;
+mod phone;
 mod providers;
 mod queue;
 mod recovery;
@@ -488,6 +489,7 @@ impl App {
                 },
                 self.release(),
                 self.health(option(v, "hours").as_u64().unwrap_or(1).clamp(1, 24) as u32)?
+                    + &output::mobile_dashboard(self).await
             )),
             "sessions" | "context" | "status" | "tune" | "board" | "reset" | "handback"
             | "switch" => commands::handle(self, v, tid, cmd).await,

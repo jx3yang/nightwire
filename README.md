@@ -29,6 +29,16 @@ Discord's typing signal contains no draft text. During warmup Nightwire only per
 
 Check **Warm coverage** on the dashboard. If every observed start was warm, that's 100% coverage even if some drafts expired. Compare warm and cold resume times to estimate how much waiting this saves. [Implementation details](native/README.md#codex-startup)
 
+## Phone previews on Windows
+
+After a release build, double-click [setup-phone.cmd](setup-phone.cmd). Sign in to Tailscale on Windows and connect the [mobile app](https://tailscale.com/download) with the same account. The launcher pairs the only matching Android or iOS device. If several match, set `NIGHTWIRE_PHONE_ID` to the desired peer's stable `ID` from `tailscale status --json` locally before running the launcher. Keep that output private.
+
+With the updated worker running, use `/resend` on a reply linking an HTML file and tap **Open on phone**. Use `/health` for **Open dashboard on phone**. Keep both devices connected and the PC awake. Links last up to one hour or until the worker exits. Run `native\target\release\nightwire.exe phone-off` to stop accepting new phone requests.
+
+The HTTP listener binds to the PC's Tailscale IPv4 address on a dynamic port and checks the paired phone's source address and a random URL token. Your firewall and tailnet policy must allow the connection. Pairing only controls these previews. It does not restrict other services on your tailnet. Desktop **Quick preview** stays local.
+
+Use relative paths like `media/demo.mp4`. The sandboxed studio preview can serve supported media, scripts, styles and fonts anywhere beneath the HTML directory, including assets not referenced by the page. Use a dedicated folder. Absolute Windows paths and parent directories won't load. Dashboard links only serve the dashboard.
+
 ## Performance dashboard
 
 After a release build, double-click [dashboard.cmd](dashboard.cmd) in the Windows checkout. It reads the local metrics database and opens the report in your browser. Bookmark `%LOCALAPPDATA%\Nightwire\dashboard.html`. A worker with dashboard support regenerates it roughly once a minute. For older workers, run the launcher again to update the snapshot.

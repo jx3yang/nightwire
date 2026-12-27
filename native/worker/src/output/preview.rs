@@ -71,9 +71,9 @@ struct Page {
     host: String,
     key: String,
     db: PathBuf,
-    root: PathBuf,
+    scope: Option<(String, PathBuf)>,
     path: PathBuf,
-    tid: String,
+    pin: Option<String>,
 }
 impl Page {
     async fn serve(&self, stream: &mut TcpStream) -> Result<()> {
@@ -103,21 +103,27 @@ impl Page {
             }
         }
         ensure!(host == Some(self.host.as_str()));
+        if let Some(pin) = &self.pin {
+            ensure!(fs::read_to_string(self.db.with_file_name("phone.id"))? == *pin);
+        }
         let path = if name.is_empty() {
             self.path.clone()
         } else {
             asset(self.path.parent().context("parent")?, name).context("asset")?
         };
-        let db = rusqlite::Connection::open_with_flags(
-            &self.db,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        ensure!(
-            db.query_row("SELECT cwd FROM threads WHERE id=?", [&self.tid], |r| {
-                r.get::<_, String>(0)
-            })? == self.root.to_string_lossy()
-        );
-        drop(db);
+        if let Some((tid, root)) = &self.scope {
+            let db = rusqlite::Connection::open_with_flags(
+                &self.db,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            ensure!(
+                db.query_row("SELECT cwd FROM threads WHERE id=?", [tid], |r| {
+                    r.get::<_, String>(0)
+                })? == root.to_string_lossy()
+            );
+        } else {
+            ensure!(name.is_empty() && self.path == self.db.with_file_name("dashboard.html"));
+        }
         ensure!(files::regular(&path, false));
         let mut file = tokio::fs::File::open(&path).await?;
         let size = file.metadata().await?.len();
@@ -154,21 +160,55 @@ impl Page {
 }
 
 pub async fn link(app: &App, tid: &str, root: &Path, path: &Path) -> Result<String> {
-    let server = TcpListener::bind("127.0.0.1:0").await?;
+    let scope = Some((tid, root));
+    let local = listen(&app.store.file, scope, path, None).await?;
+    let mut links = format!("[Quick preview]({local})");
+    if let Some(peer) = phone::endpoint(&app.store).await
+        && let Ok(url) = listen(&app.store.file, scope, path, Some(peer)).await
+    {
+        links.push_str(&format!(" · [Open on phone]({url})"));
+    }
+    Ok(links)
+}
+
+pub async fn mobile_dashboard(app: &App) -> String {
+    let db = &app.store.file;
+    let path = db.with_file_name("dashboard.html");
+    if files::regular(&path, false)
+        && let Some(peer) = phone::endpoint(&app.store).await
+        && let Ok(url) = listen(db, None, &path, Some(peer)).await
+    {
+        return format!("\n[Open dashboard on phone]({url}) · 1h");
+    }
+    String::new()
+}
+
+use std::net::Ipv4Addr;
+async fn listen(
+    db: &Path,
+    scope: Option<(&str, &Path)>,
+    path: &Path,
+    phone: Option<(Ipv4Addr, Ipv4Addr, String)>,
+) -> Result<String> {
+    let ip = phone.as_ref().map_or(Ipv4Addr::LOCALHOST, |p| p.0);
+    let server = TcpListener::bind((ip, 0)).await?;
     let host = server.local_addr()?.to_string();
     let key = format!("/{}/", files::token()?);
     let url = format!("http://{host}{key}");
     let page = Arc::new(Page {
         host,
         key,
-        root: root.to_owned(),
-        db: app.store.file.clone(),
-        tid: tid.into(),
+        scope: scope.map(|(t, r)| (t.to_owned(), r.to_owned())),
+        db: db.to_owned(),
+        pin: phone.as_ref().map(|p| p.2.clone()),
         path: path.to_owned(),
     });
     tokio::spawn(async move {
         let _ = tokio::time::timeout(Duration::from_secs(3600), async {
-            while let Ok((mut stream, _)) = server.accept().await {
+            while let Ok((mut stream, peer)) = server.accept().await {
+                if phone.as_ref().is_some_and(|p| peer.ip() != p.1) {
+                    continue;
+                }
                 let page = page.clone();
                 tokio::spawn(async move {
                     if let Ok(Err(_)) =
@@ -190,6 +230,53 @@ pub async fn link(app: &App, tid: &str, root: &Path, path: &Path) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn phone_preview_ranges_and_revocation() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let db = dir.join("sessions.sqlite");
+        let page = dir.join("index.html");
+        let dashboard = dir.join("dashboard.html");
+        fs::write(&page, "studio")?;
+        fs::write(&dashboard, "stats")?;
+        fs::write(dir.join("clip.mp4"), "012345")?;
+        fs::write(dir.join("phone.id"), "test")?;
+        let conn = rusqlite::Connection::open(&db)?;
+        conn.execute_batch("CREATE TABLE threads (id TEXT,cwd TEXT);")?;
+        conn.execute(
+            "INSERT INTO threads VALUES ('1',?)",
+            [dir.to_string_lossy()],
+        )?;
+        let local = Ipv4Addr::LOCALHOST;
+        let phone = Some((local, local, String::from("test")));
+        let url = listen(&db, Some(("1", dir)), &page, phone.clone()).await?;
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        assert_eq!(client.get(&url).send().await?.text().await?, "studio");
+        let video = client
+            .get(format!("{url}clip.mp4"))
+            .header("Range", "bytes=1-3")
+            .send()
+            .await?;
+        assert_eq!(video.status(), 206);
+        assert_eq!(video.text().await?, "123");
+        let dash = listen(&db, None, &dashboard, phone).await?;
+        assert_eq!(client.get(&dash).send().await?.text().await?, "stats");
+        assert_eq!(
+            client.get(format!("{dash}clip.mp4")).send().await?.status(),
+            404
+        );
+        let blocked = listen(
+            &db,
+            None,
+            &dashboard,
+            Some((local, Ipv4Addr::new(127, 0, 0, 2), "test".into())),
+        )
+        .await?;
+        assert!(client.get(blocked).send().await.is_err());
+        fs::remove_file(dir.join("phone.id"))?;
+        assert_eq!(client.get(url).send().await?.status(), 404);
+        Ok(())
+    }
     #[test]
     fn preview_confines_assets() {
         for sample in [

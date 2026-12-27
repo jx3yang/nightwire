@@ -3,6 +3,7 @@ mod files;
 mod format;
 mod preview;
 use super::*;
+pub use preview::mobile_dashboard;
 use rusqlite::params;
 
 async fn upload(app: &App, tid: &str, name: &str, bytes: Vec<u8>) -> Result<()> {
