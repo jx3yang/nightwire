@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, io::Write, path::Path};
 const KEYS:&str="rust_private launcher_private rust_rss launcher_rss child_private child_rss
 rust_cpu launcher_cpu child_cpu gpu vram host_used host_total gateway intake intake_check
 ack dispatch steer delivery first_text first_delta turn loop update_ready koji_api koji_shell
+delivery_first delivery_format delivery_api delivery_upload delivery_files delivery_plain delivery_failed delivery_upload_errors
 warm_resume cold_resume warm_new cold_new warm_resume_delta cold_resume_delta warm_new_delta cold_new_delta
 pre_attempt pre_init pre_used pre_expired pre_replaced pre_failed pre_timeout pre_stale pre_private pre_rss";
 

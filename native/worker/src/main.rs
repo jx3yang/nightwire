@@ -4,6 +4,7 @@ use card::{Card, State};
 mod claude;
 mod commands;
 mod dashboard;
+mod delivery;
 mod koji;
 mod maintenance;
 mod output;
@@ -444,11 +445,7 @@ impl App {
                 // Keep the turn live until both operations have settled.
                 let (_, result) = tokio::join!(biased;
                     card.finish(self,tid,State::Complete),
-                    async {
-                        let sent=output::send(self,tid,&text,notify).await;
-                        if sent.is_ok(){self.metric("delivery",delivery);}
-                        sent
-                    }
+                    delivery::send(self,tid,&text,notify,delivery)
                 );
                 result
             } else {

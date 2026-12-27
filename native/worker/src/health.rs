@@ -508,6 +508,12 @@ pub fn report(db: &Connection, uptime: Duration, active: usize, hours: u32) -> S
             ("koji_shell", "Koji shell"),
             ("steer", "Steering ACK"),
             ("turn", "Agent turn"),
+            ("delivery_first", "First Discord post"),
+            ("delivery_format", "Formatting"),
+            ("delivery_api", "Discord API"),
+            ("delivery_upload", "Upload time"),
+            ("delivery_plain", "No upload total"),
+            ("delivery_files", "With upload total"),
             ("delivery", "Final delivery"),
             ("loop", "Loop lag"),
         ] {

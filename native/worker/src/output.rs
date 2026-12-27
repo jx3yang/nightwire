@@ -8,27 +8,31 @@ use rusqlite::params;
 async fn upload(app: &App, tid: &str, name: &str, bytes: Vec<u8>) -> Result<()> {
     use reqwest::multipart::{Form, Part};
     app.api.check(&app.store, tid).await?;
-    let payload = json!({"flags":4096,"allowed_mentions":{"parse":[]}});
-    #[cfg(test)]
-    if let Some(mock) = &app.api.mock {
-        mock.reply(&Method::POST,"mock-upload",&json!({"name":name,"bytes":bytes.len(),"png":bytes.starts_with(b"\x89PNG"),"payload":payload}))?;
-        return Ok(());
-    }
-    let form = Form::new()
-        .text("payload_json", payload.to_string())
-        .part("files[0]", Part::bytes(bytes).file_name(name.to_string()));
-    let response = app
-        .api
-        .http
-        .post(format!(
-            "https://discord.com/api/v10/channels/{tid}/messages"
-        ))
-        .header("Authorization", format!("Bot {}", app.api.token))
-        .multipart(form)
-        .send()
-        .await?;
-    ensure!(response.status().is_success(), "Upload failed");
-    Ok(())
+    delivery::timed(delivery::Stage::Upload, async {
+        let payload = json!({"flags":4096,"allowed_mentions":{"parse":[]}});
+        #[cfg(test)]
+        if let Some(mock) = &app.api.mock {
+            let delay = mock.upload_delay_ms.load(Ordering::Relaxed);
+            if delay > 0 { tokio::time::sleep(Duration::from_millis(delay as u64)).await; }
+            mock.reply(&Method::POST,"mock-upload",&json!({"name":name,"bytes":bytes.len(),"png":bytes.starts_with(b"\x89PNG"),"payload":payload}))?;
+            return Ok(());
+        }
+        let form = Form::new()
+            .text("payload_json", payload.to_string())
+            .part("files[0]", Part::bytes(bytes).file_name(name.to_string()));
+        let response = app
+            .api
+            .http
+            .post(format!(
+                "https://discord.com/api/v10/channels/{tid}/messages"
+            ))
+            .header("Authorization", format!("Bot {}", app.api.token))
+            .multipart(form)
+            .send()
+            .await?;
+        ensure!(response.status().is_success(), "Upload failed");
+        Ok(())
+    }).await
 }
 
 fn context(app: &App, tid: &str) -> Result<(PathBuf, u64, Vec<PathBuf>)> {
@@ -153,12 +157,12 @@ pub async fn send(app: &App, tid: &str, text: &str, ping: bool) -> Result<()> {
         {
             app.api.send(&app.store, tid, text, false).await?;
         }
-        let _ = prose(text, &root, &mut paths);
+        let _ = delivery::format(|| prose(text, &root, &mut paths));
     } else {
-        for fragment in format::sections(text) {
+        for fragment in delivery::format(|| format::sections(text)) {
             match fragment {
                 format::Fragment::Text(body) => {
-                    let body = prose(&body, &root, &mut paths);
+                    let body = delivery::format(|| prose(&body, &root, &mut paths));
                     if !body.trim().is_empty() {
                         app.api
                             .send(
@@ -175,8 +179,13 @@ pub async fn send(app: &App, tid: &str, text: &str, ping: bool) -> Result<()> {
                 format::Fragment::Image { source, diagram } => {
                     let label = if diagram { "diagram" } else { "equation" };
                     let input = source.clone();
-                    let image =
-                        tokio::task::spawn_blocking(move || format::png(&input, diagram)).await;
+                    let image = delivery::timed(delivery::Stage::Format, async {
+                        Ok(
+                            tokio::task::spawn_blocking(move || format::png(&input, diagram))
+                                .await?,
+                        )
+                    })
+                    .await;
                     if notify || !heading.is_empty() {
                         app.api
                             .send(

@@ -24,6 +24,21 @@ The supervisor runs these workspace tests before activating an update. The trans
 
 ## Response time checks
 
+### Final delivery
+
+The clock starts when the worker receives the final answer from the agent. The worker saves the answer and posts it to Discord. The working card finishes in parallel. Its edit, earlier progress messages, model work, manual `/resend` and later button clicks are outside the delivery measurements.
+
+| Dashboard stage | Measurement per answer |
+| --- | --- |
+| First Discord post | Elapsed time through the first accepted message or upload. Discord acceptance cannot establish when the user's client displayed it. A later failure does not erase this sample. |
+| Formatting and rendering | Cumulative section parsing, link and table formatting, message splitting and diagram or equation rendering, including waits for a rendering worker. |
+| Discord checks and posts | Cumulative permission check waits and ordinary message POST calls, including rate-limit waits. |
+| Attachment uploads | Cumulative multipart attempts, including failed attempts followed by fallback controls. File reads are separate from transfer time. |
+| Total without / with uploads | Elapsed time through completion of the send path, split by whether a multipart transfer was attempted. A reply with only file buttons may have no uploads. |
+| All completed deliveries | The existing final delivery series, including saving, local file preparation, formatting, API calls and uploads. |
+
+First post and total are elapsed times. Adding their percentiles to stage medians would count some work twice. For slow replies, compare first post with total and check which upload group was slow. Interrupted sends and failed upload attempts have separate counters. Earlier versions recorded only total time, so the historical sample counts can differ.
+
 ### Codex warmup measurements
 
 Use `/health hours:24` for the largest retained window. Compare **Resume warm** against **Resume cold**, and **New warm** against **New cold**. Rows show p50, p95 and count, measured from solo Codex launch (before warmup checkout) to a validated `turn/start` response. A cold fallback includes time spent waiting on the candidate. Failed starts without an acknowledgement have no latency sample. Discord intake, working-card creation and model generation are outside this interval. A difference between medians estimates the opportunity for savings. Fast sends and different workloads can bias this comparison.

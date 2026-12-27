@@ -6,6 +6,29 @@ Run local Codex, Claude Code and Koji sessions from a private Discord channel on
 
 Nightwire and its agent integrations run in Rust. No Python installation is required. Koji runs as a separate native process using its JSONL bridge.
 
+## Codex starts while you type
+
+Starting Codex takes time, and so does writing a message. Nightwire uses those same seconds twice. When Discord signals that you're typing in an idle solo Codex thread, Nightwire verifies access and starts a local Codex app-server. By the time you press **Send**, the process can already be waiting for work.
+
+~~~text
+                         You press Send
+                               │
+Cold   You      ── typing ─────┤
+       Codex                   ├── start + initialize ── resume ── run
+                               │
+Warm   You      ── typing ─────┤
+       Codex      start + init ├── resume ── run
+~~~
+
+Discord's typing signal contains no draft text. During warmup Nightwire only performs the startup handshake. It opens no conversation, takes no session writer lock and makes no model request. When you send, Nightwire applies the current model and effort. It checks the folder, permissions and local Codex configuration before using the process.
+
+- **Change your mind?** Nightwire keeps one unused process for up to 30 seconds. It exits if unused.
+- **Send immediately?** Nightwire can join an initialization in progress. If no compatible process is ready in time, it starts normally.
+- **Already working?** Your follow-up goes to the active turn for steering. Approval-required turns skip speculative startup.
+- **Starting with `/ask`?** Warmup starts after submission and overlaps Discord thread creation.
+
+Check **Warm coverage** on the dashboard. If every observed start was warm, that's 100% coverage even if some drafts expired. Compare warm and cold resume times to estimate how much waiting this saves. [Implementation details](native/README.md#codex-startup)
+
 ## Performance dashboard
 
 After a release build, double-click [dashboard.cmd](dashboard.cmd) in the Windows checkout. It reads the local metrics database and opens the report in your browser. Bookmark `%LOCALAPPDATA%\Nightwire\dashboard.html`. A worker with dashboard support regenerates it roughly once a minute. For older workers, run the launcher again to update the snapshot.

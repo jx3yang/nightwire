@@ -22,6 +22,7 @@ pub struct MockDiscord {
     >,
     gets: AtomicUsize,
     pub get_delay_ms: AtomicUsize,
+    pub upload_delay_ms: AtomicUsize,
     pub ack_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     parent_public: AtomicBool,
     guild: String,
@@ -38,6 +39,7 @@ impl MockDiscord {
             stalled_edit: Default::default(),
             gets: AtomicUsize::new(0),
             get_delay_ms: AtomicUsize::new(0),
+            upload_delay_ms: AtomicUsize::new(0),
             ack_gate: Default::default(),
             parent_public: AtomicBool::new(false),
             guild: s.guild.clone(),
@@ -671,8 +673,52 @@ async fn deleted_card_replaced_and_only_current_stop_clears_queue() -> Result<()
 }
 
 #[tokio::test]
+async fn final_delivery_tracks_first_post_and_separate_upload_totals() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let db = ui.app.store.db()?;
+    db.execute_batch(include_str!("../schema.sql"))?;
+    let count = |key: &str| {
+        db.query_row("SELECT count(*) FROM metrics WHERE name=?", [key], |r| {
+            r.get::<_, i64>(0)
+        })
+    };
+    let last = |key: &str| {
+        db.query_row(
+            "SELECT value FROM metrics WHERE name=? ORDER BY rowid DESC LIMIT 1",
+            [key],
+            |r| r.get::<_, f64>(0),
+        )
+    };
+    delivery::send(&ui.app, "100", "Simple answer", false, Instant::now()).await?;
+    assert_eq!(count("delivery_plain")?, 1);
+    assert_eq!(count("delivery_upload")?, 0);
+    assert!(last("delivery_format")? > 0. && last("delivery_api")? > 0.);
+    let dir = ui._dir.path();
+    fs::write(dir.join("a.mp4"), b"video")?;
+    fs::write(dir.join("b.mp4"), b"video")?;
+    ui.mock().upload_delay_ms.store(50, Ordering::Relaxed);
+    let folder = dir.display().to_string().replace('\\', "/");
+    let answer = format!(
+        "{} [A]({folder}/a.mp4) [B]({folder}/b.mp4)",
+        "text ".repeat(600)
+    );
+    *ui.mock().fail.lock().unwrap() = Some(("POST mock-upload", 413));
+    delivery::send(&ui.app, "100", &answer, false, Instant::now()).await?;
+    assert_eq!(count("delivery_first")?, 2);
+    assert_eq!(count("delivery_files")?, 1);
+    assert_eq!(count("delivery_upload")?, 1);
+    assert_eq!(last("delivery_upload_errors")?, 1.);
+    assert!(last("delivery_upload")? >= 0.1);
+    assert!(last("delivery")? - last("delivery_first")? >= 0.1);
+    assert!(ui.app.health(1)?.contains("First Discord post"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn failed_delivery_recovers_latest_answer_through_slash_resend() -> Result<()> {
     let ui = Ui::new("codex", "read", None)?;
+    let db = ui.app.store.db()?;
+    db.execute_batch(include_str!("../schema.sql"))?;
     ui.app.store.save("100", "old")?;
     let (go, wait) = tokio::sync::oneshot::channel();
     ui.script(|_, tx| async move {
@@ -695,6 +741,22 @@ async fn failed_delivery_recovers_latest_answer_through_slash_resend() -> Result
     );
     ui.slash("resend").await?;
     assert_eq!(ui.state(), "Done");
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM metrics WHERE name IN ('delivery','delivery_first')",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM metrics WHERE name='delivery_failed'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        1
+    );
     assert!(ui.posts().iter().any(|(route, p)| route == POST
         && p["content"] == "**🔷 Codex**\nnew"
         && p["flags"] == 4100));

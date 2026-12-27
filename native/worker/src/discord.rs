@@ -1,3 +1,4 @@
+use crate::delivery::{self, Stage};
 use crate::store::Store;
 use anyhow::{Result, ensure};
 use reqwest::{Client, Method};
@@ -209,6 +210,12 @@ pub fn chunks(input: &str) -> Vec<String> {
 }
 impl Discord {
     pub async fn api(&self, method: Method, path: &str, data: Value) -> Result<Value> {
+        if method == Method::POST && path.starts_with("channels/") && path.ends_with("/messages") {
+            return delivery::timed(Stage::Post, self.request(method, path, data)).await;
+        }
+        self.request(method, path, data).await
+    }
+    async fn request(&self, method: Method, path: &str, data: Value) -> Result<Value> {
         #[cfg(test)]
         if let Some(mock) = &self.mock {
             if path.starts_with("interactions/") {
@@ -280,6 +287,9 @@ impl Discord {
             .await
     }
     pub async fn check(&self, s: &Store, tid: &str) -> Result<()> {
+        delivery::timed(Stage::Check, self.check_channel(s, tid)).await
+    }
+    async fn check_channel(&self, s: &Store, tid: &str) -> Result<()> {
         for _ in 0..2 {
             let (parent, thread) = tokio::try_join!(self.verified(s, &s.parent), async {
                 if tid == s.parent {
@@ -304,7 +314,7 @@ impl Discord {
         } else {
             text.to_string()
         };
-        for (i, part) in chunks(&body).into_iter().enumerate() {
+        for (i, part) in delivery::format(|| chunks(&body)).into_iter().enumerate() {
             self.check(s, tid).await?;
             let notify = ping && i == 0;
             let users = if notify { vec![&s.owner] } else { vec![] };
