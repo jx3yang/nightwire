@@ -12,6 +12,7 @@ type Script = Box<
 >;
 
 pub struct MockDiscord {
+    pub warmups: Mutex<Vec<(PathBuf, nightwire_agent::Access)>>,
     history: Mutex<Option<Value>>,
     pub stalled_edit: Mutex<
         Option<(
@@ -32,6 +33,7 @@ pub struct MockDiscord {
 impl MockDiscord {
     pub fn new(s: &Store) -> Self {
         Self {
+            warmups: Default::default(),
             history: Default::default(),
             stalled_edit: Default::default(),
             gets: AtomicUsize::new(0),
@@ -346,6 +348,33 @@ async fn slash_verifies_during_ack_without_running_the_command_early() -> Result
             .unwrap()
             .contains("System health")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_idle_solo_codex_typing_starts_a_server() -> Result<()> {
+    for (agent, mode, active, expected) in [
+        ("codex", "read", false, 1),
+        ("codex", "read", true, 0),
+        ("codex", "ask", false, 0),
+        ("koji", "read", false, 0),
+    ] {
+        let ui = Ui::new(agent, mode, None)?;
+        if active {
+            ui.app
+                .live
+                .lock()
+                .unwrap()
+                .insert("100".into(), mpsc::unbounded_channel().0);
+        }
+        let s = &ui.app.store;
+        ui.app
+            .typing(&json!({"guild_id":s.guild,"user_id":s.owner,"channel_id":"100"}));
+        ui.until(|| ui.mock().gets.load(Ordering::Relaxed) == 2)
+            .await;
+        assert_eq!(ui.mock().warmups.lock().unwrap().len(), expected);
+        assert!(ui.posts().is_empty());
+    }
     Ok(())
 }
 
@@ -884,6 +913,13 @@ async fn new_thread_introduces_the_task_before_work_starts() -> Result<()> {
     ui.idle().await;
     let posts = ui.posts();
     assert_eq!(posts[1].1["name"], "Codex · Projects · Test topic");
+    assert_eq!(
+        *ui.mock().warmups.lock().unwrap(),
+        [(
+            PathBuf::from(r"C:\Projects"),
+            nightwire_agent::Access::ReadOnly
+        )]
+    );
     let messages = posts
         .iter()
         .filter(|(path, _)| path == POST)

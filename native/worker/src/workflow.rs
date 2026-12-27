@@ -155,6 +155,10 @@ pub fn launch(
         return Ok(tokio::spawn(script(rx, tx)));
     }
     let lead = agent.to_owned();
+    if strategy == "solo" && agent == "codex" {
+        let warmup = app.warmup.clone();
+        return Ok(tokio::spawn(async move { warmup.run(req, rx, tx).await }));
+    }
     if strategy == "solo" {
         return Ok(tokio::spawn(async move { run(&lead, req, rx, tx).await }));
     }

@@ -141,6 +141,20 @@ impl Store {
         ensure!(!settings.approval, "approval required");
         Ok((settings.request, settings.notify))
     }
+    pub fn access(&self, db: &Connection, tid: &str, mode: &str) -> Result<Access> {
+        Ok(if mode == "read" {
+            Access::ReadOnly
+        } else {
+            ensure!(mode == "write" || mode == "ask", "approval required");
+            let network:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM codex_network WHERE owner=? AND guild=? AND channel=?)", params![self.owner,self.guild,self.parent],|r|r.get(0))?;
+            let full:Option<bool>=db.query_row("SELECT enabled FROM codex_full_host WHERE owner=? AND guild=? AND channel=? AND tid IN ('',?) ORDER BY tid DESC LIMIT 1",params![self.owner,self.guild,self.parent,tid],|r|r.get(0)).optional()?;
+            match (network, full.unwrap_or(true)) {
+                (true, true) => Access::FullHost,
+                (true, false) => Access::WorkspaceOnline,
+                _ => Access::WorkspaceWrite,
+            }
+        })
+    }
     pub fn turn(&self, tid: &str, prompt: String) -> Result<TurnSettings> {
         let db = self.db()?;
         let (mut request, writable, mode, notify, agent, strategy, persona) = db.query_row(
@@ -171,18 +185,7 @@ impl Store {
                 ))
             },
         )?;
-        request.access = if !writable || mode == "read" {
-            Access::ReadOnly
-        } else {
-            ensure!(mode == "write" || mode == "ask", "approval required");
-            let network:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM codex_network WHERE owner=? AND guild=? AND channel=?)", params![self.owner,self.guild,self.parent],|r|r.get(0))?;
-            let full:Option<bool>=db.query_row("SELECT enabled FROM codex_full_host WHERE owner=? AND guild=? AND channel=? AND tid IN ('',?) ORDER BY tid DESC LIMIT 1",params![self.owner,self.guild,self.parent,tid],|r|r.get(0)).optional()?;
-            match (network, full.unwrap_or(true)) {
-                (true, true) => Access::FullHost,
-                (true, false) => Access::WorkspaceOnline,
-                _ => Access::WorkspaceWrite,
-            }
-        };
+        request.access = self.access(&db, tid, if writable { &mode } else { "read" })?;
         ensure!(request.cwd.is_absolute() && request.cwd.is_dir());
         crate::commands::persona(&persona, &mut request)?;
         if strategy == "compare" {

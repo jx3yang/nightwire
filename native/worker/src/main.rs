@@ -41,6 +41,7 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use twilight_gateway::{Intents, Message, Shard, ShardId};
 
 struct App {
+    warmup: nightwire_agent::Warmup,
     decisions: workflow::Decisions,
     choices: workflow::Choices,
     draining: AtomicBool,
@@ -81,16 +82,34 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 impl App {
-    // Hints can only initiate the normal scoped REST checks. They never claim
-    // a message or grant access. The actual send/receive still checks again.
-    fn warm_channel(self: &Arc<Self>, tid: &str) {
+    fn prepare_codex(&self, cwd: PathBuf, access: nightwire_agent::Access) {
+        #[cfg(test)]
+        if let Some(mock) = &self.api.mock {
+            mock.warmups.lock().unwrap().push((cwd, access));
+            return;
+        }
+        self.warmup.start(cwd, access);
+    }
+    // Hints never claim a message or grant access. Send/receive still verifies.
+    fn warm_channel(self: &Arc<Self>, tid: &str, typing: bool) {
         let app = self.clone();
         let tid = tid.to_owned();
         tokio::spawn(async move {
-            if !app.draining.load(Ordering::Acquire)
-                && (tid == app.store.parent || app.store.agent(&tid).is_ok())
+            if app.draining.load(Ordering::Acquire)
+                || (tid != app.store.parent && app.store.agent(&tid).is_err())
+                || app.api.check(&app.store, &tid).await.is_err()
             {
-                let _ = app.api.check(&app.store, &tid).await;
+                return;
+            }
+            if typing
+                && !app.draining.load(Ordering::Acquire)
+                && !app.live.lock().unwrap().contains_key(&tid)
+                && let Ok(settings) = app.store.turn(&tid, String::new())
+                && settings.agent == "codex"
+                && settings.strategy == "solo"
+                && !settings.approval
+            {
+                app.prepare_codex(settings.request.cwd, settings.request.access);
             }
         });
     }
@@ -100,7 +119,7 @@ impl App {
             && let Some(tid) = event["channel_id"].as_str()
             && tid != self.store.parent
         {
-            self.warm_channel(tid);
+            self.warm_channel(tid, true);
         }
     }
     fn waiting(&self, tid: &str) -> bool {
@@ -346,7 +365,7 @@ impl App {
             }
             let text = match event {
                 Event::TextStarted => {
-                    self.warm_channel(tid);
+                    self.warm_channel(tid, false);
                     if first_delta {
                         self.metric("first_delta", start);
                         first_delta = false;
@@ -615,6 +634,13 @@ impl App {
         if self.draining.load(Ordering::Acquire) {
             return Ok(WAIT.into());
         }
+        if cmd == "ask"
+            && agent == "codex"
+            && mode != "ask"
+            && let Ok(access) = s.db().and_then(|db| s.access(&db, "", &mode))
+        {
+            self.prepare_codex(cwd.clone(), access);
+        }
         let thread = self
             .api
             .api(
@@ -764,7 +790,7 @@ impl App {
             let token = field(v, "token")?;
             // Overlap the scoped check with the ephemeral acknowledgement.
             // No command runs until both the ACK and its own check succeed.
-            self.warm_channel(tid);
+            self.warm_channel(tid, false);
             self.api
                 .api(
                     Method::POST,
@@ -899,6 +925,7 @@ async fn serve(config: PathBuf) -> Result<()> {
     let token = api.token.clone();
     s.init()?;
     let app = Arc::new(App {
+        warmup: Default::default(),
         control: control.clone(),
         recovery: recovery::Recovery::default(),
         decisions: Default::default(),

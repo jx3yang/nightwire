@@ -1,4 +1,4 @@
-//! Codex app-server client. One process per turn, including live follow-ups.
+//! Codex app-server client. One process per turn, optionally started before submission.
 //! Only fixed errors and user-visible Codex messages cross the Discord boundary.
 use serde_json::{Value, json};
 use std::{
@@ -245,14 +245,35 @@ impl Server {
     }
 }
 
+mod warm;
+pub use warm::Warmup;
+
 pub async fn run(req: Request, commands: Commands, events: Events) -> Result<()> {
-    let mut server = Server::spawn(command(&req.cwd, Some(req.access))?)?;
+    Warmup::default().run(req, commands, events).await
+}
+
+async fn execute(
+    req: Request,
+    commands: Commands,
+    events: Events,
+    prepared: Option<warm::Ready>,
+) -> Result<()> {
+    let initialized = prepared.is_some();
+    let (mut server, reader) = match prepared {
+        Some(ready) => ready,
+        None => {
+            let mut server = Server::spawn(command(&req.cwd, Some(req.access))?)?;
+            let reader = BufReader::new(server.child.stdout.take().ok_or(LOST)?);
+            (server, reader)
+        }
+    };
     let result = converse(
         req,
         commands,
         &events,
-        server.child.stdout.take().ok_or(LOST)?,
+        reader,
         server.child.stdin.take().ok_or(LOST)?,
+        initialized,
     )
     .await;
     server.close().await;
@@ -521,16 +542,33 @@ fn public_update(method: &str, p: &Value, answer: &mut String) -> Option<Event> 
     Some(Event::Progress(label.into()))
 }
 
+fn initialize() -> Value {
+    json!({"id":1,"method":"initialize","params":{
+        "clientInfo":{"name":"nightwire","version":env!("CARGO_PKG_VERSION")},
+        "capabilities":{"experimentalApi":true}
+    }})
+}
+
+fn open_thread(req: &Request) -> Value {
+    let call = if req.session.is_some() {
+        "thread/resume"
+    } else {
+        "thread/start"
+    };
+    json!({"id":2,"method":call,"params":req.settings()})
+}
+
 async fn converse(
     req: Request,
     mut commands: Commands,
     events: &Events,
     reader: impl AsyncRead + Unpin,
     mut writer: impl AsyncWrite + Unpin,
+    initialized: bool,
 ) -> Result<Event> {
     let mut lines = BufReader::new(reader).lines();
     let emit = |event| events.send(event).map_err(|_| LOST);
-    let mut next = 1;
+    let mut next = if initialized { 2 } else { 1 };
     let mut sid = String::new();
     let mut turn = String::new();
     let mut answer = String::new();
@@ -542,10 +580,11 @@ async fn converse(
     let mut questions: Option<Questions> = None;
     send(
         &mut writer,
-        json!({"id":1,"method":"initialize","params":{
-            "clientInfo":{"name":"nightwire","version":env!("CARGO_PKG_VERSION")},
-            "capabilities":{"experimentalApi":true}
-        }}),
+        if initialized {
+            open_thread(&req)
+        } else {
+            initialize()
+        },
     )
     .await?;
     loop {
@@ -667,16 +706,7 @@ async fn converse(
             match next {
                 1 => {
                     send(&mut writer, json!({"method":"initialized"})).await?;
-                    let call = if req.session.is_some() {
-                        "thread/resume"
-                    } else {
-                        "thread/start"
-                    };
-                    send(
-                        &mut writer,
-                        json!({"id":2,"method":call,"params":req.settings()}),
-                    )
-                    .await?;
+                    send(&mut writer, open_thread(&req)).await?;
                 }
                 2 => {
                     let params = req.turn(result)?;

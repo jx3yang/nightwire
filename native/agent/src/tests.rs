@@ -211,7 +211,10 @@ async fn resume_steer_question_and_final_message() {
             matches!(received.recv().await,Some(Event::Steered(r)) if r.message==Some(789) && r.recorded.is_some())
         );
     };
-    let (result, _) = tokio::join!(converse(request(), rx, &events, reader, writer), server);
+    let (result, _) = tokio::join!(
+        converse(request(), rx, &events, reader, writer, false),
+        server
+    );
     assert!(matches!(result,Ok(Event::Answer(answer)) if answer=="done"));
 }
 
@@ -223,7 +226,7 @@ async fn stop_before_handshake() {
     let (a, _b) = tokio::io::duplex(4096);
     let (reader, writer) = tokio::io::split(a);
     assert!(matches!(
-        converse(request(), rx, &events, reader, writer).await,
+        converse(request(), rx, &events, reader, writer, false).await,
         Ok(Event::Stopped)
     ));
 }
@@ -276,7 +279,7 @@ async fn new_turn_decline_and_interrupt() {
         assert_eq!(interrupt["method"], "turn/interrupt");
         assert_eq!(interrupt["params"]["turnId"], "t");
     };
-    let (result, _) = tokio::join!(converse(req, rx, &events, reader, writer), server);
+    let (result, _) = tokio::join!(converse(req, rx, &events, reader, writer, false), server);
     assert!(matches!(result, Ok(Event::Stopped)));
 }
 
