@@ -12,7 +12,7 @@ use tokio::{
     sync::mpsc::{UnboundedReceiver, UnboundedSender},
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Access {
     ReadOnly,
     WorkspaceWrite,
@@ -20,6 +20,7 @@ pub enum Access {
     FullHost,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Request {
     pub cwd: PathBuf,
     pub session: Option<String>,
@@ -31,12 +32,14 @@ pub struct Request {
 }
 
 /// Keep the sender alive until completion. Dropping it cancels the turn.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Command {
     /// During a pending Question this supplies its answer. Otherwise steer the current turn.
     Steer(String, Option<i64>),
     Images(String, Vec<PathBuf>, Option<i64>),
     Stop,
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Event {
     Session(String),
     AgentSettings(Option<String>, Option<String>),
@@ -51,7 +54,11 @@ pub enum Event {
     Commentary(String),
     PeerCommentary(String, String),
     Question(String),
-    Choice(String, Vec<String>, tokio::sync::oneshot::Sender<String>),
+    Choice(
+        String,
+        Vec<String>,
+        #[serde(skip, default = "disconnected_choice")] tokio::sync::oneshot::Sender<String>,
+    ),
     /// Confirmed by Codex for this turn ID. No claim about model use.
     Steered(Receipt),
     /// Definitely unsent or rejected input. Ambiguous delivery must never be replayed.
@@ -60,14 +67,38 @@ pub enum Event {
     Stopped,
 }
 
+fn disconnected_choice() -> tokio::sync::oneshot::Sender<String> {
+    tokio::sync::oneshot::channel().0
+}
+
 type Result<T> = std::result::Result<T, String>;
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Receipt {
     pub client_id: String,
     pub message: Option<i64>,
     pub accepted: Option<u64>,
     pub recorded: Option<u64>,
+    #[serde(with = "receipt_time")]
     pub sent: std::time::Instant,
+}
+
+// Instants are process-local. Preserve elapsed steering time across a runner handoff.
+mod receipt_time {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    fn now() -> Duration {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+    }
+    pub fn serialize<S: Serializer>(sent: &Instant, s: S) -> Result<S::Ok, S::Error> {
+        now().saturating_sub(sent.elapsed()).serialize(s)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Instant, D::Error> {
+        let sent = Duration::deserialize(d)?;
+        let t = Instant::now();
+        Ok(t.checked_sub(now().saturating_sub(sent)).unwrap_or(t))
+    }
 }
 impl Receipt {
     fn observe(&mut self, method: &str, p: &Value, sid: &str, turn: &str) -> bool {

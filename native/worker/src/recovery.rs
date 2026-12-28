@@ -104,6 +104,7 @@ fn activate_inbox(
         CREATE TRIGGER IF NOT EXISTS clear_automatic AFTER DELETE ON native_queue
         BEGIN DELETE FROM native_automatic WHERE seq=old.seq; END;",
     )?;
+    let attached = crate::handover::discover(s)?;
     let previous: Option<String> = tx
         .query_row(
             "SELECT release FROM inbox_activation WHERE owner=? AND guild=? AND channel=?",
@@ -131,7 +132,8 @@ fn activate_inbox(
                 params![tid, boundary],
             )?;
         }
-        let safe = known && !interrupted(&tx, &tid)?;
+        let safe = known
+            && (!interrupted(&tx, &tid)? || attached.iter().any(|turn| turn.data["thread"] == tid));
         if !safe {
             tx.execute(
                 "DELETE FROM native_automatic WHERE seq IN
@@ -320,7 +322,9 @@ pub async fn incoming(app: &Arc<App>, message: &Value) -> Result<()> {
     let tid = field(message, "channel_id")?;
     // accept checks the scoped cursor under the thread lock.
     let _guard = app.recovery.lock(tid).await;
-    if app.draining.load(Ordering::Acquire) && !active(app, tid) {
+    if app.draining.load(Ordering::Acquire)
+        && (!active(app, tid) || app.runners.frozen.load(Ordering::Acquire))
+    {
         // Discord is the durable inbox, including attachments. Do not mark
         // delivery or move the history cursor until the next worker claims it.
         let s = &app.store;
@@ -657,11 +661,11 @@ async fn process_history(
         if app.draining.load(Ordering::Acquire) {
             break;
         }
-        if active(app, tid) {
+        if active(app, tid) && !app.runners.resumed(tid) {
             app.recovery.deferred.lock().unwrap().insert(tid.into());
             break;
         }
-        let held = s.queued(tid)? > 0 || interrupted(&s.db()?, tid)?;
+        let held = !active(app, tid) && (s.queued(tid)? > 0 || interrupted(&s.db()?, tid)?);
         let n = rest
             .iter()
             .take_while(|(_, v)| ordinary(v, held))

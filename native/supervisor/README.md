@@ -1,6 +1,14 @@
 # Windows supervisor
 
-Nightwire uses a Windows logon task, a Rust supervisor and an independent Rust Discord worker. The supervisor locks the profile and places its worker in a kill-on-close Windows Job Object. A second supervisor cannot operate on the same profile. If the supervisor terminates, Windows closes that worker tree. Task Scheduler handles recovery of the supervisor itself.
+Nightwire uses a Windows logon task, a Rust supervisor, a Discord application process and independent agent runners. The supervisor locks the profile. Each runner and the Discord application have separate kill-on-close Windows Job Objects. Replacing the application leaves the runners alive. Stopping or losing the supervisor ends every job. Task Scheduler handles recovery of the supervisor itself.
+
+## Runner ownership
+
+The supervisor supplies `NIGHTWIRE_RUNNERS` only to an application with a compatible runner protocol. Each session directory under `runtime/runners` is private. Treat its contents as sensitive. The application publishes a launch marker naming its current boot directory. The supervisor claims that marker once and starts the verified release's executable in runner mode. The command line contains the directory path, never the prompt.
+
+The supervisor keeps the job handles across application handoffs. A runner can continue executing and buffering events during a Discord reconnect. The replacement application owns delivery. A release that cannot read pending runner results is ineligible for rollback until the application consumes those results. Unassigned speculative runners are retired when their application exits.
+
+After a supervisor crash, stale launches and orphaned claims are marked exited. The supervisor does not replay them. Mailboxes are removed only after the runner has exited and its results have been marked consumed.
 
 ## Installation
 

@@ -136,6 +136,24 @@ async fn next_update(
 }
 
 impl Card {
+    pub async fn snapshot(&self) -> serde_json::Value {
+        let surface = self.surface.lock().await;
+        json!({"card":surface.id,"began":crate::epoch()-surface.started.elapsed().as_secs() as i64,"model":self.model,"effort":self.effort})
+    }
+    pub async fn restore(&mut self, app: &App, tid: &str, data: &serde_json::Value) {
+        self.settings(data["model"].as_str(), data["effort"].as_str());
+        let mut surface = self.surface.lock().await;
+        let elapsed = crate::epoch()
+            .saturating_sub(data["began"].as_i64().unwrap_or_default())
+            .max(0);
+        surface.started = Instant::now()
+            .checked_sub(Duration::from_secs(elapsed as u64))
+            .unwrap_or_else(Instant::now);
+        if let Some(id) = data["card"].as_str() {
+            surface.id = Some(id.into());
+            app.cards.lock().unwrap().insert(tid.into(), id.into());
+        }
+    }
     pub fn new(agent: &str, strategy: &str, req: &Request, approval: bool) -> Self {
         let lead = label(agent);
         let peer = label(if agent == "codex" { "claude" } else { "codex" });

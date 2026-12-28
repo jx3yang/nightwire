@@ -248,6 +248,12 @@ fn created(id: &str) -> Result<i64> {
 }
 
 async fn thread(app: &Arc<App>, tid: &str, scheduled: bool, now: i64) -> Result<()> {
+    let Ok(_launch) = app.launches.try_read() else {
+        return Ok(());
+    };
+    if app.draining.load(Ordering::Acquire) {
+        return Ok(());
+    }
     let s = &app.store;
     if !scheduled
         && (created(tid)? + QUIET > now
@@ -265,9 +271,6 @@ async fn thread(app: &Arc<App>, tid: &str, scheduled: bool, now: i64) -> Result<
         .api
         .api(Method::GET, &format!("channels/{tid}"), Value::Null)
         .await?;
-    let Ok(_launch) = app.launches.try_read() else {
-        return Ok(());
-    };
     if app.draining.load(Ordering::Acquire) || info["thread_metadata"]["locked"] != false {
         return Ok(());
     }
@@ -312,25 +315,37 @@ async fn thread(app: &Arc<App>, tid: &str, scheduled: bool, now: i64) -> Result<
     Ok(())
 }
 
+// Commit before calling Discord. If Discord accepts the request but the app
+// loses the response, another generation must not send that occurrence again.
+fn claim_digest(db: &mut Connection, owner: &str, now: i64) -> Result<Option<String>> {
+    let tx = db.transaction()?;
+    let changed = tx.execute(
+        "UPDATE digest SET last_day=?1 WHERE owner=?2 AND last_day<?1 AND hour<=?3",
+        params![now / DAY, owner, now % DAY / 3600],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    let text = summary(&tx, owner, now)?;
+    tx.commit()?;
+    Ok(Some(text))
+}
+
 pub(crate) async fn tick(app: &Arc<App>) -> Result<()> {
     let now = epoch();
     let s = &app.store;
-    let day = now / DAY;
-    let digest = s
-        .db()?
-        .query_row(
-            "SELECT hour FROM digest WHERE owner=? AND last_day<? AND hour<=?",
-            params![s.owner, day, now % DAY / 3600],
-            |r| r.get::<_, i64>(0),
-        )
-        .optional()?;
-    if let Some(hour) = digest {
-        let text = summary(&s.db()?, &s.owner, now)?;
-        if app.api.send(s, &s.parent, &text, false).await.is_ok() {
-            s.db()?.execute(
-                "UPDATE digest SET last_day=? WHERE owner=? AND hour=? AND last_day<?",
-                params![day, s.owner, hour, day],
-            )?;
+    {
+        let Ok(_launch) = app.launches.try_read() else {
+            return Ok(());
+        };
+        if app.draining.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let digest = claim_digest(&mut s.db()?, &s.owner, now)?;
+        if let Some(text) = digest
+            && app.api.send(s, &s.parent, &text, false).await.is_err()
+        {
+            crate::log_event("Daily digest delivery unconfirmed, skipping replay");
         }
     }
     let rows = s
@@ -369,19 +384,50 @@ pub async fn watch(app: Arc<App>) {
 mod tests {
     use super::*;
 
-    fn db() -> Result<Connection> {
-        let db = Connection::open_in_memory()?;
+    fn schema(db: &Connection) -> Result<()> {
         db.execute_batch("CREATE TABLE threads (id TEXT, owner TEXT, agent TEXT, writable INTEGER);
             CREATE TABLE schedules(tid TEXT PRIMARY KEY,prompt TEXT,due INTEGER,period INTEGER,remaining INTEGER);
             CREATE TABLE native_queue(tid TEXT);
             CREATE TABLE backlog(tid TEXT);
             CREATE TABLE events(tid TEXT,outcome TEXT, stamp INTEGER);
+            CREATE TABLE digest(owner TEXT PRIMARY KEY,hour INTEGER,last_day INTEGER);
             CREATE TABLE activity(tid TEXT,state TEXT, updated INTEGER);
             CREATE TABLE power_preferences(owner TEXT PRIMARY KEY,enabled INTEGER);
             CREATE TABLE thread_keepalive(tid TEXT PRIMARY KEY,enabled INTEGER DEFAULT 1,next_due INTEGER DEFAULT 0);
             INSERT INTO threads VALUES ('4','3','codex',0),('5','6','koji',0);
             INSERT INTO schedules VALUES('4','hello',100,86400,2);")?;
+        Ok(())
+    }
+    fn db() -> Result<Connection> {
+        let db = Connection::open_in_memory()?;
+        schema(&db)?;
         Ok(db)
+    }
+
+    #[test]
+    fn concurrent_generations_claim_digest_once_after_sleep() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("schedule.sqlite");
+        let mut one = Connection::open(&path)?;
+        schema(&one)?;
+        one.execute("INSERT INTO digest VALUES ('3',6,1)", [])?;
+        let due = DAY * 10 + 6 * 3600;
+        assert!(claim_digest(&mut one, "3", due - 1)?.is_none());
+        assert!(claim_digest(&mut one, "other", due)?.is_none());
+        let mut two = Connection::open(&path)?;
+        let barrier = std::sync::Barrier::new(2);
+        let attempt = |db: &mut Connection| -> Result<usize> {
+            barrier.wait();
+            Ok(usize::from(claim_digest(db, "3", due)?.is_some()))
+        };
+        let count = std::thread::scope(|scope| -> Result<usize> {
+            let peer = scope.spawn(|| attempt(&mut two));
+            Ok(attempt(&mut one)? + peer.join().unwrap()?)
+        })?;
+        assert_eq!(count, 1);
+        assert!(claim_digest(&mut one, "3", due + 1)?.is_none());
+        assert!(claim_digest(&mut two, "3", due + DAY)?.is_some());
+        Ok(())
     }
 
     #[test]

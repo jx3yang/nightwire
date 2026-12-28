@@ -1,7 +1,9 @@
-//! Resident Windows supervisor. A worker and all its tools share one kill-on-close job.
+//! Resident Windows supervisor. The Discord app and each runner have separate jobs.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod releases;
+mod runners;
 use nightwire_jobs::Job;
+use runners::{Owner, Runners};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -96,6 +98,10 @@ impl Handoff {
             while start.elapsed() < Duration::from_secs(3) && matches!(child.try_wait(), Ok(None)) {
                 sleep(POLL);
             }
+            if matches!(child.try_wait(), Ok(None)) {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
     }
 }
@@ -185,7 +191,13 @@ impl App {
         }
     }
 
-    fn boot(&self, state: &mut Value, target: &Value, notice: &Value) -> io::Result<Exit> {
+    fn boot(
+        &self,
+        state: &mut Value,
+        target: &Value,
+        notice: &Value,
+        runners: &mut Runners,
+    ) -> io::Result<Exit> {
         let tmp = Builder::new().prefix("boot-").tempdir_in(&self.runtime)?;
         let control = tmp.path();
         File::create(control.join("listen-supported"))?;
@@ -216,8 +228,21 @@ impl App {
             .env("NIGHTWIRE_CONTROL", control)
             .env("NIGHTWIRE_SOURCE", &self.source)
             .env("NIGHTWIRE_RELEASE", target.as_str().ok_or_else(invalid)?);
+        let exe = PathBuf::from(cmd.get_program());
+        let supports = runners::compatible(&exe)?;
+        if supports {
+            cmd.env("NIGHTWIRE_RUNNERS", &runners.root);
+        } else if runners.pending() {
+            self.log("Refused incompatible Discord app while runner results are pending");
+            return Err(invalid());
+        }
+        let owner = Owner {
+            control,
+            exe: &exe,
+            release: target,
+        };
         let job = Job::new()?;
-        self.log("Starting worker");
+        self.log("Starting Discord application");
         let mut child = job.spawn(&mut cmd)?;
         let started = Instant::now();
         let mut ready = None;
@@ -302,11 +327,19 @@ impl App {
                     });
                 }
             }
-            sleep(if healthy {
-                Duration::from_secs(1)
+            if healthy && supports {
+                if runners.poll(self, Some(&owner)).is_err() {
+                    self.log("Runner directory unavailable");
+                    sleep(POLL);
+                }
+                sleep(Duration::from_millis(25));
             } else {
-                POLL
-            });
+                sleep(if healthy {
+                    Duration::from_secs(1)
+                } else {
+                    POLL
+                });
+            }
         }
     }
 
@@ -345,6 +378,7 @@ impl App {
             return Err(invalid());
         }
         let _lock = lock(&self.runtime)?;
+        let mut runners = Runners::new(self)?;
         if self.stopped() {
             fs::remove_file(self.runtime.join("stop"))?;
         }
@@ -369,17 +403,22 @@ impl App {
         let mut offline = 0;
         let mut fallback = false;
         while !self.stopped() {
-            let exit = self.boot(&mut state, &target, &notice).unwrap_or_else(|e| {
-                self.log(&format!("Worker boot error {:?}", e.kind()));
-                Exit {
-                    healthy: false,
-                    code: 1,
-                    request: None,
-                    uptime: Duration::ZERO,
-                }
-            });
-            if self.stopped() || (exit.healthy && exit.code == 0) {
+            let exit = self
+                .boot(&mut state, &target, &notice, &mut runners)
+                .unwrap_or_else(|e| {
+                    self.log(&format!("Worker boot error {:?}", e.kind()));
+                    Exit {
+                        healthy: false,
+                        code: 1,
+                        request: None,
+                        uptime: Duration::ZERO,
+                    }
+                });
+            if self.stopped() || (exit.healthy && exit.code == 0 && !runners.active()) {
                 return Ok(());
+            }
+            if exit.request.is_none() {
+                runners.detach(self)?;
             }
             if exit.healthy {
                 notice = state["pending"].clone();
@@ -395,6 +434,16 @@ impl App {
                 fallback = false;
                 (target, notice) = self.prepare(&mut state, req.request.clone())?;
                 req.finish();
+                runners.detach(self)?;
+                if target != state["current"]
+                    && runners.pending()
+                    && !self.supports_runners(&target)
+                {
+                    self.log("Skipped incompatible release while runner results are pending");
+                    target = state["current"].clone();
+                    notice["outcome"] = json!("failed");
+                    notice["reason"] = json!("Incompatible runner protocol. Retry when idle.");
+                }
                 continue;
             }
             if target != state["current"] {
@@ -412,10 +461,21 @@ impl App {
             }
             failures += 1;
             if failures >= 5 {
+                if runners.active() {
+                    self.log("Continuing application recovery while agents are running");
+                    self.pause(15);
+                    failures = 0;
+                    continue;
+                }
                 self.log("Crash retry budget exhausted");
                 return Err(Error::other("repeated worker failures"));
             }
-            if !native && !fallback && failures >= 2 && self.release(&state["previous"]).is_ok() {
+            if !native
+                && !fallback
+                && failures >= 2
+                && self.release(&state["previous"]).is_ok()
+                && (!runners.pending() || self.supports_runners(&state["previous"]))
+            {
                 fallback = true;
                 target = state["previous"].clone();
                 notice = json!({"action":"recovery","outcome":"rollback","reason":"Repeated worker failures."});
@@ -425,6 +485,12 @@ impl App {
             self.pause(1 << (failures - 1));
         }
         Ok(())
+    }
+
+    fn supports_runners(&self, target: &Value) -> bool {
+        self.release(target)
+            .and_then(|p| runners::compatible(&p.join("nightwire.exe")))
+            .unwrap_or(false)
     }
 }
 

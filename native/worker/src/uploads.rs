@@ -78,9 +78,7 @@ pub async fn download(http: &Client, attachments: &[Value]) -> Result<TempDir> {
         .iter()
         .map(attachment)
         .collect::<Result<Vec<_>>>()?;
-    let tmp = tempfile::Builder::new()
-        .prefix("nightwire-images-")
-        .tempdir()?;
+    let tmp = upload_dir()?;
     let dir = tmp.path();
     // Limit concurrent transfers without imposing a file-size or batch-size policy.
     // Finish outstanding writes before removing the directory on batch failure.
@@ -102,6 +100,17 @@ pub async fn download(http: &Client, attachments: &[Value]) -> Result<TempDir> {
     Ok(tmp)
 }
 
+fn upload_dir() -> Result<TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("nightwire-images-").rand_bytes(16);
+    if let Some(root) = std::env::var_os("NIGHTWIRE_RUNNERS") {
+        let uploads = std::path::PathBuf::from(root).join("uploads");
+        std::fs::create_dir_all(&uploads)?;
+        anyhow::ensure!(crate::history::regular(&uploads, true));
+        return Ok(builder.tempdir_in(uploads)?);
+    }
+    Ok(builder.tempdir()?)
+}
 pub fn image(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|s| s.to_str()),
@@ -162,7 +171,7 @@ pub fn restore(store: &crate::Store, tid: &str, mid: i64) -> Result<(TempDir, Ve
     let rows = stmt.query_map(rusqlite::params![tid, mid], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
     })?;
-    let tmp = tempfile::tempdir()?;
+    let tmp = upload_dir()?;
     let mut names = Vec::new();
     for (i, row) in rows.enumerate() {
         let (name, data) = row?;

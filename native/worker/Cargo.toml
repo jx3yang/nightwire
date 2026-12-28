@@ -10,6 +10,7 @@ tokio={version="1", features=["full"]}
 reqwest={version="0.12", default-features=false, features=["native-tls","json","multipart"]}
 twilight-gateway={version="0.16",default-features=false,features=["rustls-native-roots","rustls-ring"]}
 serde_json="1"
+serde={ version="1", features=["derive"] }
 toml="0.8"
 rusqlite={version="0.32",features=["bundled"]}
 nightwire-agent={path="../agent"}

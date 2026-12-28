@@ -191,6 +191,7 @@ fn stop_card_is_scoped_to_current_message_and_queue() -> Result<()> {
 
 fn test_app(s: Store, dir: &std::path::Path, tid: &str, tx: UnboundedSender<Command>) -> App {
     App {
+        runners: Default::default(),
         warmup: Default::default(),
         control: dir.into(),
         recovery: Default::default(),

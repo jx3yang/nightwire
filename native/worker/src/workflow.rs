@@ -140,8 +140,8 @@ pub fn launch(
     tid: &str,
     agent: &str,
     strategy: &str,
-    mut req: Request,
-    mut rx: Input,
+    req: Request,
+    rx: Input,
     tx: Output,
 ) -> Result<tokio::task::JoinHandle<Turn>> {
     #[cfg(test)]
@@ -154,84 +154,110 @@ pub fn launch(
             .expect("unexpected agent launch");
         return Ok(tokio::spawn(script(rx, tx)));
     }
-    let lead = agent.to_owned();
-    if strategy == "solo" && agent == "codex" {
-        let warmup = app.warmup.clone();
-        return Ok(tokio::spawn(async move { warmup.run(req, rx, tx).await }));
-    }
-    if strategy == "solo" {
-        return Ok(tokio::spawn(async move { run(&lead, req, rx, tx).await }));
-    }
-    ensure!(matches!(strategy, "review" | "compare"));
+    ensure!(matches!(strategy, "solo" | "review" | "compare"));
+    let agent = agent.to_owned();
     let strategy = strategy.to_owned();
-    let db = app.store.db()?;
+    let tid = tid.to_owned();
+    let db_path = app.store.file.clone();
+    let warmup = app.warmup.clone();
+    Ok(tokio::spawn(async move {
+        run_runner(&agent, &strategy, req, rx, tx, &tid, &db_path, Some(warmup)).await
+    }))
+}
+
+pub use crate::runner_pool::preboot;
+
+// Both the detached runner and the standalone application use this path.
+// No Discord client, token or application control state crosses the boundary.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_runner(
+    agent: &str,
+    strategy: &str,
+    mut req: Request,
+    mut rx: Input,
+    tx: Output,
+    tid: &str,
+    db_path: &std::path::Path,
+    warmup: Option<nightwire_agent::Warmup>,
+) -> Turn {
+    if strategy == "solo" {
+        if agent == "codex" {
+            let warmup = warmup.unwrap_or_else(|| health::monitor(db_path.to_owned()));
+            return warmup.run(req, rx, tx).await;
+        }
+        return run(agent, req, rx, tx).await;
+    }
+    if !matches!(strategy, "compare" | "review") {
+        return Err("Unknown strategy".into());
+    }
+    let db =
+        rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|_| "Peer checkpoint")?;
     let peer = if agent == "codex" { "claude" } else { "codex" };
     let mut other = Request {
         cwd: req.cwd.clone(),
         session: db
             .query_row("SELECT session FROM peers WHERE tid=?", [tid], |r| r.get(0))
-            .optional()?,
+            .optional()
+            .map_err(|_| "Peer checkpoint")?,
         prompt: req.prompt.clone(),
         access: Access::ReadOnly,
         images: req.images.clone(),
         effort: None,
         model: None,
     };
-    let tid = tid.to_string();
     if strategy == "compare" {
         req.access = Access::ReadOnly;
     }
-    Ok(tokio::spawn(async move {
-        let (a, ar) = mpsc::unbounded_channel();
-        let (b, br) = mpsc::unbounded_channel();
-        let db = std::sync::Mutex::new(db);
-        let work = async {
-            let first = collect(&lead, req, ar, tx.clone(), false);
-            let ((_, one), (sid, two)) = if strategy == "compare" {
-                tokio::join!(first, collect(peer, other, br, tx.clone(), true))
-            } else {
-                let result = first.await;
-                let Some(text) = &result.1 else {
-                    return Err("Lead failed".into());
-                };
-                let _ = tx.send(Event::Progress(format!("{peer} reviewing…")));
-                other.prompt = format!(
-                    "Review this request and the resulting files independently. Report concrete issues and a verdict.\nRequest: {}\nLead response: {text}",
-                    other.prompt
-                );
-                (result, collect(peer, other, br, tx.clone(), true).await)
+    let (a, ar) = mpsc::unbounded_channel();
+    let (b, br) = mpsc::unbounded_channel();
+    let db = std::sync::Mutex::new(db);
+    let work = async {
+        let first = collect(agent, req, ar, tx.clone(), false);
+        let ((_, one), (sid, two)) = if strategy == "compare" {
+            tokio::join!(first, collect(peer, other, br, tx.clone(), true))
+        } else {
+            let result = first.await;
+            let Some(text) = &result.1 else {
+                return Err("Lead failed".into());
             };
-            if let Some(id) = sid {
-                db.lock()
-                    .unwrap()
-                    .execute("INSERT OR REPLACE INTO peers VALUES(?,?)", [tid, id])
-                    .map_err(|_| "Peer checkpoint")?;
-            }
-            if one.is_none() && two.is_none() {
-                return Err("Agents unavailable".into());
-            }
-            let body = format!(
-                "**{}**\n{}\n\n**{}**\n{}",
-                card::label(&lead),
-                one.as_deref().unwrap_or("Unavailable."),
-                card::label(peer),
-                two.as_deref().unwrap_or("Unavailable.")
+            let _ = tx.send(Event::Progress(format!("{peer} reviewing…")));
+            other.prompt = format!(
+                "Review this request and the resulting files independently. Report concrete issues and a verdict.\nRequest: {}\nLead response: {text}",
+                other.prompt
             );
-            tx.send(Event::Answer(body))
-                .map_err(|_| "Delivery failed".into())
+            (result, collect(peer, other, br, tx.clone(), true).await)
         };
-        tokio::pin!(work);
-        loop {
-            tokio::select! {
-            result=&mut work=>return result,
-            cmd=rx.recv()=>match cmd{
-            Some(Command::Stop)|None=>{let _=a.send(Command::Stop);let _=b.send(Command::Stop);let _=tx.send(Event::Stopped);return Ok(());}
-            Some(Command::Steer(text,_))=>{let _=tx.send(Event::SteerFailed(text));}
-            Some(Command::Images(..))=>{let _=tx.send(Event::Progress("Resend images after the swarm finishes.".into()));}
-            }
-            }
+        if let Some(id) = sid {
+            db.lock()
+                .unwrap()
+                .execute("INSERT OR REPLACE INTO peers VALUES(?,?)", [tid, &id])
+                .map_err(|_| "Peer checkpoint")?;
         }
-    }))
+        if one.is_none() && two.is_none() {
+            return Err("Agents unavailable".into());
+        }
+        let body = format!(
+            "**{}**\n{}\n\n**{}**\n{}",
+            card::label(agent),
+            one.as_deref().unwrap_or("Unavailable."),
+            card::label(peer),
+            two.as_deref().unwrap_or("Unavailable.")
+        );
+        tx.send(Event::Answer(body))
+            .map_err(|_| "Delivery failed".into())
+    };
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+        result=&mut work=>return result,
+        cmd=rx.recv()=>match cmd{
+        Some(Command::Stop)|None=>{let _=a.send(Command::Stop);let _=b.send(Command::Stop);let _=tx.send(Event::Stopped);return Ok(());}
+        Some(Command::Steer(text,_))=>{let _=tx.send(Event::SteerFailed(text));}
+        Some(Command::Images(..))=>{let _=tx.send(Event::Progress("Resend images after the swarm finishes.".into()));}
+        }
+        }
+    }
 }
 
 pub type Choices = Mutex<HashMap<String, (String, usize, oneshot::Sender<usize>)>>;

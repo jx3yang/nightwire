@@ -151,6 +151,64 @@ struct Ui {
     app: Arc<App>,
     _dir: tempfile::TempDir,
 }
+
+#[tokio::test]
+async fn runner_rejoins_original_card_and_buffers_across_update() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let app = &ui.app;
+    let root = ui._dir.path().join("runners");
+    let dir = root.join("a".repeat(32));
+    fs::create_dir_all(&dir)?;
+    let s = &app.store;
+    let req = s.turn("100", "original".into())?.request;
+    runner::prepare(&dir, "codex", "solo", &req, "100", &s.file)?;
+    let meta = json!({"thread":"100","agent":"codex","strategy":"solo","card":"1","began":epoch()-30,"identity":[s.owner,s.guild,s.parent]});
+    fs::write(dir.join("turn.json"), serde_json::to_vec(&meta)?)?;
+    fs::write(dir.join("started"), [])?;
+    let old = Ui::new("codex", "read", None)?;
+    let (sender, _rx) = mpsc::unbounded_channel();
+    old.app.live.lock().unwrap().insert("100".into(), sender);
+    assert!(!old.app.begin_handoff(true)); // No runner yet, e.g. approval.
+    old.app.runners.register("100", &dir);
+    assert!(!old.app.begin_handoff(false)); // Legacy restart waits.
+    let event = old.app.runners.gate.read().await;
+    assert!(!old.app.begin_handoff(true)); // An event is being delivered.
+    drop(event);
+    assert!(old.app.begin_handoff(true));
+    fs::write(dir.join("detach"), [])?;
+    fs::write(dir.join("detached"), [])?;
+    let db = rusqlite::Connection::open(dir.join("mailbox.sqlite"))?;
+    handover::restore(app, handover::scan(s, &root)?)?;
+    ui.until(|| app.cards.lock().unwrap().contains_key("100"))
+        .await;
+    assert_eq!(app.cards.lock().unwrap()["100"], "1");
+    let page = json!([{"id":"101","type":0,"channel_id":"100","author":{"id":s.owner},"content":"steer after update"}]);
+    recovery::process_page(app, "100", 100, page).await?;
+    ui.until(|| {
+        db.query_row("SELECT count(*) FROM commands", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+            == 1
+    })
+    .await;
+    db.execute("DELETE FROM commands", [])?;
+    db.execute(
+        "INSERT INTO events(body,choice) VALUES(?,0)",
+        [serde_json::to_vec(&Event::Answer(
+            "finished during update".into(),
+        ))?],
+    )?;
+    db.execute("INSERT INTO finished VALUES(1)", [])?;
+    ui.idle().await;
+    assert_eq!(s.last("100")?, "finished during update");
+    assert!(ui.posts().iter().any(|(route, _)| route == EDIT));
+    assert_eq!(
+        ui.posts().iter().filter(|(route, _)| route == POST).count(),
+        1
+    );
+    assert!(handover::scan(s, &root)?.is_empty());
+    assert!(!dir.join("launch").exists());
+    Ok(())
+}
 impl Ui {
     fn new(agent: &str, mode: &str, notify: Option<bool>) -> Result<Self> {
         let (dir, s) = fixture();

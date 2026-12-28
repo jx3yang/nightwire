@@ -51,7 +51,13 @@ impl App {
                 .await;
         }
         let message = if matches!(action, "local" | "update") {
-            "Update queued. Keep sending work. Maintenance starts when all turns finish.".to_owned()
+            if handover::enabled() {
+                "Update requested. Agent runners will keep working during the Discord reconnect."
+                    .to_owned()
+            } else {
+                "Update queued. Keep sending work. Maintenance starts when all turns finish."
+                    .to_owned()
+            }
         } else {
             let _launches = self.launches.write().await;
             let live = self.live.lock().unwrap();
@@ -62,7 +68,7 @@ impl App {
                 }
             }
             format!(
-                "Rust worker · {action} requested. Waiting for {} active turn(s). Watch for the online notice.",
+                "Discord app · {action} requested. Waiting for {} active turn(s). Watch for the online notice.",
                 live.len()
             )
         };
@@ -81,7 +87,7 @@ impl App {
                     .send(
                         &app.store,
                         &channel,
-                        "Maintenance cancelled. Rust worker still online.",
+                        "Maintenance cancelled. Discord app still online.",
                         false,
                     )
                     .await;
@@ -100,37 +106,47 @@ impl App {
         Ok(())
     }
     fn cancel_maintenance(&self) {
+        self.runners.cancel();
         self.draining.store(false, Ordering::Release);
         self.maintenance_pending.store(false, Ordering::Release);
     }
-    fn begin_when_idle(&self) -> bool {
+    pub(crate) fn begin_handoff(&self, rolling: bool) -> bool {
         // Never queue a writer ahead of new work. Commit to the handoff
         // under the same lock submit_inner uses to register a turn.
         let live = self.live.lock().unwrap();
-        if !live.is_empty() {
+        let Ok(_events) = self.runners.gate.try_write() else {
+            return false;
+        };
+        if !live.is_empty() && (!rolling || !self.runners.transferable(&live)) {
             return false;
         }
         let Ok(_gate) = self.launches.try_write() else {
             return false;
         };
         self.draining.store(true, Ordering::Release);
+        self.runners.frozen.store(rolling, Ordering::Release);
         true
     }
     async fn drain(&self, request: Value, tid: &str) -> Result<()> {
         let started = epoch();
-        while !self.begin_when_idle() {
+        let rolling =
+            handover::enabled() && matches!(request["action"].as_str(), Some("local" | "update"));
+        while !self.begin_handoff(rolling) {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         let listen = matches!(request["action"].as_str(), Some("local" | "update"))
             && self.control.join("listen-supported").is_file();
-        self.api
+        let _=self.api
             .send(
                 &self.store,
                 tid,
                 "🛠️ **Maintenance starting.** Keep posting in existing task threads. Nightwire will pick up those messages from Discord when it returns. Wait for the online notice for slash commands.",
                 false,
             )
-            .await?;
+            .await;
+        if rolling {
+            self.runners.detach().await?;
+        }
         let temporary = self.control.join("request.tmp");
         fs::write(&temporary, serde_json::to_vec(&request)?)?;
         fs::rename(
@@ -180,7 +196,8 @@ impl App {
             .map(|n| n.to_string())
             .unwrap_or_else(|| self.store.parent.clone());
         let text = format!(
-            "**Nightwire is back online · Rust** · Maintenance {status}.\nChecking task threads for missed messages. No need to resend.\nRunning `{}` · {} supervisor · /health · /help · /rollback",
+            "**Nightwire is back online · Rust** · Maintenance {status}.\nChecking task threads for missed messages. No need to resend.\n{}\nRunning `{}` · {} supervisor · /health · /help · /rollback",
+            self.runners.status(),
             self.release(),
             if env::var_os("NIGHTWIRE_NATIVE_SUPERVISOR").is_some() {
                 "Rust"

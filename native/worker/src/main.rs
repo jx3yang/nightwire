@@ -5,6 +5,7 @@ mod claude;
 mod commands;
 mod dashboard;
 mod delivery;
+mod handover;
 mod koji;
 mod maintenance;
 mod output;
@@ -12,6 +13,8 @@ mod phone;
 mod providers;
 mod queue;
 mod recovery;
+mod runner;
+mod runner_pool;
 mod schedule;
 mod service;
 mod setup;
@@ -44,6 +47,7 @@ use tokio::sync::mpsc::{self, UnboundedSender};
 use twilight_gateway::{Intents, Message, Shard, ShardId};
 
 struct App {
+    runners: handover::Registry,
     warmup: nightwire_agent::Warmup,
     decisions: workflow::Decisions,
     choices: workflow::Choices,
@@ -91,7 +95,9 @@ impl App {
             mock.warmups.lock().unwrap().push((cwd, access));
             return;
         }
-        self.warmup.start(cwd, access);
+        if !runner_pool::warm(self, &cwd, access) {
+            self.warmup.start(cwd, access);
+        }
     }
     // Hints never claim a message or grant access. Send/receive still verifies.
     fn warm_channel(self: &Arc<Self>, tid: &str, typing: bool) {
@@ -182,14 +188,12 @@ impl App {
         let mut live = self.live.lock().unwrap();
         ensure!(!(scheduled || ship) || !live.contains_key(&tid));
         if let Some(active) = live.get(&tid) {
-            let command = if let Some(dir) = images {
+            ensure!(!self.runners.frozen.load(Ordering::Acquire));
+            let command = if let Some(mut dir) = images {
                 ensure!(self.store.agent(&tid)? == "codex");
-                self.images
-                    .lock()
-                    .unwrap()
-                    .entry(tid.clone())
-                    .or_default()
-                    .push(dir);
+                let mut files = self.images.lock().unwrap();
+                self.runners.pin(&tid, &mut dir)?;
+                files.entry(tid.clone()).or_default().push(dir);
                 Command::Images(prompt, paths, mid)
             } else {
                 Command::Steer(prompt, mid)
@@ -215,15 +219,46 @@ impl App {
             ensure!(!history::busy(id), "Codex session busy");
         }
         req.images = paths;
-        let mut card = Card::new(&settings.agent, &settings.strategy, req, approval);
         let (tx, rx) = mpsc::unbounded_channel();
         recovery::starting(&self.store, &tid)?;
         live.insert(tid.clone(), tx);
+        if let Some(dir) = images {
+            self.images
+                .lock()
+                .unwrap()
+                .entry(tid.clone())
+                .or_default()
+                .push(dir);
+        }
+        self.drive(tid, settings, rx, ship, None);
+        Ok(())
+    }
+    fn drive(
+        self: &Arc<Self>,
+        tid: String,
+        settings: store::TurnSettings,
+        rx: mpsc::UnboundedReceiver<Command>,
+        ship: bool,
+        resume: Option<handover::Saved>,
+    ) {
+        let approval = settings.approval;
+        let mut card = Card::new(
+            &settings.agent,
+            &settings.strategy,
+            &settings.request,
+            approval,
+        );
         let app = self.clone();
         tokio::spawn(async move {
             let mut rx = rx;
             let result = async {
                 let dispatch = Instant::now();
+                if let Some(saved) = resume {
+                    card.restore(&app, &tid, &saved.data).await;
+                    return app
+                        .execute(&tid, settings, rx, &mut card, Some(saved), ship)
+                        .await;
+                }
                 if settings.agent == "codex" {
                     #[cfg(test)]
                     let config = Some(app.store.file.with_file_name("codex-test.toml"));
@@ -255,7 +290,7 @@ impl App {
                         .render(&app, &tid, State::Working, "Starting the agent…")
                         .await;
                 }
-                app.execute(&tid, settings, rx, &mut card).await
+                app.execute(&tid, settings, rx, &mut card, None, ship).await
             }
             .await;
             if card.state == State::Working {
@@ -267,6 +302,7 @@ impl App {
                 card.state
             };
             let _ = recovery::finish(&app.store, &tid, outcome);
+            app.runners.complete(&tid, result.is_err());
             // Cover the gap between removing a turn and starting its queued successor.
             let continuation = app.launches.try_read().ok();
             let followup_files = {
@@ -274,8 +310,8 @@ impl App {
                 live.remove(&tid);
                 app.images.lock().unwrap().remove(&tid)
             };
-            if images.is_some() || followup_files.is_some() {
-                tokio::task::spawn_blocking(move || drop((images, followup_files)));
+            if followup_files.is_some() {
+                tokio::task::spawn_blocking(move || drop(followup_files));
             }
             if ship && matches!(result, Ok(true)) {
                 drop(continuation);
@@ -296,9 +332,12 @@ impl App {
                     .await;
             }
         });
-        Ok(())
     }
     async fn hourly(&self) -> Result<()> {
+        let _gate = self.launches.read().await;
+        if self.draining.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let s = &self.store;
         if !s.reporting(epoch(), None, true)? {
             return Ok(());
@@ -328,31 +367,66 @@ impl App {
         settings: store::TurnSettings,
         rx: mpsc::UnboundedReceiver<Command>,
         card: &mut Card,
+        resume: Option<handover::Saved>,
+        ship: bool,
     ) -> Result<bool> {
         let _awake = schedule::working(self)?;
         let start = Instant::now();
         let (tx, mut events) = mpsc::unbounded_channel();
         let agent = settings.agent.as_str();
-        let task = workflow::launch(
-            self,
-            tid,
-            agent,
-            &settings.strategy,
-            settings.request,
-            rx,
-            tx,
-        )?;
+        let mut receipts = HashMap::new();
+        let dir = if let Some(saved) = resume {
+            receipts = serde_json::from_value(saved.data["receipts"].clone()).unwrap_or_default();
+            Some(saved.dir)
+        } else if handover::enabled() {
+            Some(handover::start(self, tid, &settings, card, ship).await?)
+        } else {
+            None
+        };
+        let (task, acks) = if let Some(d) = &dir {
+            let (task, acks) = runner::attach(d.clone(), rx, tx)?;
+            (task, Some(acks))
+        } else {
+            (
+                workflow::launch(
+                    self,
+                    tid,
+                    agent,
+                    &settings.strategy,
+                    settings.request,
+                    rx,
+                    tx,
+                )?,
+                None,
+            )
+        };
         let mut delivered = false;
         let mut pulse = tokio::time::interval(Duration::from_secs(15));
         pulse.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut first_text = true;
         let mut first_delta = true;
-        let mut receipts = HashMap::new();
+        let mut pending_ack = None;
+        let mut terminal = false;
         loop {
+            if let Some(guard) = pending_ack.take()
+                && let Some(acks) = &acks
+            {
+                acks.ack()?;
+                drop(guard);
+            }
             let event = tokio::select! {
                 event=events.recv()=>match event{Some(event)=>event,None=>break},
                 _=pulse.tick()=>{card.quiet(self,tid);continue;}
             };
+            let _gate = self.runners.gate.read().await;
+            while self.runners.frozen.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            pending_ack = Some(_gate);
+            if matches!(event, Event::Stopped | Event::Answer(_)) {
+                self.runners.finishing(tid);
+                terminal = true;
+            }
             card.touch();
             let mut notify = false;
             let final_answer = matches!(event, Event::Answer(_));
@@ -387,6 +461,9 @@ impl App {
                 }
                 Event::AgentSettings(model, effort) => {
                     card.settings(model.as_deref(), effort.as_deref());
+                    if let Some(d) = &dir {
+                        handover::update(d, card, &receipts).await?;
+                    }
                     continue;
                 }
                 Event::Session(id) => {
@@ -423,6 +500,9 @@ impl App {
                         .is_err()
                     {
                         log_event("Discord follow-up receipt failed");
+                    }
+                    if let Some(d) = &dir {
+                        handover::update(d, card, &receipts).await?;
                     }
                     continue;
                 }
@@ -461,6 +541,9 @@ impl App {
                 delivered = true;
             }
         }
+        if !terminal {
+            self.runners.finishing(tid);
+        }
         if task.await?.is_err() {
             card.finish(self, tid, State::Failed).await;
             self.api
@@ -481,13 +564,14 @@ impl App {
         match cmd {
             "recover" => recovery::scan(self).await,
             "health" => Ok(format!(
-                "**Rust worker** · {} supervisor · `{}`\n{}",
+                "**Discord app** · {} supervisor · `{}`\n{}\n{}",
                 if env::var_os("NIGHTWIRE_NATIVE_SUPERVISOR").is_some() {
                     "Rust"
                 } else {
                     "standalone"
                 },
                 self.release(),
+                self.runners.status(),
                 self.health(option(v, "hours").as_u64().unwrap_or(1).clamp(1, 24) as u32)?
                     + &output::mobile_dashboard(self).await
             )),
@@ -727,7 +811,7 @@ impl App {
         let tid = field(v, "channel_id")?;
         if kind == "INTERACTION_CREATE"
             && self.draining.load(Ordering::Acquire)
-            && self.live.lock().unwrap().is_empty()
+            && (self.runners.frozen.load(Ordering::Acquire) || self.live.lock().unwrap().is_empty())
         {
             let reply = if v["type"] == 4 {
                 json!({"type":8,"data":{"choices":[]}})
@@ -925,6 +1009,7 @@ async fn serve(config: PathBuf) -> Result<()> {
     let token = api.token.clone();
     s.init()?;
     let app = Arc::new(App {
+        runners: Default::default(),
         warmup: health::monitor(s.file.clone()),
         control: control.clone(),
         recovery: recovery::Recovery::default(),
@@ -988,6 +1073,7 @@ async fn serve(config: PathBuf) -> Result<()> {
         app.api.channels.observe(v["t"].as_str(), &d);
         match v["t"].as_str() {
             Some("READY") if !ready => {
+                let saved = handover::discover(&app.store)?;
                 let trial = env::var("NIGHTWIRE_TRIAL").as_deref() == Ok("1");
                 if trial && recovery::activate(&app.store, true).is_err() {
                     log_event("Candidate inbox rehearsal failed before supervisor acceptance");
@@ -1008,6 +1094,7 @@ async fn serve(config: PathBuf) -> Result<()> {
                     let _ = fs::write(runtime.join("native-online"), app.release());
                 }
                 log_event("Gateway ready");
+                handover::restore(&app, saved)?;
                 sample.reset_immediately();
                 ready = true;
                 tokio::spawn(recovery::watch(app.clone()));
@@ -1069,7 +1156,14 @@ async fn serve(config: PathBuf) -> Result<()> {
 }
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() {
+    std::hint::black_box("nightwire-runner-protocol-v1");
     let args: Vec<_> = env::args_os().collect();
+    if args.len() == 3 && args[1] == "runner" {
+        if runner::run(std::path::Path::new(&args[2])).await.is_err() {
+            std::process::exit(1)
+        }
+        return;
+    }
     if args.len() == 2 {
         if let Err(e) = service::run(&args[1].to_string_lossy()).await {
             eprintln!(

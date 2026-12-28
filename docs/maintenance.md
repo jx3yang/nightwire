@@ -12,12 +12,12 @@ The old task definition and first legacy state backup are under `runtime/task.be
 
 ### Activating a local build with other sessions
 
-1. Check `/health`, `/board inbox:True` and the affected threads’ `/queue`. Note the current release. Finish decisions and active turns, including the one preparing the change. Choose a gap between scheduled jobs.
-2. Once idle, use `/update source:local` from the command channel. Check the working tree first because local edits are included. Avoid force restart. Wait for the online notice before using slash commands. The currently running build controls the drain.
-3. Check the release in `/health`, run `/recover`, then inspect the board and queues again. Review held messages before resuming. Use `/resend` for a missing saved answer. For a live smoke test, steer a test turn while a second thread is busy and confirm each receipt and Stop button stays in its own thread.
-4. If activation was skipped, verify the original release is online before retrying. If a promoted worker regresses, wait for idle and use `/rollback`. Check the release and inbox again.
+1. Check `/health`. If **Independent runners** is missing, wait until idle and run `.\native\target\nightwire-ready\nightwire.exe migrate` once after a READY build. This replaces the supervisor too.
+2. Use `/update source:local` for a verified checkout or `/update` for GitHub main. Both can proceed during active agent work. A second request leaves the first in place. Initial approvals, startup, and in-flight delivery can delay the handoff.
+3. During maintenance keep posting messages and attachments in existing threads. Leave them in Discord. Agent work continues, but delivery and steering pause until the app reconnects. Slash commands and buttons must wait for the online notice.
+4. Check `/health` for the release and reconnected count. Steer a test turn and check its original card and receipt. Check `/queue` for held replies and use `/resend` for a missing saved answer. If a release regresses, wait until idle and use `/rollback`.
 
-Both update sources wait for idle. While an update is queued, keep starting turns, creating threads and steering. Automatic follow-ups run before the update. A continuous stream of work can postpone it indefinitely. A second request leaves the first one in place. During maintenance keep posting ordinary messages and attachments in existing task threads. Leave them in Discord until the new worker picks them up. The listener acknowledges messages during builds and tests. During the brief gateway swap you may see no acknowledgement. The returning worker scans history automatically, with existing interruption and held-queue rules. Slash commands and buttons must wait until the online notice. Restart and rollback still close admission immediately. A trial worker rehearses inbox activation in a rolled-back transaction before signaling readiness. This checks recovery logic but cannot guarantee a later disk write will succeed.
+Only the accepted Discord app runs schedules. Hourly reports and daily digests claim their time slot in SQLite before sending. If delivery is uncertain, that occurrence can be skipped to avoid sending twice. A supervisor or machine shutdown still interrupts agent processes. Review interrupted turns before retrying.
 
 ### Commands
 

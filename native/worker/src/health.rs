@@ -37,15 +37,15 @@ use windows_sys::Win32::{
 };
 const MIB: f64 = 1048576.0;
 
-// Follow only contiguous launcher ancestors, never sibling agents.
+// Classify runner processes as service memory and their CLI trees as agent
+// memory. Only include siblings directly owned by this app's supervisor.
 fn tree(root: u32) -> HashMap<u32, usize> {
-    let mut ids = HashMap::from([(root, 0)]);
     let mut entries = HashMap::new();
     // SAFETY: a valid process snapshot is closed once, and the entry declares its size.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap == INVALID_HANDLE_VALUE {
-            return ids;
+            return HashMap::from([(root, 0)]);
         }
         let mut e = PROCESSENTRY32W {
             dwSize: size_of::<PROCESSENTRY32W>() as u32,
@@ -71,15 +71,41 @@ fn tree(root: u32) -> HashMap<u32, usize> {
                                 | "nightwire-supervisor.exe"
                                 | "nightwire-job.exe"
                         ),
+                    name == "nightwire.exe",
                 ),
             );
             ok = Process32NextW(snap, &mut e);
         }
         CloseHandle(snap);
     }
+    let app = root == std::process::id();
+    classify(
+        root,
+        &entries,
+        app,
+        app && std::env::var_os("NIGHTWIRE_RUNNERS").is_some(),
+    )
+}
+fn classify(
+    root: u32,
+    entries: &HashMap<u32, (u32, bool, bool)>,
+    app: bool,
+    runner_mode: bool,
+) -> HashMap<u32, usize> {
+    let mut ids = HashMap::from([(root, 0)]);
+    if runner_mode
+        && let Some(&(supervisor, _, _)) = entries.get(&root)
+        && entries.get(&supervisor).is_some_and(|entry| entry.1)
+    {
+        for (&pid, &(parent, _, runner)) in entries {
+            if runner && parent == supervisor && pid != root {
+                ids.insert(pid, 3);
+            }
+        }
+    }
     loop {
         let n = ids.len();
-        for (&id, &(parent, _)) in &entries {
+        for (&id, &(parent, _, _)) in entries {
             if ids.contains_key(&parent) {
                 ids.entry(id).or_insert(2);
             }
@@ -88,11 +114,11 @@ fn tree(root: u32) -> HashMap<u32, usize> {
             break;
         }
     }
-    if root != std::process::id() {
+    if !app {
         return ids;
     }
     let mut child = root;
-    while let Some(&(parent, _)) = entries.get(&child) {
+    while let Some(&(parent, _, _)) = entries.get(&child) {
         if ids.contains_key(&parent) || !entries.get(&parent).is_some_and(|e| e.1) {
             break;
         }
@@ -288,7 +314,7 @@ fn resources() -> Vec<(&'static str, f64)> {
     let mut previous = PREVIOUS.lock().unwrap();
     let t = Instant::now();
     let mut baseline = HashMap::new();
-    let mut groups = [[0f64; 3]; 3];
+    let mut groups = [[0f64; 3]; 4];
     let cpus = std::thread::available_parallelism().map_or(1, usize::from) as f64;
     for (&pid, &group) in &ids {
         let mut mem = PROCESS_MEMORY_COUNTERS_EX {
@@ -325,10 +351,15 @@ fn resources() -> Vec<(&'static str, f64)> {
     }
     let warm = previous.replace((t, baseline)).is_some();
     drop(previous);
+    // Preserve the combined Rust service series for dashboard comparisons.
+    for (i, runner) in groups[3].into_iter().enumerate() {
+        groups[0][i] += runner;
+    }
     for (group, keys) in groups.iter().zip([
         ["rust_rss", "rust_private", "rust_cpu"],
         ["launcher_rss", "launcher_private", "launcher_cpu"],
         ["child_rss", "child_private", "child_cpu"],
+        ["runner_rss", "runner_private", "runner_cpu"],
     ]) {
         for i in 0..if warm { 3 } else { 2 } {
             values.push((keys[i], group[i]));
@@ -427,7 +458,7 @@ pub fn report(db: &Connection, uptime: Duration, active: usize, hours: u32) -> S
         if let Some(rss) = value("rust_rss") {
             let _ = writeln!(
                 text,
-                "Worker    {}  {rss:.1} MiB RSS",
+                "Rust      {}  {rss:.1} MiB RSS",
                 bar(rss * 100.0 / total)
             );
         }
@@ -451,7 +482,8 @@ pub fn report(db: &Connection, uptime: Duration, active: usize, hours: u32) -> S
     }
     let _ = writeln!(text, "\nMiB         RSS Peak {hours}h Private    CPU");
     for (group, label) in [
-        ("rust", "Worker"),
+        ("rust", "Rust"),
+        ("runner", " Runners"),
         ("launcher", "Launcher"),
         ("child", "Children"),
     ] {
@@ -563,6 +595,30 @@ pub fn report(db: &Connection, uptime: Duration, active: usize, hours: u32) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_account_for_this_apps_sibling_runners_and_descendants() {
+        let snapshot = HashMap::from([
+            (1, (0, true, false)),  // supervisor
+            (2, (1, false, true)),  // Discord app
+            (3, (1, false, true)),  // sibling runner
+            (4, (3, false, false)), // Codex
+            (5, (4, false, false)), // command
+            (6, (1, false, false)), // build
+            (7, (8, false, true)),  // unrelated runner
+        ]);
+        assert_eq!(
+            classify(2, &snapshot, true, true),
+            HashMap::from([(1, 1), (2, 0), (3, 3), (4, 2), (5, 2)])
+        );
+        assert_eq!(
+            classify(2, &snapshot, true, false),
+            HashMap::from([(1, 1), (2, 0)])
+        );
+        assert_eq!(
+            classify(4, &snapshot, false, false),
+            HashMap::from([(4, 0), (5, 2)])
+        );
+    }
     #[test]
     fn warmup_dashboard_separates_startup_and_ignores_claimed_memory() {
         use nightwire_agent::Sample::*;
