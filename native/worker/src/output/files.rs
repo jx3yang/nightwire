@@ -62,7 +62,7 @@ fn library_media(path: &Path, home: &Path) -> bool {
         && path.strip_prefix(home).is_ok_and(|relative| {
             let mut parts = relative.iter();
             parts.next().is_some_and(|dir| {
-                ["Videos", "Pictures", "Music"]
+                ["Videos", "Pictures", "Music", "Downloads"]
                     .iter()
                     .any(|name| dir.eq_ignore_ascii_case(name))
             }) && parts.all(|s| !s.to_string_lossy().starts_with('.'))
@@ -112,14 +112,17 @@ fn resolve(root: &Path, value: &str) -> Option<PathBuf> {
     local(&p).then_some(p)
 }
 pub fn links(root: &Path, text: &str, paths: &mut Vec<PathBuf>) -> String {
+    links_in(root, text, paths, &home())
+}
+fn links_in(root: &Path, text: &str, paths: &mut Vec<PathBuf>, profile: &Path) -> String {
     static LINK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"📄 `([^`\n]+)`|📁 `([^`\n]+)`|`[^`\n]*`|:codex-file-citation\{\s*path="([^"\n]+)"\s+purpose="output"\s*\}|!?\[([^\[\]\n]*)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)"#).unwrap()
     });
     LINK.replace_all(text, |c: &regex::Captures| {
         let target = [1, 2, 3, 5].iter().find_map(|i| c.get(*i));
         if let Some(p) = target.and_then(|m| resolve(root, m.as_str())) {
-            let dir = allowed(root, &p, true) && regular(&p, true);
-            if dir || (allowed(root, &p, false) && regular(&p, false)) {
+            let dir = allowed_in(root, &p, true, profile) && regular(&p, true);
+            if dir || (allowed_in(root, &p, false, profile) && regular(&p, false)) {
                 if !paths.contains(&p) {
                     paths.push(p.clone());
                 }
@@ -385,6 +388,31 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn encoded_download_dashboard_gets_file_controls() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let profile = tmp.path();
+        let dir = profile.join("Downloads").join("Example Dashboard");
+        fs::create_dir_all(&dir)?;
+        let page = dir.join("Dashboard.html");
+        fs::write(&page, "dashboard")?;
+        let url = page
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace(' ', "%20");
+        let mut paths = vec![];
+        let root = profile.join("Projects");
+        let rendered = links_in(
+            &root,
+            &format!("[Open your updated dashboard]({url}) — no key required."),
+            &mut paths,
+            profile,
+        );
+        assert_eq!(paths, vec![page]);
+        assert!(rendered.contains("Open your updated dashboard 📄"));
+        assert!(!rendered.contains("%20"));
+        Ok(())
+    }
+    #[test]
     fn personal_media_outside_workspace() {
         let root = Path::new(r"C:\Projects");
         let home = Path::new(r"C:\Users\example");
@@ -395,12 +423,16 @@ mod tests {
             "Pictures/gallery.htm",
             "Pictures/Preview.png",
             "Music/sample.wav",
+            "Downloads/demo.png",
+            "Downloads/demo.htm",
         ] {
             let path = resolve(root, &format!("C:/Users/example/{name}")).unwrap();
             assert!(allowed_in(root, &path, false, home));
         }
         for name in [
             "Videos/secrets.txt",
+            "Downloads/secrets.txt",
+            "Downloads/.private/report.html",
             "Videos/.private/video.mp4",
             "AppData/secret.png",
             "Videos/../secret.png",
