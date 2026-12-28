@@ -139,12 +139,35 @@ fn build_uses_a_locked_snapshot_and_keeps_failed_tests_out_of_releases() -> io::
     fs::write(native.join("worker/src/b.rs"), "fn main(){}")?;
     let name = app.build("local")?;
     app.release(&name)?;
+    let cache = native.join("target/nightwire-ready");
+    let status = cache.join("status.json");
+    let ready = read(&status)?;
+    assert_eq!(ready["state"], "ready");
+    let reused = app.build("local")?;
+    app.release(&reused)?;
+    assert!(
+        fs::read_to_string(app.runtime.join("supervisor-native.log"))?.contains("Skipping Cargo")
+    );
+    fs::write(cache.join("nightwire.exe"), "damaged")?;
+    let private = tempfile::tempdir()?;
+    assert!(!releases::reuse(
+        &cache,
+        ready["source"].as_str().unwrap(),
+        private.path()
+    )?);
+    fs::copy(
+        app.release(&name)?.join("nightwire.exe"),
+        cache.join("nightwire.exe"),
+    )?;
     fs::write(
         native.join("worker/src/a.rs"),
         "fn main(){} #[test] fn regression(){panic!()}",
     )?;
     assert!(app.build("local").is_err());
-    assert_eq!(fs::read_dir(app.runtime.join("releases"))?.count(), 1);
+    let failed = read(&status)?;
+    assert_eq!(failed["state"], "failed");
+    assert_eq!(failed["tests"]["failed"], json!(["regression"]));
+    assert_eq!(fs::read_dir(app.runtime.join("releases"))?.count(), 2);
     app.release(&name)?;
     Ok(())
 }

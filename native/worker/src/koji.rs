@@ -381,13 +381,24 @@ mod tests {
             images: vec![],
             cwd: cwd.path().to_owned(),
         };
+        // Wait for EOF before echoing the fixed synthetic frame. Keeping the
+        // fixture in cmd builtins avoids timing PowerShell startup under load.
+        fs::write(
+            cwd.path().join("echo-frame.cmd"),
+            concat!(
+                "@echo off\r\n",
+                "if defined NIGHTWIRE_SYNTHETIC_SECRET exit /b 1\r\n",
+                "set /p FRAME=\r\n",
+                "set /p EXTRA=\r\n",
+                "if defined EXTRA exit /b 2\r\n",
+                "echo %FRAME%\r\n",
+            ),
+        )?;
         let mut cmd = Process::new(
-            PathBuf::from(env::var_os("SystemRoot").unwrap())
-                .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+            PathBuf::from(env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe"),
         );
         cmd.env("NIGHTWIRE_SYNTHETIC_SECRET", "test");
-        cmd.args(["-NoLogo","-NoProfile","-NonInteractive","-Command",
-            "if ($env:NIGHTWIRE_SYNTHETIC_SECRET) { exit 1 }; [Console]::Out.Write([Console]::In.ReadToEnd())"]);
+        cmd.args(["/d", "/q", "/c", "echo-frame.cmd"]);
         let (input, rx) = tokio::sync::mpsc::unbounded_channel();
         let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
         let mut pipe = Pipe::spawn(cmd, &req, rx, tx)?;

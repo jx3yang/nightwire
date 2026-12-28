@@ -72,9 +72,14 @@ The installer reuses the private profile, credentials, CLI histories and SQLite 
 Use Git for Windows, stable Rust with the MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. Run from the repository root.
 
 ~~~powershell
-cargo build --manifest-path native/Cargo.toml --release --workspace --locked
-cargo test --manifest-path native/Cargo.toml --release --workspace --locked
+.\build.cmd
 ~~~
+
+Wait for **READY** before requesting `/update`. The build runs the locked release suite against an isolated snapshot while your sessions keep running. See `native\target\nightwire-ready\status.json` for the result, failed test names and hashes. A plain `cargo build` compiles code without certifying it.
+
+The [supervisor](native/supervisor/README.md#updates) reuses the tested binaries when the requested source and both executables match. Otherwise it builds and tests before activation.
+
+**One-time upgrade from a supervisor without readiness support** — After a successful build, wait for all turns to finish. From the checkout, run `.\native\target\nightwire-ready\nightwire.exe migrate` to install the verified worker and supervisor together. This restarts the Windows service. Subsequent releases use `/update`.
 
 Keep Cargo and Git available to your Windows user for subsequent updates. The supervisor also recognizes a workspace toolchain in the checkout's sibling `.tools` directory.
 

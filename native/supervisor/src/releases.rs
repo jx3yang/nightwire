@@ -108,6 +108,67 @@ fn text(bytes: Vec<u8>) -> io::Result<String> {
         .to_string())
 }
 
+fn fingerprint(files: &BTreeMap<String, Vec<u8>>) -> String {
+    let mut h = Sha256::new();
+    h.update(b"nightwire-release-v1");
+    for (name, body) in files {
+        for part in [name.as_bytes(), body.as_slice()] {
+            h.update((part.len() as u64).to_le_bytes());
+            h.update(part);
+        }
+    }
+    format!("{:x}", h.finalize())
+}
+
+fn record(cache: &Path, status: &Value) -> io::Result<()> {
+    let mut tmp = NamedTempFile::new_in(cache)?;
+    serde_json::to_writer_pretty(&mut tmp, status)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(cache.join("status.json"))?;
+    Ok(())
+}
+
+pub(super) fn reuse(cache: &Path, key: &str, bin: &Path) -> io::Result<bool> {
+    let path = cache.join("status.json");
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    check(&path, false)?;
+    let status = read(&path)?;
+    if status["source"] != key || status["state"] != "ready" {
+        return Ok(false);
+    }
+    for file in FILES {
+        check(&cache.join(file), false)?;
+        fs::copy(cache.join(file), bin.join(file))?;
+    }
+    // Verify the private copies that will actually be published.
+    Ok(manifest(bin)? == status["binaries"])
+}
+
+fn test_summary(output: &str) -> Value {
+    let mut failed = Vec::new();
+    let mut passed = 0;
+    let mut ignored = 0;
+    for line in output.lines() {
+        if let Some((name, result)) = line
+            .strip_prefix("test ")
+            .and_then(|s| s.split_once(" ... "))
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_:".contains(&b))
+        {
+            match result {
+                "ok" => passed += 1,
+                "FAILED" => failed.push(name),
+                _ if result.starts_with("ignored") => ignored += 1,
+                _ => {}
+            }
+        }
+    }
+    json!({"passed":passed,"ignored":ignored,"failed":failed})
+}
+
 impl App {
     pub(super) fn release(&self, name: &Value) -> io::Result<PathBuf> {
         let name = name.as_str().ok_or_else(invalid)?;
@@ -317,19 +378,22 @@ impl App {
         Ok(files)
     }
 
-    pub(super) fn stage(&self, mode: &str) -> io::Result<()> {
+    pub(super) fn stage(&self, mode: &str, force: bool) -> io::Result<()> {
         if self.worker.is_some() {
             return Err(invalid());
         }
         fs::create_dir_all(&self.runtime)?;
         check(&self.runtime, true)?;
         let _lock = lock(&self.runtime)?;
-        let name = self.build(mode)?;
+        let name = self.prepare_release(mode, force)?;
         self.release(&name)?;
         self.log(&format!("Rehearsal passed for {name}"));
         Ok(())
     }
     pub(super) fn build(&self, mode: &str) -> io::Result<Value> {
+        self.prepare_release(mode, false)
+    }
+    fn prepare_release(&self, mode: &str, force: bool) -> io::Result<Value> {
         let (files, label) = match mode {
             "remote" => {
                 let id = self.fetch()?;
@@ -344,8 +408,55 @@ impl App {
             _ => return Err(invalid()),
         };
         let tmp = Builder::new().prefix("nw-").tempdir_in(&self.runtime)?;
-        for (name, body) in &files {
-            let dest = tmp.path().join(root_path(name)?);
+        let target = self.source.join("native/target");
+        fs::create_dir_all(&target)?;
+        check(&target, true)?;
+        let cache = target.join("nightwire-ready");
+        fs::create_dir_all(&cache)?;
+        check(&cache, true)?;
+        let _guard = lock(&cache)?;
+        let key = fingerprint(&files);
+        let binaries = tmp.path().join("bin");
+        fs::create_dir(&binaries)?;
+        if !force && reuse(&cache, &key, &binaries).unwrap_or(false) {
+            self.log("Verified ready release. Skipping Cargo build and tests.");
+            return self.publish(&label, &binaries);
+        }
+        let mut status = json!({"source":key,"state":"building"});
+        record(&cache, &status)?;
+        let result = self.build_snapshot(&files, tmp.path(), &binaries, &mut status, force);
+        status["finished"] = json!(
+            SystemTime::UNIX_EPOCH
+                .elapsed()
+                .unwrap_or_default()
+                .as_secs()
+        );
+        if let Err(e) = result {
+            status["state"] = json!("failed");
+            record(&cache, &status)?;
+            return Err(e);
+        }
+        status["binaries"] = manifest(&binaries)?;
+        for file in FILES {
+            let mut copy = NamedTempFile::new_in(&cache)?;
+            io::copy(&mut File::open(binaries.join(file))?, &mut copy)?;
+            copy.persist(cache.join(file))?;
+        }
+        status["state"] = json!("ready");
+        record(&cache, &status)?;
+        self.publish(&label, &binaries)
+    }
+
+    fn build_snapshot(
+        &self,
+        files: &BTreeMap<String, Vec<u8>>,
+        tmp: &Path,
+        binaries: &Path,
+        status: &mut Value,
+        interactive: bool,
+    ) -> io::Result<()> {
+        for (name, body) in files {
+            let dest = tmp.join(root_path(name)?);
             fs::create_dir_all(dest.parent().unwrap())?;
             File::create_new(dest)?.write_all(body)?;
         }
@@ -357,12 +468,9 @@ impl App {
             PathBuf::from("cargo.exe")
         };
         let target = self.source.join("native/target");
-        fs::create_dir_all(&target)?;
-        check(&target, true)?;
-        let binaries = tmp.path().join("bin");
-        fs::create_dir(&binaries)?;
         for action in ["build", "test"] {
-            let mut cmd = command(&cargo, &tmp.path().join("native"));
+            status["phase"] = json!(action);
+            let mut cmd = command(&cargo, &tmp.join("native"));
             cmd.args([action, "--workspace", "--release", "--locked"])
                 .env("CARGO_TARGET_DIR", &target);
             if cargo.is_absolute() {
@@ -373,12 +481,44 @@ impl App {
                     .env("RUSTUP_HOME", tools.join("rustup"));
             }
             let mut messages = tempfile::tempfile()?;
+            cmd.stdout(messages.try_clone()?);
             if action == "build" {
-                cmd.arg("--message-format=json")
-                    .stdout(messages.try_clone()?);
+                cmd.arg("--message-format=json");
+            } else {
+                status["state"] = json!("testing");
+                record(&target.join("nightwire-ready"), status)?;
+                cmd.args([
+                    "--no-fail-fast",
+                    "--",
+                    "--test-threads=4",
+                    "--format=pretty",
+                ]);
             }
             self.log(&format!("Starting native release {action}"));
-            self.run_child(&mut cmd)?;
+            let result = self.run_child(&mut cmd);
+            if action == "test" {
+                messages.rewind()?;
+                let mut output = Vec::new();
+                messages.read_to_end(&mut output)?;
+                status["tests"] = test_summary(&String::from_utf8_lossy(&output));
+                self.log(&format!("Release tests {}", status["tests"]));
+                if interactive && result.is_err() {
+                    for section in String::from_utf8_lossy(&output)
+                        .split("failures:\n")
+                        .skip(1)
+                    {
+                        eprintln!(
+                            "{}",
+                            section
+                                .split("test result:")
+                                .next()
+                                .unwrap_or_default()
+                                .trim()
+                        );
+                    }
+                }
+            }
+            result?;
             if action == "build" {
                 messages.rewind()?;
                 let mut data = String::new();
@@ -404,11 +544,11 @@ impl App {
             }
         }
         for (name, body) in files {
-            if fs::read(tmp.path().join(name))? != body {
+            if fs::read(tmp.join(name))? != *body {
                 return Err(invalid());
             }
         }
-        self.publish(&label, &binaries)
+        Ok(())
     }
 
     // Windows cannot replace a running image. At next startup the fixed

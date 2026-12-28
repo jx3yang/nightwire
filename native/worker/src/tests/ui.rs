@@ -195,8 +195,13 @@ impl Ui {
     }
     async fn until(&self, ready: impl Fn() -> bool) {
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !ready() {
+            // Let immediate work finish first, then avoid spinning on SQLite
+            // and cloning transcripts while background tasks are waiting.
+            if !ready() {
                 tokio::task::yield_now().await;
+            }
+            while !ready() {
+                tokio::time::sleep(Duration::from_millis(2)).await;
             }
         })
         .await
@@ -398,6 +403,7 @@ async fn typing_and_text_delta_hide_discord_verification_latency() -> Result<()>
     tokio::task::yield_now().await;
     assert_eq!(gets(), 0);
     ui.mock().get_delay_ms.store(200, Ordering::Relaxed);
+    let db = s.db()?;
     for warm in [false, true] {
         ui.app.api.channels.clear();
         let before = gets();
@@ -419,10 +425,12 @@ async fn typing_and_text_delta_hide_discord_verification_latency() -> Result<()>
             tx.send(Event::Answer("final".into())).unwrap();
             Ok(())
         });
+        let intake_gets = gets();
         let start = Instant::now();
         ui.message("100", if warm { "102" } else { "101" }, "test")
             .await?;
         let elapsed = start.elapsed();
+        assert_eq!(gets() - intake_gets, if warm { 0 } else { 2 });
         assert_eq!(gets(), before + 2);
         started.await?;
         ui.app.api.channels.clear();
@@ -439,24 +447,30 @@ async fn typing_and_text_delta_hide_discord_verification_latency() -> Result<()>
         );
         assert_eq!(gets(), before + 4);
         assert_eq!(ui.state(), "Done");
+        // Intake telemetry commits on a separate blocking task. Wait for
+        // each sample before submitting the next so row order is meaningful.
+        ui.until(|| {
+            db.query_row(
+                "SELECT count(*) FROM metrics WHERE name='intake_check'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .ok()
+                == Some(if warm { 2 } else { 1 })
+        })
+        .await;
     }
-    let db = s.db()?;
-    ui.until(|| {
-        db.query_row(
-            "SELECT count(*) FROM metrics WHERE name='intake_check'",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .ok()
-            == Some(2)
-    })
-    .await;
     let times = db
         .prepare("SELECT value FROM metrics WHERE name='intake_check' ORDER BY rowid")?
         .query_map([], |r| r.get::<_, f64>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     assert_eq!(times.len(), 2);
-    assert!(times[0] >= 0.2 && times[1] < times[0], "{times:?}");
+    // Count requests above to prove the warm path avoided network delay.
+    // Wall time can include unrelated scheduling pauses on a busy builder.
+    assert!(
+        times[0] >= 0.2 && times[1].is_finite() && times[1] >= 0.,
+        "{times:?}"
+    );
     Ok(())
 }
 

@@ -7,7 +7,7 @@ Nightwire serves an HTML page and its local media from your Windows PC over Tail
 1. From the Nightwire checkout, build the Windows release if needed.
 
    ```powershell
-   cargo build --manifest-path native/Cargo.toml --workspace --release --locked
+   .\build.cmd
    ```
 
 2. Run [setup-phone.cmd](../setup-phone.cmd) on the PC. It uses WinGet if Tailscale is missing. Approve the Windows installer prompt and sign in to Tailscale.

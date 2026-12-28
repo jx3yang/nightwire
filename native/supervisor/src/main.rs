@@ -428,13 +428,27 @@ impl App {
     }
 }
 
-fn main() {
-    if let Err(e) = App::parse().and_then(|(app, action)| match action {
+fn execute() -> io::Result<()> {
+    let args = env::args_os().collect::<Vec<_>>();
+    if args.len() == 3 && args[1] == "--verify" {
+        let temp = tempfile::tempdir()?;
+        let app = App {
+            source: std::path::absolute(&args[2])?,
+            runtime: temp.path().join("runtime"),
+            config: temp.path().join("config.toml"),
+            worker: None,
+        };
+        return app.stage("local", true);
+    }
+    App::parse().and_then(|(app, action)| match action {
         Action::Install(dir) => app.install(&dir),
-        Action::Stage(mode) => app.stage(mode),
+        Action::Stage(mode) => app.stage(mode, false),
         Action::Run if app.delegate()? => Ok(()),
         Action::Run => app.run(),
-    }) {
+    })
+}
+fn main() {
+    if let Err(e) = execute() {
         eprintln!(
             "Supervisor failed ({:?}). Check --source DIR --config PATH [--worker EXE | --install DIR | --stage local/remote] and the runtime lock.",
             e.kind()

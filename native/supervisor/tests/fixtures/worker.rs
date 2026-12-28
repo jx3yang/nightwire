@@ -42,7 +42,8 @@ fn main() {
     if !rt.join("listener-stopped").exists() {
         assert!(notice.contains("restart"));
         assert!(dir.join("listen-supported").is_file());
-        fs::write(dir.join("prepare.json"),r#"{"action":"local","guild_id":1,"owner_id":2,"channel_id":3}"#).unwrap();
+        fs::write(dir.join("prepare.tmp"),r#"{"action":"local","guild_id":1,"owner_id":2,"channel_id":3}"#).unwrap();
+        fs::rename(dir.join("prepare.tmp"),dir.join("prepare.json")).unwrap();
         while !dir.join("stop").exists() {
             assert!(start.elapsed().as_secs() < 15);
             sleep(Duration::from_millis(50));

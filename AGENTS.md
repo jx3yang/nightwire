@@ -23,9 +23,10 @@ From the repository root run the following checks.
 ~~~powershell
 cargo fmt --manifest-path native/Cargo.toml --all -- --check
 cargo clippy --manifest-path native/Cargo.toml --workspace --all-targets --release --locked -- -D warnings
-cargo build --manifest-path native/Cargo.toml --workspace --release --locked
-cargo test --manifest-path native/Cargo.toml --workspace --release --locked
+.\build.cmd
 git diff --check
 ~~~
 
 Use temporary homes, fake processes and disposable profiles. The desktop scheduler integration test is explicitly opt-in and creates a temporary task. See the supervisor guide for staging tests. Keep documentation and Discord command registration consistent. Report the checked revision and distinguish a push from a deployed release.
+
+Use `build.cmd` for every release build. It runs the full locked workspace suite and certifies both binaries. Check for READY before recommending activation. After changes to native inputs, rebuild before reporting readiness. Never manually edit the report or substitute a filtered test run.
