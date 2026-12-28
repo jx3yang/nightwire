@@ -249,18 +249,50 @@ pub async fn offer(
     Ok(())
 }
 
+fn shell_path(path: &Path) -> Vec<u16> {
+    path.as_os_str()
+        .encode_wide()
+        .map(|c| if c == b'/' as u16 { b'\\' as u16 } else { c })
+        .chain([0])
+        .collect()
+}
+
+fn with_shell_item(
+    wide: &[u16],
+    select: impl FnOnce(*const windows_sys::Win32::UI::Shell::Common::ITEMIDLIST) -> i32,
+) -> Result<()> {
+    use windows_sys::Win32::{
+        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+        UI::Shell::{ILCreateFromPathW, ILFree},
+    };
+    ensure!(wide.last() == Some(&0));
+    // SAFETY: The path is NUL-terminated and stays alive through parsing.
+    // Balance even a repeated successful COM initialization on this thread.
+    let result = unsafe {
+        let init = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        ensure!(init >= 0, "Explorer initialization failed ({init:#x})");
+        let item = ILCreateFromPathW(wide.as_ptr());
+        let result = if item.is_null() {
+            None
+        } else {
+            let status = select(item);
+            ILFree(item);
+            Some(status)
+        };
+        CoUninitialize();
+        result.context("Cannot locate Explorer item")?
+    };
+    ensure!(result >= 0, "Explorer selection failed ({result:#x})");
+    Ok(())
+}
+
 fn launch(path: &Path, action: &str) -> Result<()> {
+    let wide = shell_path(path);
     if action == "reveal" {
-        let explorer =
-            PathBuf::from(env::var_os("SystemRoot").context("windows")?).join("explorer.exe");
-        let mut child = std::process::Command::new(explorer)
-            .arg("/select,")
-            .arg(path)
-            .spawn()?;
-        std::thread::spawn(move || {
-            let _ = child.wait();
+        // With zero child IDs the Shell opens the parent and selects this exact item.
+        return with_shell_item(&wide, |item| unsafe {
+            windows_sys::Win32::UI::Shell::SHOpenFolderAndSelectItems(item, 0, std::ptr::null(), 0)
         });
-        return Ok(());
     }
     let ext = extension(path);
     ensure!(
@@ -270,7 +302,6 @@ fn launch(path: &Path, action: &str) -> Result<()> {
                     || among(&ext, DOCS)
                     || among(&ext, "txt md markdown html htm")))
     );
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: path is a checked local document or directory, UTF-16 terminated.
     let code = unsafe {
         windows_sys::Win32::UI::Shell::ShellExecuteW(
@@ -319,6 +350,40 @@ pub async fn click(app: &App, tid: &str, key: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explorer_resolves_exact_item_from_mixed_slashes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("Studio, cut (2)");
+        fs::create_dir(&folder)?;
+        let file = folder.join("試作 & 100%.html");
+        fs::write(&file, "demo")?;
+        for target in [&file, &folder] {
+            let raw = target.to_string_lossy().replace('\\', "/");
+            let mut actual = vec![0u16; 32768];
+            with_shell_item(&shell_path(Path::new(&raw)), |item| {
+                // Read back the same absolute Shell ID without opening a desktop window.
+                let ok = unsafe {
+                    windows_sys::Win32::UI::Shell::SHGetPathFromIDListEx(
+                        item,
+                        actual.as_mut_ptr(),
+                        actual.len() as u32,
+                        0,
+                    )
+                };
+                if ok != 0 { 0 } else { -1 }
+            })?;
+            let end = actual.iter().position(|&c| c == 0).unwrap();
+            assert_eq!(
+                PathBuf::from(String::from_utf16(&actual[..end])?).canonicalize()?,
+                target.canonicalize()?
+            );
+        }
+        assert_eq!(
+            shell_path(Path::new(r"C:\Projects/output/a.txt")),
+            shell_path(Path::new(r"C:\Projects\output\a.txt"))
+        );
+        Ok(())
+    }
     #[test]
     fn personal_media_outside_workspace() {
         let root = Path::new(r"C:\Projects");
