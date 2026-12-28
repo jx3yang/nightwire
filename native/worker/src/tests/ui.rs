@@ -1196,6 +1196,40 @@ async fn maintenance_acks_then_recovers_in_order_without_replay() -> Result<()> 
 }
 
 #[tokio::test]
+async fn repeated_history_scans_notify_once_then_flush_as_one_turn() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let s = &ui.app.store;
+    s.enqueue("100", "first")?;
+    for mid in 101..104 {
+        let page = json!([{"channel_id":"100","id":mid.to_string(),"type":0,"author":{"id":s.owner},"content":"another"}]);
+        recovery::process_page(&ui.app, "100", mid - 1, page).await?;
+    }
+    assert_eq!(s.queued("100")?, 4);
+    assert_eq!(
+        ui.posts()
+            .iter()
+            .filter(|(_, v)| v["content"]
+                .as_str()
+                .is_some_and(|c| c.contains("Missed messages saved")))
+            .count(),
+        1
+    );
+    ui.script(|_, tx| async move {
+        tx.send(Event::Answer("combined".into())).unwrap();
+        Ok(())
+    });
+    let flush = json!({"data":{"options":[{"name":"flush","value":true}]}});
+    assert!(
+        queue::handle(&ui.app, &flush, "100")
+            .await?
+            .contains("one turn with 4")
+    );
+    ui.idle().await;
+    assert_eq!(s.queued("100")?, 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn offline_batch_preserves_order_and_excludes_claimed_messages() -> Result<()> {
     let ui = Ui::new("codex", "read", None)?;
     let s = &ui.app.store;

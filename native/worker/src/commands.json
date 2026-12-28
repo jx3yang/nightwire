@@ -612,7 +612,7 @@
       {
         "type": 5,
         "name": "flush",
-        "description": "Send all pending replies into the live Codex turn in order, or resume if idle.",
+        "description": "Steer the live Codex turn in order, or combine all queued replies into one turn if idle.",
         "required": false
       }
     ],

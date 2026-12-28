@@ -36,7 +36,7 @@ For API credits, check [Credit grants](https://platform.openai.com/settings/orga
 **Codex accepted** confirms receipt. **Recorded in this turn** means Codex reported a matching turn entry. Check the answer or edits to verify what the agent did.
 If the agent cannot take a text follow-up mid-turn and confirms it was never accepted, Nightwire runs it after a successful turn. This includes Koji follow-ups. A clean update preserves that order.
 `/queue prompt:Run the full suite` requests a separate turn. `/queue` lists pending replies. `/queue page:2` shows more. `/queue drop:7` removes the seventh pending reply.
-`/queue flush:True` sends all waiting replies, including separate turns, into the active solo Codex turn in order. Decisions still need an answer. If idle, it resumes the queue.
+`/queue flush:True` sends all waiting replies into the active solo Codex turn in order. Decisions still need an answer. If idle, it combines all waiting replies into one turn. Use `/queue resume:True` to keep separate turns.
 `/diff` shows a short Git status. Check this and the queue before using `/queue resume:True` after an interruption.
 **Both stop and redirect clear queued replies.** `/stop` cancels current work. `/redirect prompt:Inspect the logs` also starts a replacement. Existing edits, unsent `!add` files and future schedules remain."#,
     ),

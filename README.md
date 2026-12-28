@@ -33,7 +33,7 @@ Check **Warm coverage** on the dashboard. If every observed start was warm, that
 
 Keep posting in your existing threads during downtime or maintenance. When Nightwire reconnects, it combines missed messages in each thread into one prompt, oldest first, with a blank line between messages. Attachments travel together in order. Voice notes and file commands (`!add`, `!send`, `!clearfiles`) are processed separately.
 
-Live replies still steer the running turn. If earlier work needs review, check `/queue` for the combined text before resuming. Use `/recover` to check for missed messages manually.
+Live replies still steer the running turn. If earlier work needs review, check `/queue`. When idle, use `/queue flush:True` to combine all queued replies into one turn or `/queue resume:True` to run them separately. Use `/recover` to check for missed messages manually.
 
 ## Phone previews on Windows
 

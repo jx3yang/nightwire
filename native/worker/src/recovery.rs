@@ -16,6 +16,7 @@ use tokio::sync::Mutex;
 
 #[derive(Default)]
 pub struct Recovery {
+    review_notices: std::sync::Mutex<HashMap<String, Instant>>,
     deferred: std::sync::Mutex<std::collections::HashSet<String>>,
     scanning: Mutex<()>,
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -446,12 +447,28 @@ async fn accept(app: &Arc<App>, tid: &str, v: &Value, batch: Option<&[i64]>) -> 
         return Ok(false);
     }
     if hold {
+        if pending
+            && app
+                .recovery
+                .review_notices
+                .lock()
+                .unwrap()
+                .get(tid)
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(60))
+        {
+            return Ok(false);
+        }
         let reason = if pending {
-            "An earlier reply needs review. Open /queue to inspect it, then use /queue resume:True to run the replies in order."
+            "Earlier replies are waiting."
         } else {
-            "The previous turn did not finish cleanly. Review /queue before using /queue resume:True."
+            "The previous turn did not finish cleanly."
         };
-        app.api.send(s, tid, reason, false).await?;
+        app.api.send(s, tid, &format!("{reason} Missed messages saved. Review /queue, then use /queue flush:True for one combined turn or /queue resume:True for separate turns."), false).await?;
+        app.recovery
+            .review_notices
+            .lock()
+            .unwrap()
+            .insert(tid.into(), Instant::now());
         return Ok(false);
     }
     let intake = start.elapsed();

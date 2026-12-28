@@ -212,6 +212,21 @@ fn flush(app: &App, tid: &str, tx: UnboundedSender<Command>) -> Result<String> {
     ))
 }
 
+fn merge_idle(db: &Connection, s: &Store, tid: &str) -> Result<usize> {
+    let prompts = db
+        .prepare("SELECT prompt FROM native_queue WHERE tid=? AND owner=? ORDER BY seq")?
+        .query_map(params![tid, s.owner], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if prompts.len() > 1 {
+        db.execute(
+            "DELETE FROM native_queue WHERE tid=? AND owner=?",
+            params![tid, s.owner],
+        )?;
+        front(db, s, tid, &prompts.join("\n\n"))?;
+    }
+    Ok(prompts.len())
+}
+
 pub async fn handle(app: &Arc<App>, v: &Value, tid: &str) -> Result<String> {
     let s = &app.store;
     let _guard = app.recovery.lock(tid).await;
@@ -260,6 +275,11 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str) -> Result<String> {
     if !migrate(&tx, s, tid, ask)? {
         return Ok("Queue held for a file, changed channel or approval. Review /queue and drop the affected items or use the Python release.".into());
     }
+    let merged = if flush_now && !live {
+        merge_idle(&tx, s, tid)?
+    } else {
+        0
+    };
     if let Some(body) = prompt {
         ensure!(!body.trim().is_empty());
         insert_auto(&tx, s, tid, body)?;
@@ -300,6 +320,11 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str) -> Result<String> {
         return flush(app, tid, sender);
     }
     if matches!(start(app, tid)?, Start::Started) {
+        if merged > 1 {
+            return Ok(format!(
+                "Started one turn with {merged} queued replies in order."
+            ));
+        }
         return Ok(
             "Started the next queued turn. Remaining replies run in order after success.".into(),
         );
@@ -329,6 +354,29 @@ mod tests {
         INSERT INTO native_queue VALUES(1,'t','1','third'),(2,'t','8','private'),(3,'x','1','private');
         INSERT INTO backlog VALUES(1,'t','2','3',0,'first',NULL),(2,'t','2','3',1,'second',NULL);")?;
         Ok((db, s))
+    }
+    #[test]
+    fn idle_flush_combines_only_this_owners_thread() -> Result<()> {
+        let (db, s) = profile()?;
+        assert!(migrate(&db, &s, "t", true)?);
+        assert_eq!(merge_idle(&db, &s, "t")?, 3);
+        assert_eq!(
+            db.query_row(
+                "SELECT prompt FROM native_queue WHERE tid='t' AND owner='1'",
+                [],
+                |r| r.get::<_, String>(0)
+            )?,
+            "first\n\nsecond\n\nthird"
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM native_queue WHERE prompt='private'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            2
+        );
+        Ok(())
     }
     #[test]
     fn guarded_legacy_queue_keeps_order() -> Result<()> {
