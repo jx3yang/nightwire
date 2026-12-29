@@ -1,14 +1,119 @@
 # Nightwire
 
-Run local Codex, Claude Code and Koji sessions from a private Discord channel on Windows. Each conversation gets a thread. Different threads can work concurrently.
+Control **Codex, Claude Code, and Koji** on your Windows PC from a private Discord channel. Start a task from your phone, steer it while it runs, and open the result in the same thread. Each thread has its own session, so you can review one change while another agent runs tests.
 
-![Nightwire session picker and follow-up demo](docs/nightwire-demo.gif)
+[Install](#install-on-windows) · [Use Discord](#working-in-discord) · [Update](#updates-and-recovery) · [Troubleshoot](#troubleshooting)
 
-Nightwire and its agent integrations run in Rust. No Python installation is required. Koji runs as a separate native process using its JSONL bridge.
+![Nightwire demo showing session selection and a follow-up in Discord](docs/nightwire-demo.gif)
+
+Nightwire runs in Rust and uses the agent CLIs already signed in on your PC. Codex is the default. You only need the agents you use. The PC must stay awake and connected for live replies.
+
+> **Access matters.** Writable sessions can run commands as your Windows account. Only the configured owner can control Nightwire, but anyone who can see the parent channel may see the conversations and files. Keep the channel private. Use `write:False` for a read-only Codex session.
+
+## Install on Windows
+
+**Already running Nightwire?** Go to [updates and recovery](#updates-and-recovery). The steps below are for a new installation.
+
+### 1. Build the app
+
+Install Git for Windows, stable Rust with the MSVC toolchain, Visual Studio C++ Build Tools, and the Windows SDK. Sign in to your preferred agent CLI and check that it works in PowerShell.
+
+Run these commands in PowerShell. Nightwire starts new sessions in `C:\Projects`.
+
+~~~powershell
+New-Item -ItemType Directory -Force C:\Projects | Out-Null
+Set-Location C:\Projects
+git clone https://github.com/jx3yang/nightwire.git
+Set-Location nightwire
+.\build.cmd
+~~~
+
+Wait for **READY**. The build tests an isolated snapshot and records the results and binary hashes in `native\target\nightwire-ready\status.json`. Keep the checkout, Git, and Cargo available for updates.
+
+<details>
+<summary>Using Koji</summary>
+
+Install Git Bash. From `C:\Projects\koji-code\rust`, run `cargo build --release --locked` and then `.\target\release\koji-code.exe doctor`. Nightwire launches the native JSONL bridge directly. Existing Windows credentials and checkpoints carry over. Return to the Nightwire checkout before installing.
+
+</details>
+
+### 2. Connect Discord
+
+1. Create a dedicated application in the [Discord Developer Portal](https://discord.com/developers/applications). Enable **Message Content Intent** under **Bot**. Install the bot on your server with the `bot` and `applications.commands` scopes.
+2. Create a private text channel. Deny **View Channel** to `@everyone`. Give yourself and the bot access. The bot needs **View Channel**, **Read Message History**, **Send Messages**, **Create Public Threads**, **Send Messages in Threads**, and **Attach Files**. Add **Manage Threads** for archiving.
+3. Enable **Developer Mode** in Discord. Copy your user ID, server ID, and channel ID. Have the bot token ready for the hidden installer prompt. Keep it out of chat and Git.
+4. From the Nightwire checkout, run the installer.
+
+~~~powershell
+.\native\target\nightwire-ready\nightwire.exe install
+~~~
+
+The installer registers the application's server commands, stores the private profile under `%LOCALAPPDATA%\Nightwire`, and creates a Windows logon task. You can close the terminal.
+
+### 3. Try one turn
+
+In your private channel, run `/health`. Look for **Independent runners**. Then use `/ask` with these options.
+
+~~~text
+/ask prompt:List the folders in C:\Projects and summarize what you see. write:False name:first-look
+~~~
+
+Nightwire creates a thread. Open it and send a follow-up as a normal Discord message. Try `/status` to see the session settings or `/context` to check context usage.
+
+## Working in Discord
+
+Use the parent channel to start or find sessions. Use the task thread for follow-ups and controls. For command details, use `/help` or `/help topic:effort`.
+
+| Goal | What to use |
+|---|---|
+| Start a conversation | `/ask` with a prompt, optional agent and thread name |
+| Pick up a local CLI session | `/sessions` to search, then `/resume` with the session ID |
+| Return to the terminal | `/handback` |
+| Steer a running Codex turn | Send text, an image, or both in the thread. Watch the follow-up receipt for its delivery state. |
+| Save work for later | `/queue prompt:Run the tests` for the next turn or `/schedule` for a specific delay |
+| Change model, effort, or access | `/tune` and `/permissions` |
+| Compare approaches or request a review | `/swarm` |
+| Check work across threads | `/board` or `/board inbox:True` |
+| Stop work or close a thread | `/stop` or `/close` |
+| Check quota and performance | `/usage` and `/health` |
+| Keep a thread visible | `/keepalive` |
+
+### Files and previews
+
+Send an image on its own or attach files with a prompt. For more than one Discord batch, send each batch with `!add`, then send `!send` with your instructions. Use `!clearfiles` to discard the staged files.
+
+When an agent links a local HTML file in an update or final answer, **Quick preview** opens it in your desktop browser. **Open original** and **Show in Explorer** act on the Windows PC. **Attach file** sends a copy to Discord when it fits. Use `/resend` to render the last saved answer again without another model call.
+
+To view an HTML page with local videos on your phone, follow the [Tailscale pairing guide](docs/phone-previews.md). Keep the page and its assets in a dedicated folder with relative links. The paired phone can request supported assets anywhere under that folder. Preview links expire after an hour or when the Discord app exits.
+
+## Updates and recovery
+
+| What you want | How to do it |
+|---|---|
+| Update from GitHub main | Run `/update` in the parent channel. |
+| Activate a local change | Run `.\build.cmd`, wait for **READY**, then use `/update source:local`. Local edits are included. |
+| Return to the previous release | Wait for idle and run `/rollback`. This changes code only. |
+| Upgrade from Python or an older supervisor | Follow the one-time migration below. |
+
+**During an update**, the Windows supervisor keeps each active agent runner alive on its original release. The replacement Discord app reconnects to those runners and starts new turns on the new release. Only the active Discord app schedules reports. The supervisor reuses verified binaries when the source and hashes match.
+
+Delivery and steering pause during maintenance. Keep posting in existing threads and wait for the online notice before using buttons or slash commands. A PC or supervisor shutdown interrupts the agents.
+
+**After downtime**, Nightwire combines missed messages per thread in order, with their attachments. Voice notes and file commands are handled separately. Use `/recover` to check history and `/queue` to inspect held replies. When idle, `/queue flush:True` combines them into one turn and `/queue resume:True` runs them separately.
+
+### One-time migration
+
+If `/health` already shows **Independent runners**, skip this step. Otherwise, build the current checkout, wait for **READY** and finish active turns. Run the following from the repository root.
+
+~~~powershell
+.\native\target\nightwire-ready\nightwire.exe migrate
+~~~
+
+This restarts the service and replaces the supervisor and Discord app together. It preserves the profile, credentials, CLI histories, and thread bindings. Verify the new release in `/health`. For a first migration from Python, the initial rollback target is another copy of the native baseline. See [maintenance and backups](docs/maintenance.md).
 
 ## Codex starts while you type
 
-Starting Codex takes time, and so does writing a message. Nightwire uses those same seconds twice. When Discord signals that you're typing in an idle solo Codex thread, Nightwire verifies access and starts a local Codex app-server. By the time you press **Send**, the process can already be waiting for work.
+When Discord signals typing in an idle solo Codex thread, Nightwire checks access and can start the local Codex app-server while you compose your message.
 
 ~~~text
                          You press Send
@@ -20,104 +125,19 @@ Warm   You      ── typing ─────┤
        Codex      start + init ├── resume ── run
 ~~~
 
-Discord's typing signal contains no draft text. During warmup Nightwire only performs the startup handshake. It opens no conversation, takes no session writer lock and makes no model request. When you send, Nightwire applies the current model and effort. It checks the folder, permissions and local Codex configuration before using the process.
+The typing signal contains no draft text. Warmup performs only the startup handshake. It opens no session, takes no writer lock, and makes no model request. Nightwire keeps one unused process for up to 30 seconds. When you send, it checks compatibility and applies the current model and effort. Approval-required turns skip warmup. For `/ask`, startup can overlap thread creation after you submit.
 
-- **Change your mind?** Nightwire keeps one unused process for up to 30 seconds. It exits if unused.
-- **Send immediately?** Nightwire can join an initialization in progress. If no compatible process is ready in time, it starts normally.
-- **Already working?** Your follow-up goes to the active turn for steering. Approval-required turns skip speculative startup.
-- **Starting with `/ask`?** Warmup starts after submission and overlaps Discord thread creation.
+Open [dashboard.cmd](dashboard.cmd) after building to compare warm and cold starts, memory, and latency over 1, 6, or 24 hours. **Warm coverage** counts actual starts, so an expired draft does not count as a cold start. The Python baseline comes from three historical Windows health reports. The report contains 24 hours of timestamps even in shorter views. See [measurement notes](docs/discord-ux.md#codex-warmup-measurements).
 
-Check **Warm coverage** on the dashboard. If every observed start was warm, that's 100% coverage even if some drafts expired. Compare warm and cold resume times to estimate how much waiting this saves. [Implementation details](native/README.md#codex-startup)
+## Troubleshooting
 
-## Messages sent while Nightwire is offline
-
-Keep posting in your existing threads during downtime or maintenance. When Nightwire reconnects, it combines missed messages in each thread into one prompt, oldest first, with a blank line between messages. Attachments travel together in order. Voice notes and file commands (`!add`, `!send`, `!clearfiles`) are processed separately.
-
-Live replies still steer the running turn. If earlier work needs review, check `/queue`. When idle, use `/queue flush:True` to combine all queued replies into one turn or `/queue resume:True` to run them separately. Use `/recover` to check for missed messages manually.
-
-## Phone previews on Windows
-
-Open an HTML studio from Discord and stream its videos from your PC. See the [phone preview guide](docs/phone-previews.md) for setup, an example studio, connection checks and troubleshooting.
-
-After a release build, double-click [setup-phone.cmd](setup-phone.cmd). Sign in to Tailscale on Windows and connect the [mobile app](https://tailscale.com/download) with the same account. The launcher pairs the only matching Android or iOS device. If several match, set `NIGHTWIRE_PHONE_ID` to the desired peer's stable `ID` from `tailscale status --json` locally before running the launcher. Keep that output private.
-
-With the updated worker running, use `/resend` on a reply linking an HTML file and tap **Open on phone**. Use `/health` for **Open dashboard on phone**. Keep both devices connected and the PC awake. Links last up to one hour or until the worker exits. Run `native\target\release\nightwire.exe phone-off` to stop accepting new phone requests.
-
-The HTTP listener binds to the PC's Tailscale IPv4 address on a dynamic port and checks the paired phone's source address and a random URL token. Your firewall and tailnet policy must allow the connection. Pairing only controls these previews. It does not restrict other services on your tailnet. Desktop **Quick preview** stays local.
-
-Use relative paths like `media/demo.mp4`. The sandboxed studio preview can serve supported media, scripts, styles and fonts anywhere beneath the HTML directory, including assets not referenced by the page. Use a dedicated folder. Absolute Windows paths and parent directories won't load. Dashboard links only serve the dashboard.
-
-## Performance dashboard
-
-After a release build, double-click [dashboard.cmd](dashboard.cmd) in the Windows checkout. It reads the local metrics database and opens the report in your browser. Bookmark `%LOCALAPPDATA%\Nightwire\dashboard.html`. A worker with dashboard support regenerates it roughly once a minute. For older workers, run the launcher again to update the snapshot.
-
-Choose 1, 6 or 24 hours to compare latency, memory and Codex startup. Warm coverage counts acknowledged starts. An unused warmup can expire without a cold start. The Python figures are a fixed historical reference from three Windows health reports, with the calculation shown in the dashboard. [Measurement notes](docs/discord-ux.md#codex-warmup-measurements) explain the timing boundaries.
-
-The report contains 24 hours of numeric samples, including timestamps, even when viewing a shorter window. The desktop report opens directly from disk. With phone pairing enabled, `/health` also provides a temporary link to the report over Tailscale. Keep the file and links private if you don't want to share activity times.
-
-## Upgrade an existing Windows installation
-
-Run this once from the checkout after building both executables. Finish active turns first. The old updater requires a Python package and cannot install the native release directly.
+If Discord is silent, run these read-only checks from the checkout.
 
 ~~~powershell
-.\native\target\release\nightwire.exe migrate
+.\native\target\nightwire-ready\nightwire.exe status
+.\native\target\nightwire-ready\nightwire.exe doctor
 ~~~
 
-The installer reuses the private profile, credentials, CLI histories and SQLite thread bindings. It checks Discord connectivity and registration before stopping the old service. It then installs a Windows logon task and waits for the replacement worker to connect. Use `/health` to check both Rust processes. Subsequent upgrades use `/update`.
+`status` checks the supervisor lock. `doctor` checks the profile and Discord configuration. If commands are missing, check the bot's installation and use `register` to synchronize the dedicated application's server commands. The same executable supports `start`, `stop`, `restart`, and `uninstall`. Uninstall removes the task and preserves the profile.
 
-**The first native rollback target is a second copy of the native baseline.** See [maintenance and recovery](docs/maintenance.md) for legacy backups.
-
-## Build
-
-Use Git for Windows, stable Rust with the MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK. Run from the repository root.
-
-~~~powershell
-.\build.cmd
-~~~
-
-Wait for **READY** before requesting `/update`. The build runs the locked release suite against an isolated snapshot while your sessions keep running. See `native\target\nightwire-ready\status.json` for the result, failed test names and hashes. A plain `cargo build` compiles code without certifying it.
-
-The [supervisor](native/supervisor/README.md#updates) reuses the tested binaries when the requested source and both executables match. Otherwise it builds and tests before activation.
-
-**One-time upgrade from a supervisor without independent runners** — After a successful build, wait for all turns to finish. From the checkout, run `.\native\target\nightwire-ready\nightwire.exe migrate` to install the verified Discord app and supervisor together. This restarts the Windows service. Confirm **Independent runners** in `/health`.
-
-**Updating during a turn** — Use `/update` while agents work. Each active turn finishes on its original release. The new Discord app reconnects to those turns and starts new ones on the new release. Output and steering pause during maintenance. Keep posting in existing threads and wait for the online notice before using buttons or slash commands. See [handoff and recovery](docs/maintenance.md).
-
-Keep Cargo and Git available to your Windows user for subsequent updates. The supervisor also recognizes a workspace toolchain in the checkout's sibling `.tools` directory.
-
-## New installation
-
-1. Sign in to at least one local agent CLI. Codex is the default. For Koji, install Git Bash and run `cargo build --release --locked` from `C:\Projects\koji-code\rust`. Verify with `.\target\release\koji-code.exe doctor`. Nightwire uses that executable directly. Existing Koji checkpoints and Windows credentials carry over.
-2. Create a dedicated application in the [Discord Developer Portal](https://discord.com/developers/applications), enable Message Content Intent and install the bot with the `bot` and `applications.commands` scopes.
-3. Create a private server text channel. Deny **View Channel** to @everyone. Allow the bot to view, read history, send messages, create public threads, send in threads and attach files. Give it thread management access if it should archive threads. Anyone with access to the parent may see the conversations.
-4. Enable Developer Mode in Discord. Copy your user ID, server ID and channel ID. Run the installer and enter those IDs and the hidden bot token when prompted. This registers the dedicated application's guild commands.
-
-~~~powershell
-.\native\target\release\nightwire.exe install
-~~~
-
-Keep the token and profile out of Git. The installer stores them in `%LOCALAPPDATA%\Nightwire`. **New writable sessions can run commands as your Windows account.** Use `/ask write:False` for read-only work. Restrict access to the Discord account and host accordingly.
-
-## Everyday use
-
-| Goal | Discord |
-|---|---|
-| Start in C:\Projects | `/ask` with a prompt and optional thread name |
-| Browse, resume or return to a terminal | `/sessions`, `/resume`, `/handback` |
-| Inspect the session, model or usage | `/status`, `/context`, `/usage`, `/health` |
-| Change permissions or settings | `/permissions`, `/tune` |
-| Follow up | Send text or images directly to the active Codex thread |
-| Run another turn later | `/queue prompt:…`, `/schedule` |
-| Manage work | `/board`, `/stop`, `/redirect`, `/close` |
-| Compare or review | `/swarm` |
-| Resend an answer without model usage | `/resend` |
-| Keep threads visible | `/keepalive` |
-| Find command details | `/help` with an optional topic |
-
-Use `!add` with each attachment batch, then `!send` with the instructions. Clear a batch with `!clearfiles`. Voice notes optionally use FFmpeg, whisper-cli and a local ggml model. See [presentation](docs/presentation.md), [operating limits](docs/limits.md) and [handoff](docs/handoff.md).
-
-## Local controls
-
-From the repository root, use `.\native\target\release\nightwire.exe` followed by `status`, `doctor`, `register`, `start`, `stop`, `restart` or `uninstall`. Doctor performs read-only Discord and database checks. Register synchronizes the dedicated bot's guild commands. Uninstall removes the task and preserves the profile.
-
-See [developer workflow](AGENTS.md), [architecture](native/README.md), [operating scenarios](docs/discord-ux.md) and [backlog](docs/backlog.md).
+[Architecture](native/README.md) · [Supervisor](native/supervisor/README.md) · [Discord UX](docs/discord-ux.md) · [Operating limits](docs/limits.md) · [Developer workflow](AGENTS.md) · [Backlog](docs/backlog.md)
