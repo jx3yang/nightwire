@@ -78,6 +78,12 @@ Use the parent channel to start or find sessions. Use the task thread for follow
 | Check quota and performance | `/usage` and `/health` |
 | Keep a thread visible | `/keepalive` |
 
+### Reply to a specific message
+
+Use Discord's **Reply** on your own message or Nightwire's in the same thread. For example, reply “Use this version” to a proposed design. The agent receives the quoted message as context followed by your new instruction. Only the direct parent is quoted. Regular messages work as before.
+
+Nightwire includes the original Discord attachments when available and supported by the turn. If the message was deleted or its files cannot be fetched, the agent gets an availability note with your reply. When missed replies are combined after downtime, each quote stays with its own instruction.
+
 ### Files and previews
 
 Send an image on its own or attach files with a prompt. For more than one Discord batch, send each batch with `!add`, then send `!send` with your instructions. Use `!clearfiles` to discard the staged files.

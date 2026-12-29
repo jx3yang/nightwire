@@ -16,6 +16,7 @@ use tokio::sync::Mutex;
 
 #[derive(Default)]
 pub struct Recovery {
+    pub(crate) bot: std::sync::OnceLock<String>,
     review_notices: std::sync::Mutex<HashMap<String, Instant>>,
     deferred: std::sync::Mutex<std::collections::HashSet<String>>,
     scanning: Mutex<()>,
@@ -337,15 +338,103 @@ pub async fn incoming(app: &Arc<App>, message: &Value) -> Result<()> {
     Ok(())
 }
 
-async fn accept(app: &Arc<App>, tid: &str, v: &Value, batch: Option<&[i64]>) -> Result<bool> {
+// Resolve only the direct parent. A quote must never become a file command
+// or make Discord look up a message outside the verified task thread.
+async fn quoted(app: &App, tid: &str, v: &Value, text: &str, files: &mut Vec<Value>) -> String {
+    if v["type"] != 19 || v["message_reference"].is_null() {
+        return text.to_owned();
+    }
+    let missing = || format!("[Replying to an unavailable Discord message]\n\n{text}");
+    let r = &v["message_reference"];
+    let Some(id) = r["message_id"]
+        .as_str()
+        .filter(|id| id.parse::<u64>().is_ok())
+    else {
+        return missing();
+    };
+    let scoped = |m: &Value| {
+        (m["channel_id"].is_null() || m["channel_id"] == tid)
+            && (m["guild_id"].is_null() || m["guild_id"] == app.store.guild)
+    };
+    if !scoped(r) || (!r["type"].is_null() && r["type"] != 0) {
+        return missing();
+    }
+    let fetched;
+    let parent = match v.get("referenced_message") {
+        Some(p) => p, // Explicit null means deleted.
+        None => {
+            let Ok(data) = app
+                .api
+                .api(
+                    Method::GET,
+                    &format!("channels/{tid}/messages/{id}"),
+                    Value::Null,
+                )
+                .await
+            else {
+                return missing();
+            };
+            fetched = data;
+            &fetched
+        }
+    };
+    if parent["id"] != id
+        || parent["channel_id"] != tid
+        || !scoped(parent)
+        || !parent["webhook_id"].is_null()
+    {
+        return missing();
+    }
+    let author = &parent["author"];
+    let body = parent["content"].as_str().unwrap_or("").trim();
+    let label = if author["id"] == app.store.owner && author["bot"] != true {
+        "your earlier message"
+    } else if app
+        .recovery
+        .bot
+        .get()
+        .is_some_and(|bot| author["id"] == bot.as_str())
+    {
+        ["codex", "claude", "koji"]
+            .into_iter()
+            .map(crate::card::label)
+            .find(|name| body.lines().next().unwrap_or("").contains(name))
+            .unwrap_or("Nightwire")
+    } else {
+        return missing();
+    };
+    let mut quote = format!("[Replying to {label} - quoted context only]");
+    for line in body.lines() {
+        quote.push_str("\n> ");
+        quote.push_str(line);
+    }
+    for file in parent["attachments"].as_array().into_iter().flatten() {
+        let name = file["filename"]
+            .as_str()
+            .unwrap_or("attachment")
+            .replace(['\r', '\n'], " ");
+        quote.push_str(&format!("\n> [File: {name}]"));
+        if !files.iter().any(|f| f["url"] == file["url"]) {
+            files.push(file.clone());
+        }
+    }
+    format!("{quote}\n\n{text}")
+}
+
+async fn accept(
+    app: &Arc<App>,
+    tid: &str,
+    v: &Value,
+    batch: Option<&[(i64, Value)]>,
+) -> Result<bool> {
     let recovered = batch.is_some();
     let s = &app.store;
     if !owner(v, s) || v["channel_id"] != tid || !matches!(v["type"].as_u64(), Some(0 | 19)) {
         return Ok(false);
     }
     let mid = field(v, "id")?.parse::<i64>()?;
-    let single = [mid];
-    let ids = batch.unwrap_or(&single);
+    let ids = batch.map_or_else(|| vec![mid], |items| items.iter().map(|m| m.0).collect());
+    let ids = ids.as_slice();
     if !unseen(&s.db()?, s, tid, mid)? {
         return Ok(false);
     }
@@ -387,7 +476,32 @@ async fn accept(app: &Arc<App>, tid: &str, v: &Value, batch: Option<&[i64]>) -> 
         app.api.send(s, tid, "Staged files cleared.", false).await?;
         return Ok(false);
     }
-    let images = if send {
+    let mut references = Vec::new();
+    if !add {
+        if send {
+            prompt = prompt[5..].trim().to_owned();
+        }
+        if let Some(group) = batch.filter(|g| g.len() > 1) {
+            let mut parts = Vec::new();
+            for (_, message) in group {
+                let part = quoted(
+                    app,
+                    tid,
+                    message,
+                    field(message, "content")?.trim(),
+                    &mut references,
+                )
+                .await;
+                if !part.is_empty() {
+                    parts.push(part);
+                }
+            }
+            prompt = parts.join("\n\n");
+        } else {
+            prompt = quoted(app, tid, v, &prompt, &mut references).await;
+        }
+    }
+    let mut inputs = if send {
         let (dir, names) = uploads::restore(s, tid, mid)?;
         if names.is_empty() {
             claim(s, tid, mid, None, false)?;
@@ -401,9 +515,7 @@ async fn accept(app: &Arc<App>, tid: &str, v: &Value, batch: Option<&[i64]>) -> 
                 .await?;
             return Ok(false);
         }
-        prompt = prompt[5..].trim().to_owned();
-        uploads::prepare(&dir, &names, &mut prompt)?;
-        Some(dir)
+        Some((dir, names))
     } else if let Some(items) = files {
         let Ok(dir) = uploads::download(&app.api.http, items).await else {
             if ids.len() > 1 {
@@ -440,9 +552,28 @@ async fn accept(app: &Arc<App>, tid: &str, v: &Value, batch: Option<&[i64]>) -> 
                 .iter()
                 .map(|v| v["filename"].as_str().unwrap_or("attachment").to_owned())
                 .collect::<Vec<_>>();
-            uploads::prepare(&dir, &names, &mut prompt)?;
-            Some(dir)
+            Some((dir, names))
         }
+    } else {
+        None
+    };
+    if !references.is_empty() {
+        if hold || (live && s.agent(tid)? != "codex") {
+            prompt.push_str("\n[Referenced files unavailable for this turn.]");
+        } else if let Ok(dir) = uploads::download(&app.api.http, &references).await {
+            app.api.check(s, tid).await?;
+            let names = references
+                .iter()
+                .map(|v| format!("Quoted: {}", v["filename"].as_str().unwrap_or("attachment")))
+                .collect();
+            uploads::combine(&mut inputs, dir, names)?;
+        } else {
+            prompt.push_str("\n[Referenced files could not be downloaded.]");
+        }
+    }
+    let images = if let Some((dir, names)) = inputs {
+        uploads::prepare(&dir, &names, &mut prompt)?;
+        Some(dir)
     } else {
         None
     };
@@ -672,8 +803,7 @@ async fn process_history(
             .count()
             .max(1);
         let (group, tail) = rest.split_at(n);
-        let ids = group.iter().map(|m| m.0).collect::<Vec<_>>();
-        if accept(app, tid, &merge(group), Some(&ids)).await? {
+        if accept(app, tid, &merge(group), Some(group)).await? {
             count += 1;
         }
         through = group[n - 1].0;

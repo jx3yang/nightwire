@@ -1077,6 +1077,7 @@ async fn serve(config: PathBuf) -> Result<()> {
         app.api.channels.observe(v["t"].as_str(), &d);
         match v["t"].as_str() {
             Some("READY") if !ready => {
+                let _ = app.recovery.bot.set(field(&d["user"], "id")?.to_owned());
                 let saved = handover::discover(&app.store)?;
                 let trial = env::var("NIGHTWIRE_TRIAL").as_deref() == Ok("1");
                 if trial && recovery::activate(&app.store, true).is_err() {

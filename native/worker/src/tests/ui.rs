@@ -970,6 +970,68 @@ async fn transient_final_edit_does_not_leave_working_card() -> Result<()> {
     Ok(())
 }
 #[tokio::test]
+async fn discord_reply_quotes_only_direct_same_thread_parent_when_steering() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let app = &ui.app;
+    app.recovery.bot.set("42".into()).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    app.live.lock().unwrap().insert("100".into(), tx);
+    let mut msg = json!({"id":"101","channel_id":"100","guild_id":app.store.guild,"author":{"id":app.store.owner},"type":19,"content":"choose this",
+        "message_reference":{"channel_id":"100","message_id":"95"},
+        "referenced_message":{"id":"95","channel_id":"100","author":{"id":"42","bot":true},"content":"**🔷 Codex**\nOption B","referenced_message":{"content":"nested"}}});
+    app.clone().handle("MESSAGE_CREATE", &msg).await?;
+    let Command::Steer(text, Some(101)) = rx.try_recv()? else {
+        panic!()
+    };
+    assert!(text.contains("Replying to 🔷 Codex"));
+    assert!(text.ends_with("> Option B\n\nchoose this"));
+    assert!(!text.contains("nested"));
+    msg["id"] = json!("102");
+    msg["referenced_message"]["channel_id"] = json!("200");
+    app.clone().handle("MESSAGE_CREATE", &msg).await?;
+    assert!(
+        matches!(rx.try_recv()?,Command::Steer(t,_) if !t.contains("Option B") && t.ends_with("choose this"))
+    );
+    msg["id"] = json!("103");
+    msg["referenced_message"] = Value::Null;
+    app.clone().handle("MESSAGE_CREATE", &msg).await?;
+    assert!(
+        matches!(rx.try_recv()?,Command::Steer(t,_) if t.contains("unavailable") && t.ends_with("choose this"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovered_replies_keep_their_own_quotes_in_one_prompt() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let s = &ui.app.store;
+    s.enqueue("100", "held")?;
+    let reply = |id: &str, old: &str, new: &str| {
+        json!({"id":id,"channel_id":"100","author":{"id":s.owner},"type":19,"content":new,
+        "message_reference":{"message_id":"95"},
+        "referenced_message":{"id":"95","channel_id":"100","author":{"id":s.owner},"content":old}})
+    };
+    recovery::process_page(
+        &ui.app,
+        "100",
+        100,
+        json!([
+            reply("101", "!clearfiles", "first"),
+            reply("102", "second idea", "last")
+        ]),
+    )
+    .await?;
+    let prompt: String = s.db()?.query_row(
+        "SELECT prompt FROM native_queue ORDER BY seq DESC LIMIT 1",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(prompt.contains("> !clearfiles\n\nfirst\n\n[Replying to your earlier message"));
+    assert!(prompt.ends_with("> second idea\n\nlast"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn live_update_offers_html_controls_and_preserves_section() -> Result<()> {
     let ui = Ui::new("codex", "read", None)?;
     let page = ui._dir.path().join("Review.html");

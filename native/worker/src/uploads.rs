@@ -126,6 +126,28 @@ fn paths(tmp: &TempDir) -> Result<Vec<std::path::PathBuf>> {
     Ok(paths)
 }
 
+pub fn combine(
+    inputs: &mut Option<(TempDir, Vec<String>)>,
+    extra: TempDir,
+    names: Vec<String>,
+) -> Result<()> {
+    if let Some((dir, current)) = inputs {
+        let files = paths(&extra)?;
+        ensure!(files.len() == names.len());
+        for (i, path) in files.iter().enumerate() {
+            let target = dir
+                .path()
+                .join(format!("{:08}", current.len() + i))
+                .with_extension(path.extension().context("attachment extension")?);
+            std::fs::rename(path, target)?;
+        }
+        current.extend(names);
+    } else {
+        *inputs = Some((extra, names));
+    }
+    Ok(())
+}
+
 pub fn batch(
     store: &crate::Store,
     tid: &str,
@@ -233,6 +255,22 @@ mod tests {
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
 
+    #[test]
+    fn quoted_files_follow_new_uploads_without_overwriting_them() -> Result<()> {
+        let first = tempfile::tempdir()?;
+        let second = tempfile::tempdir()?;
+        std::fs::write(first.path().join("00000000.png"), b"new")?;
+        std::fs::write(second.path().join("00000000.png"), b"old")?;
+        let mut inputs = Some((first, vec!["new.png".into()]));
+        combine(&mut inputs, second, vec!["Quoted: old.png".into()])?;
+        let (dir, names) = inputs.unwrap();
+        let mut prompt = "compare".to_owned();
+        prepare(&dir, &names, &mut prompt)?;
+        assert!(prompt.contains("Quoted: old.png"));
+        assert_eq!(std::fs::read(dir.path().join("00000000.png"))?, b"new");
+        assert_eq!(std::fs::read(dir.path().join("00000001.png"))?, b"old");
+        Ok(())
+    }
     #[test]
     fn only_signed_or_plain_discord_attachment_paths() {
         for url in [
