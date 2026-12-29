@@ -970,6 +970,43 @@ async fn transient_final_edit_does_not_leave_working_card() -> Result<()> {
     Ok(())
 }
 #[tokio::test]
+async fn live_update_offers_html_controls_and_preserves_section() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let page = ui._dir.path().join("Review.html");
+    fs::write(&page, "<section id='blocking'>Review</section>")?;
+    let url = page.display().to_string().replace('\\', "/");
+    ui.script(move |_, tx| async move {
+        tx.send(Event::Commentary(format!(
+            "[Compare the three rough takes]({url}#blocking)."
+        )))
+        .unwrap();
+        tx.send(Event::Answer("Done.".into())).unwrap();
+        Ok(())
+    });
+    ui.start()?;
+    ui.idle().await;
+    let posts = ui.posts();
+    let content = |v: &Value| v["content"].as_str().unwrap_or_default().to_string();
+    let i = posts
+        .iter()
+        .position(|(_, v)| content(v).contains("Compare the three"))
+        .unwrap();
+    assert!(content(&posts[i].1).contains("Update"));
+    assert!(!content(&posts[i].1).contains("]("));
+    let controls = &posts[i + 1].1;
+    assert!(content(controls).contains("#blocking)"));
+    assert_eq!(
+        controls["components"][0]["components"][0]["label"],
+        "Open original"
+    );
+    assert_eq!(
+        controls["components"][0]["components"][2]["label"],
+        "Attach file"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn video_links_offer_attach_on_failed_upload_and_preview_inline() -> Result<()> {
     let ui = Ui::new("codex", "read", None)?;
     let root = ui._dir.path();

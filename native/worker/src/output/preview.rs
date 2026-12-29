@@ -159,14 +159,14 @@ impl Page {
     }
 }
 
-pub async fn link(app: &App, tid: &str, root: &Path, path: &Path) -> Result<String> {
+pub async fn link(app: &App, tid: &str, root: &Path, path: &Path, anchor: &str) -> Result<String> {
     let scope = Some((tid, root));
     let local = listen(&app.store.file, scope, path, None).await?;
-    let mut links = format!("[Quick preview]({local})");
+    let mut links = format!("[Quick preview]({local}{anchor})");
     if let Some(peer) = phone::endpoint(&app.store).await
         && let Ok(url) = listen(&app.store.file, scope, path, Some(peer)).await
     {
-        links.push_str(&format!(" · [Open on phone]({url})"));
+        links.push_str(&format!(" · [Open on phone]({url}{anchor})"));
     }
     Ok(links)
 }

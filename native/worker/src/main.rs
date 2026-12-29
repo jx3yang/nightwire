@@ -374,6 +374,7 @@ impl App {
         let start = Instant::now();
         let (tx, mut events) = mpsc::unbounded_channel();
         let agent = settings.agent.as_str();
+        let cwd = settings.request.cwd.clone();
         let mut receipts = HashMap::new();
         let dir = if let Some(saved) = resume {
             receipts = serde_json::from_value(saved.data["receipts"].clone()).unwrap_or_default();
@@ -430,6 +431,7 @@ impl App {
             card.touch();
             let mut notify = false;
             let final_answer = matches!(event, Event::Answer(_));
+            let update = matches!(event, Event::Commentary(_) | Event::PeerCommentary(..));
             let delivery = Instant::now();
             if first_text
                 && matches!(
@@ -529,6 +531,8 @@ impl App {
                     delivery::send(self,tid,&text,notify,delivery)
                 );
                 result
+            } else if update {
+                output::update(self, tid, &cwd, &text).await
             } else {
                 self.api.send(&self.store, tid, &text, notify).await
             };

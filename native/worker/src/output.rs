@@ -86,11 +86,11 @@ fn context(app: &App, tid: &str) -> Result<(PathBuf, u64, Vec<PathBuf>)> {
     Ok((cwd.into(), since, generated))
 }
 
-fn prose(text: &str, root: &std::path::Path, paths: &mut Vec<PathBuf>) -> String {
+fn prose(text: &str, root: &std::path::Path, paths: &mut Vec<(PathBuf, String)>) -> String {
     let mut out = String::new();
     let mut normal = String::new();
     let mut fence = None;
-    let flush = |normal: &mut String, out: &mut String, paths: &mut Vec<PathBuf>| {
+    let flush = |normal: &mut String, out: &mut String, paths: &mut Vec<(PathBuf, String)>| {
         if normal.is_empty() {
             return;
         }
@@ -120,11 +120,23 @@ fn prose(text: &str, root: &std::path::Path, paths: &mut Vec<PathBuf>) -> String
 }
 
 pub fn commentary(agent: &str, text: &str) -> String {
-    format!(
-        "**{} · Update**\n{}",
-        card::label(agent),
-        format::tables(text)
-    )
+    format!("**{} · Update**\n{}", card::label(agent), text)
+}
+
+pub async fn update(app: &App, tid: &str, root: &std::path::Path, text: &str) -> Result<()> {
+    let mut paths = vec![];
+    let body = prose(text, root, &mut paths);
+    app.api.send(&app.store, tid, &body, false).await?;
+    // Updates offer controls only. Automatic uploads belong to the final answer.
+    for (path, anchor) in paths {
+        if files::offer(app, tid, root, &path, &anchor, None, false)
+            .await
+            .is_err()
+        {
+            log_event("Update file controls unavailable");
+        }
+    }
+    Ok(())
 }
 
 pub async fn send(app: &App, tid: &str, text: &str, ping: bool) -> Result<()> {
@@ -219,10 +231,22 @@ pub async fn send(app: &App, tid: &str, text: &str, ping: bool) -> Result<()> {
         }
     }
     let mut failed = false;
-    for path in generated.iter().chain(paths.iter()) {
-        if files::offer(app, tid, &root, path, since, generated.contains(path))
-            .await
-            .is_err()
+    for (path, anchor) in generated
+        .iter()
+        .map(|p| (p, ""))
+        .chain(paths.iter().map(|(p, a)| (p, a.as_str())))
+    {
+        if files::offer(
+            app,
+            tid,
+            &root,
+            path,
+            anchor,
+            Some(since),
+            generated.contains(path),
+        )
+        .await
+        .is_err()
         {
             failed = true;
         }

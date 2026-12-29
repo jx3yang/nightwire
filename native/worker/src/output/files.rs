@@ -111,10 +111,10 @@ fn resolve(root: &Path, value: &str) -> Option<PathBuf> {
     };
     local(&p).then_some(p)
 }
-pub fn links(root: &Path, text: &str, paths: &mut Vec<PathBuf>) -> String {
+pub fn links(root: &Path, text: &str, paths: &mut Vec<(PathBuf, String)>) -> String {
     links_in(root, text, paths, &home())
 }
-fn links_in(root: &Path, text: &str, paths: &mut Vec<PathBuf>, profile: &Path) -> String {
+fn links_in(root: &Path, text: &str, paths: &mut Vec<(PathBuf, String)>, profile: &Path) -> String {
     static LINK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"📄 `([^`\n]+)`|📁 `([^`\n]+)`|`[^`\n]*`|:codex-file-citation\{\s*path="([^"\n]+)"\s+purpose="output"\s*\}|!?\[([^\[\]\n]*)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)"#).unwrap()
     });
@@ -123,8 +123,20 @@ fn links_in(root: &Path, text: &str, paths: &mut Vec<PathBuf>, profile: &Path) -
         if let Some(p) = target.and_then(|m| resolve(root, m.as_str())) {
             let dir = allowed_in(root, &p, true, profile) && regular(&p, true);
             if dir || (allowed_in(root, &p, false, profile) && regular(&p, false)) {
-                if !paths.contains(&p) {
-                    paths.push(p.clone());
+                let anchor = target
+                    .and_then(|m| m.as_str().trim().trim_end_matches('>').split_once('#'))
+                    .filter(|(_, id)| {
+                        among(&extension(&p), "html htm")
+                            && !id.is_empty()
+                            && id
+                                .chars()
+                                .all(|ch| ch.is_alphanumeric() || "-_.:%".contains(ch))
+                    })
+                    .map(|(_, id)| format!("#{id}"))
+                    .unwrap_or_default();
+                let entry = (p.clone(), anchor);
+                if !paths.contains(&entry) {
+                    paths.push(entry);
                 }
                 let label = c
                     .get(4)
@@ -204,7 +216,8 @@ pub async fn offer(
     tid: &str,
     root: &Path,
     path: &Path,
-    since: u64,
+    anchor: &str,
+    since: Option<u64>,
     generated: bool,
 ) -> Result<()> {
     let folder = regular(path, true);
@@ -222,8 +235,9 @@ pub async fn offer(
         // Media from personal libraries outside the workspace needs an owner click.
         let personal = !path.starts_with(root) && library_media(path, &home());
         let auto = generated
-            || (!personal && among(&ext, MEDIA))
-            || (among(&ext, DOCS) && modified >= since);
+            || since.is_some_and(|start| {
+                (!personal && among(&ext, MEDIA)) || (among(&ext, DOCS) && modified >= start)
+            });
         let fits = size > 0 && size < 25 * 1024 * 1024 - 65536;
         if auto && fits && upload(app, tid, path, &v).await.is_ok() {
             return Ok(());
@@ -231,7 +245,7 @@ pub async fn offer(
         if generated {
             anyhow::bail!("Generated image unavailable");
         }
-        if html && let Ok(link) = preview::link(app, tid, root, path).await {
+        if html && let Ok(link) = preview::link(app, tid, root, path, anchor).await {
             title = format!("{link} · {title}");
         }
         if html || among(&ext, DOCS) || among(&ext, MEDIA) || among(&ext, "txt md markdown") {
@@ -407,7 +421,7 @@ mod tests {
             &mut paths,
             profile,
         );
-        assert_eq!(paths, vec![page]);
+        assert_eq!(paths, vec![(page, String::new())]);
         assert!(rendered.contains("Open your updated dashboard 📄"));
         assert!(!rendered.contains("%20"));
         Ok(())
@@ -459,7 +473,7 @@ mod tests {
             &mut paths,
         );
         assert!(text.contains("📄"));
-        assert_eq!(paths, vec![file]);
+        assert_eq!(paths, vec![(file, String::new())]);
         for invalid in [
             r"..\secret",
             r"\\localhost\secret",
