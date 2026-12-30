@@ -135,6 +135,16 @@ async fn next_update(
     Some(rx.borrow_and_update().clone())
 }
 
+pub fn config_value<'a>(config: &'a toml::Value, key: &str) -> Option<&'a str> {
+    let profile = config
+        .get("profile")
+        .and_then(|p| config.get("profiles")?.get(p.as_str()?));
+
+    profile
+        .and_then(|p| p.get(key))
+        .or_else(|| config.get(key))
+        .and_then(toml::Value::as_str)
+}
 impl Card {
     pub async fn snapshot(&self) -> serde_json::Value {
         let surface = self.surface.lock().await;
@@ -195,15 +205,7 @@ impl Card {
         let Ok(config) = text.parse::<toml::Value>() else {
             return;
         };
-        let profile = config
-            .get("profile")
-            .and_then(|p| config.get("profiles")?.get(p.as_str()?));
-        let value = |key: &str| {
-            profile
-                .and_then(|p| p.get(key))
-                .or_else(|| config.get(key))
-                .and_then(toml::Value::as_str)
-        };
+        let value = |key: &str| config_value(&config, key);
         self.settings(
             self.model.is_none().then(|| value("model")).flatten(),
             self.effort

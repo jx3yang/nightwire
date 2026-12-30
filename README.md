@@ -78,6 +78,12 @@ Use the parent channel to start or find sessions. Use the task thread for follow
 | Check quota and performance | `/usage` and `/health` |
 | Keep a thread visible | `/keepalive` |
 
+### Choose a Codex effort
+
+In an idle task thread, select the model first in `/tune`. The effort suggestions follow the selected model. For example, use `/tune model:gpt-6.3-astra effort:persistent` when your CLI advertises Persistent mode. The setting applies to subsequent turns in this thread. Reset it with `/tune effort:default`. Switching to a model that does not support the saved effort clears that effort override.
+
+Nightwire reads Codex's local model catalog on demand. If it cannot identify the model, it suggests known levels across models. If the catalog is missing, you can still type a level manually. Codex makes the final decision. When upgrading from the fixed menu, run `.\native\target\nightwire-ready\nightwire.exe register` once after activation to refresh Discord's command definitions.
+
 ### Reply to a specific message
 
 Use Discord's **Reply** on your own message or Nightwire's in the same thread. For example, reply “Use this version” to a proposed design. The agent receives the quoted message as context followed by your new instruction. Only the direct parent is quoted. Regular messages work as before.

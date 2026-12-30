@@ -852,7 +852,7 @@ impl App {
             return workflow::decision(&self, v, tid).await;
         }
         if kind == "INTERACTION_CREATE" && v["type"] == 4 {
-            if v["data"]["name"] == "resume" {
+            if matches!(v["data"]["name"].as_str(), Some("resume" | "tune")) {
                 return commands::autocomplete(&self, v, tid).await;
             }
             self.api.check(s, tid).await?;

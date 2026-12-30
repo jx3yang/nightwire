@@ -359,52 +359,16 @@
       {
         "type": 3,
         "name": "model",
-        "description": "…",
-        "required": false
+        "description": "Choose a model or enter its ID. Use default to clear.",
+        "required": false,
+        "autocomplete": true
       },
       {
         "type": 3,
         "name": "effort",
-        "description": "…",
+        "description": "Choose an effort for the selected model. Use default to clear.",
         "required": false,
-        "choices": [
-          {
-            "name": "default",
-            "value": "default"
-          },
-          {
-            "name": "none",
-            "value": "none"
-          },
-          {
-            "name": "minimal",
-            "value": "minimal"
-          },
-          {
-            "name": "low",
-            "value": "low"
-          },
-          {
-            "name": "medium",
-            "value": "medium"
-          },
-          {
-            "name": "high",
-            "value": "high"
-          },
-          {
-            "name": "xhigh",
-            "value": "xhigh"
-          },
-          {
-            "name": "max",
-            "value": "max"
-          },
-          {
-            "name": "ultracode",
-            "value": "ultracode"
-          }
-        ]
+        "autocomplete": true
       },
       {
         "type": 3,

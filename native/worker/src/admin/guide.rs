@@ -10,7 +10,7 @@ const TOPICS: &[(&str, &str, &str, &str, &str)] = &[
 
 Final answers mention you once by default. Use `/tune notify:False` to mute this thread or `/tune notify:True` to enable mentions.
 
-`/tune effort:xhigh` changes effort for an idle Codex thread if the model supports it. Use `/tune effort:default` to clear the override. “Default” means the CLI chooses. The exact effort may be unavailable. Use `/tune model:default` to clear a model override.
+In an idle thread, choose the model first in `/tune`. Codex suggests efforts from its local model list, including `persistent` when supported. Try `/tune model:gpt-6.3-astra effort:persistent`. Use `effort:default` or `model:default` to clear an override. Switching models clears an incompatible effort.
 
 `/usage` shows Codex limits, reset times and weekly pace against a 14.3% daily target. `/usage hourly:True` posts usage and system health in the private parent. Use `hourly:False` to turn them off.
 

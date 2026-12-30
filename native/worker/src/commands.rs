@@ -1,4 +1,5 @@
 use super::*;
+mod catalog;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
@@ -43,9 +44,15 @@ pub(super) fn valid_model(m: &str) -> bool {
 fn settings(db: &Connection, tid: &str) -> Result<String> {
     Ok(db.query_row("SELECT strategy,coalesce(model,'default'),coalesce(effort,'default'),persona,CASE notify WHEN 1 THEN 'on' WHEN 0 THEN 'completion only' ELSE 'off' END FROM prefs WHERE tid=?",[tid],|r|Ok(format!("{} · model {} · effort {} · {} persona · pings {}",r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?)))?)
 }
-fn tune(db: &Connection, v: &Value, tid: &str, agent: &str) -> Result<String> {
+fn tune(
+    db: &Connection,
+    v: &Value,
+    tid: &str,
+    agent: &str,
+    catalog: &catalog::Catalog,
+) -> Result<String> {
     let model = option(v, "model").as_str();
-    let effort = option(v, "effort").as_str();
+    let mut effort = option(v, "effort").as_str();
     let name = option(v, "persona").as_str();
     let notify = option(v, "notify").as_bool();
     if let Some(m) = model
@@ -53,14 +60,25 @@ fn tune(db: &Connection, v: &Value, tid: &str, agent: &str) -> Result<String> {
     {
         return Ok("Enter a model ID or default.".into());
     }
+    let (saved, old): (Option<String>, Option<String>) =
+        db.query_row("SELECT model,effort FROM prefs WHERE tid=?", [tid], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    let levels = catalog.levels(agent, model.or(saved.as_deref()));
     if let Some(e) = effort
-        && !matches!(e, "default" | "low" | "medium" | "high" | "xhigh")
-        && !matches!(
-            (agent, e),
-            ("claude", "max" | "ultracode") | ("koji" | "codex", "minimal" | "none")
-        )
+        && !catalog::allowed(agent, &levels, e)
     {
-        return Ok(format!("Unsupported effort for {agent}."));
+        return Ok(format!(
+            "Unsupported effort for this {agent} model. Choose a suggested level or default."
+        ));
+    }
+    if model.is_some()
+        && effort.is_none()
+        && old
+            .as_deref()
+            .is_some_and(|e| !catalog::allowed(agent, &levels, e))
+    {
+        effort = Some("default");
     }
     if let Some(n) = name {
         role(n)?;
@@ -458,6 +476,7 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str, cmd: &str) -> Result<S
         _ => {}
     }
     let agent = s.agent(tid)?;
+    let catalog = catalog::load(cmd == "tune" && agent == "codex").await;
     let live = app.live.lock().unwrap();
     if live.contains_key(tid)
         || s.queued(tid)? > 0
@@ -470,7 +489,7 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str, cmd: &str) -> Result<S
         return Ok("Wait for queued or active turns to finish first.".into());
     }
     match cmd {
-        "tune" => tune(&s.db()?, v, tid, &agent),
+        "tune" => tune(&s.db()?, v, tid, &agent, &catalog),
         "reset" | "handback" => release_session(s, tid, &agent, None, cmd == "handback"),
         "switch" => {
             let next = option(v, "agent").as_str().unwrap_or("");
@@ -739,6 +758,20 @@ async fn callback(app: &App, v: &Value, data: Value) -> Result<()> {
     Ok(())
 }
 pub async fn autocomplete(app: &Arc<App>, v: &Value, tid: &str) -> Result<()> {
+    if v["data"]["name"] == "tune" {
+        ensure!(owner(v, &app.store));
+        app.api.check(&app.store, tid).await?;
+        let mut choices = vec![];
+        if let Ok(agent) = app.store.agent(tid) {
+            let saved: Option<String> =
+                app.store
+                    .db()?
+                    .query_row("SELECT model FROM prefs WHERE tid=?", [tid], |r| r.get(0))?;
+            let catalog = catalog::load(agent == "codex").await;
+            choices = catalog.choices(&agent, v, saved.as_deref());
+        }
+        return callback(app, v, json!({"type":8,"data":{"choices":choices}})).await;
+    }
     ensure!(owner(v, &app.store) && tid == app.store.parent);
     app.api.check(&app.store, tid).await?;
     let mut choices = vec![];
@@ -862,7 +895,7 @@ mod tests {
         let db = Connection::open_in_memory()?;
         db.execute_batch("CREATE TABLE prefs(tid TEXT, strategy TEXT, model TEXT, effort TEXT, persona TEXT, notify INTEGER);INSERT INTO prefs VALUES('1','solo','a','high','default',0);")?;
         let v = json!({"data":{"options":[{"name":"model","value":"default"},{"name":"persona","value":"reviewer"},{"name":"notify","value":false}]}});
-        let msg = tune(&db, &v, "1", "codex")?;
+        let msg = tune(&db, &v, "1", "codex", &Default::default())?;
         assert!(
             msg.contains("model default")
                 && msg.contains("effort high")
@@ -870,7 +903,7 @@ mod tests {
                 && msg.contains("pings off")
         );
         let invalid = json!({"data":{"options":[{"name":"model","value":"--bad"}]}});
-        assert!(tune(&db, &invalid, "1", "codex")?.contains("model ID"));
+        assert!(tune(&db, &invalid, "1", "codex", &Default::default())?.contains("model ID"));
         assert_eq!(msg, settings(&db, "1")?);
         Ok(())
     }

@@ -115,6 +115,22 @@ mod tests {
             0
         );
         let schema = commands()?;
+        let tune = schema
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "tune")
+            .unwrap();
+        for name in ["model", "effort"] {
+            let opt = tune["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["name"] == name)
+                .unwrap();
+            assert_eq!(opt["autocomplete"], true);
+            assert!(opt.get("choices").is_none());
+        }
         let names = schema
             .as_array()
             .unwrap()
