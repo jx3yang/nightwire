@@ -1032,6 +1032,29 @@ async fn recovered_replies_keep_their_own_quotes_in_one_prompt() -> Result<()> {
 }
 
 #[tokio::test]
+async fn server_links_offer_phone_controls_without_starting_a_proxy() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let text = "Try http://localhost:5173. Or [review](http://127.0.0.1:8000/view?q=1).";
+    output::send(&ui.app, "100", text, false).await?;
+    assert_eq!(ui.posts().len(), 1);
+    fs::write(ui.app.store.file.with_file_name("phone.id"), "test")?;
+    output::update(&ui.app, "100", ui._dir.path(), text).await?;
+    let posts = ui.posts();
+    let buttons = posts.last().unwrap().1["components"][0]["components"]
+        .as_array()
+        .unwrap();
+    assert_eq!(buttons.len(), 2);
+    assert!(buttons[0]["label"].as_str().unwrap().contains("5173"));
+    let target: String = ui.app.store.db()?.query_row(
+        "SELECT path FROM native_buttons WHERE tid='100' AND action='server' AND id=?",
+        [buttons[1]["custom_id"].as_str().unwrap()],
+        |row| row.get(0),
+    )?;
+    assert_eq!(target, "http://127.0.0.1:8000/view?q=1");
+    Ok(())
+}
+
+#[tokio::test]
 async fn live_update_offers_html_controls_and_preserves_section() -> Result<()> {
     let ui = Ui::new("codex", "read", None)?;
     let page = ui._dir.path().join("Review.html");

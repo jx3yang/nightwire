@@ -2,6 +2,7 @@
 mod files;
 mod format;
 mod preview;
+mod proxy;
 use super::*;
 pub use preview::mobile_dashboard;
 use rusqlite::params;
@@ -127,6 +128,7 @@ pub async fn update(app: &App, tid: &str, root: &std::path::Path, text: &str) ->
     let mut paths = vec![];
     let body = prose(text, root, &mut paths);
     app.api.send(&app.store, tid, &body, false).await?;
+    proxy::offer(app, tid, root, text).await?;
     // Updates offer controls only. Automatic uploads belong to the final answer.
     for (path, anchor) in paths {
         if files::offer(app, tid, root, &path, &anchor, None, false)
@@ -230,7 +232,7 @@ pub async fn send(app: &App, tid: &str, text: &str, ping: bool) -> Result<()> {
             }
         }
     }
-    let mut failed = false;
+    let mut failed = proxy::offer(app, tid, &root, text).await.is_err();
     for (path, anchor) in generated
         .iter()
         .map(|p| (p, ""))

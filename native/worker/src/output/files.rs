@@ -185,7 +185,7 @@ async fn upload(app: &App, tid: &str, p: &Path, expected: &str) -> Result<()> {
     )
     .await
 }
-fn button(
+pub(super) fn button(
     app: &App,
     tid: &str,
     root: &Path,
@@ -226,7 +226,7 @@ pub async fn offer(
     let ext = extension(path);
     let mut controls = vec![];
     let mut title = format!("`{}`", path.strip_prefix(root).unwrap_or(path).display());
-    let add = |action, label| button(app, tid, root, path, action, label, &v);
+    let add = |action: &str, label: &str| button(app, tid, root, path, action, label, &v);
     if folder {
         title = format!("📁 {title}");
         controls.push(add("explore", "Open in Explorer")?);
@@ -247,6 +247,14 @@ pub async fn offer(
         }
         if html && let Ok(link) = preview::link(app, tid, root, path, anchor).await {
             title = format!("{link} · {title}");
+            if link.contains("Open on phone") {
+                for port in proxy::pages(path).await.into_iter().take(2) {
+                    controls.push(add(
+                        &format!("proxy:{port}{anchor}"),
+                        &format!("Phone + API :{port}"),
+                    )?);
+                }
+            }
         }
         if html || among(&ext, DOCS) || among(&ext, MEDIA) || among(&ext, "txt md markdown") {
             controls.push(add("original", "Open original")?);
@@ -348,9 +356,29 @@ fn launch(path: &Path, action: &str) -> Result<()> {
 pub async fn click(app: &App, tid: &str, key: &str) -> Result<String> {
     app.api.check(&app.store, tid).await?;
     let (action,path,root,expected):(String,String,String,String)=app.store.db()?.query_row("SELECT b.action,b.path,b.root,b.version FROM native_buttons b JOIN threads t ON b.tid=t.id WHERE b.id=? AND b.tid=? AND t.owner=? AND b.root=t.cwd AND b.expires>unixepoch()",params![key,tid,app.store.owner],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+    if action == "server" {
+        return proxy::open(app, tid, root, &path, None).await;
+    }
     let path = PathBuf::from(path);
     let folder = action == "explore";
     ensure!(allowed(Path::new(&root), &path, folder) && version(&path, folder)?.0 == expected);
+    if let Some(target) = action.strip_prefix("proxy:") {
+        let (port, anchor) = target
+            .split_once('#')
+            .map_or((target, String::new()), |(port, id)| {
+                (port, format!("#{id}"))
+            });
+        let port = port.parse::<u16>()?;
+        ensure!(proxy::pages(&path).await.contains(&port));
+        return proxy::open(
+            app,
+            tid,
+            root,
+            &format!("http://localhost:{port}/{anchor}"),
+            Some(&path),
+        )
+        .await;
+    }
     if action == "attach" {
         if upload(app, tid, &path, &expected).await.is_err() {
             ensure!(version(&path, false)?.0 == expected);

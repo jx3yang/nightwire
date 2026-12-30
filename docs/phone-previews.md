@@ -54,6 +54,16 @@ Keep the page and its assets together in a dedicated folder. For example, save t
 
 Ask the agent to include a Markdown link to `studio/index.html` in its reply. Use relative asset paths. Windows drive paths, `file://` URLs, parent directories and remote dependencies won't load in the sandbox. The preview supports local scripts, styles, fonts, images, audio and video. For a studio that needs filesystem access or persistent browser storage, use **Open original** on the PC.
 
+## Open a running local app
+
+Keep the server running on Windows. Ask the agent to include the URL in an update or final answer, for example `http://localhost:5173/review`. Tap **Open on phone · localhost:5173** and follow the private link. This works with explicit HTTP ports on `localhost` or `127.0.0.1`. The server can stay bound to loopback.
+
+For a standalone HTML file containing `fetch("http://localhost:8000/api/videos")`, choose **Phone + API :8000** on the file card. The regular **Open on phone** link is still the static preview. Nightwire rewrites matching HTTP and WebSocket URLs in its copy of the HTML. It leaves the original file untouched. Supported local assets such as MP4 files load from the HTML directory. Other paths go to the selected server.
+
+**Only enable this for trusted pages and servers.** The paired browser can send requests, including writes, to every route on that port for up to one hour. The port is fixed for that link. Avoid reusing it for another service while the link is live. Stop sharing by revoking pairing below. Opening the button does not start a backend.
+
+For a full web app, use relative URLs such as `/api/videos` and serve the UI and API on the same origin. Nightwire forwards paths, queries, request bodies, ranges, and WebSocket upgrades. It does not rewrite bundled JavaScript or runtime-generated addresses. Additional backend ports need routing through the app's own development server. HTTPS-only features and cookie-based logins may fail. The preview uses HTTP inside Tailscale, requires a browser cookie, and strips cookies in both directions at the backend boundary.
+
 ## Troubleshooting
 
 | Symptom | What to check |
@@ -62,6 +72,8 @@ Ask the agent to include a Markdown link to `studio/index.html` in its reply. Us
 | The phone link times out | Wake the PC. Check Tailscale connectivity, then check whether Windows Firewall and the tailnet policy allow the phone to reach the TCP port in the new link. The port changes between links. |
 | The dashboard works but a video is missing | Check the relative path and filename, then confirm the phone browser supports the video's codec. A successful dashboard test only verifies that dashboard connection. |
 | An old link stopped working | Request a fresh link after a restart, update, pairing change or expiry. |
+| Local server unavailable | Check the port on Windows and confirm the backend is still running. |
+| HTML opens but API requests fail | Choose the API button for the correct port. If the URL lives in a separate script, serve the app through a local server and use relative requests. |
 
 ## Access and revocation
 

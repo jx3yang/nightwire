@@ -98,6 +98,8 @@ When an agent links a local HTML file in an update or final answer, **Quick prev
 
 To view an HTML page with local videos on your phone, follow the [Tailscale pairing guide](docs/phone-previews.md). Keep the page and its assets in a dedicated folder with relative links. The paired phone can request supported assets anywhere under that folder. Preview links expire after an hour or when the Discord app exits.
 
+For a running application, ask the agent to link its local URL, such as `http://localhost:5173`. Tap **Open on phone** for that port. For an HTML file with an inline localhost URL, choose **Phone + API**. Only enable this for trusted apps because the entire selected server accepts requests from the paired browser, including writes. See [server-backed previews](docs/phone-previews.md#open-a-running-local-app).
+
 ## Updates and recovery
 
 | What you want | How to do it |

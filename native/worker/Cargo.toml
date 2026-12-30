@@ -27,3 +27,6 @@ regex="1"
 percent-encoding="2"
 getrandom="0.3"
 sha2="0.10"
+hyper={version="1",features=["client","server","http1"]}
+hyper-util={version="0.1",features=["tokio"]}
+http-body-util="0.1"

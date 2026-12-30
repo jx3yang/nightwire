@@ -7,7 +7,7 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-fn asset(dir: &Path, name: &str) -> Option<PathBuf> {
+pub(super) fn asset(dir: &Path, name: &str) -> Option<PathBuf> {
     let name = percent_encoding::percent_decode_str(name)
         .decode_utf8()
         .ok()?;
@@ -184,7 +184,7 @@ pub async fn mobile_dashboard(app: &App) -> String {
 }
 
 use std::net::Ipv4Addr;
-async fn listen(
+pub(super) async fn listen(
     db: &Path,
     scope: Option<(&str, &Path)>,
     path: &Path,
