@@ -86,13 +86,32 @@ fn allowed_in(root: &Path, path: &Path, folder: bool, home: &Path) -> bool {
         .is_ok_and(|p| p.iter().all(|s| !s.to_string_lossy().starts_with('.')))
         && (among(&ext, MEDIA) || among(&ext, DOCS) || among(&ext, "html htm txt md zip"))
 }
+// Split URL syntax before decoding so %23 remains a literal filename character.
+// Escape Markdown delimiters without changing query separators or existing escapes.
+fn route(value: &str) -> String {
+    let raw = value.trim().trim_end_matches('>');
+    let Some(i) = raw.find(['?', '#']) else {
+        return String::new();
+    };
+    const ESCAPE: &percent_encoding::AsciiSet = &percent_encoding::CONTROLS
+        .add(b' ')
+        .add(b'(')
+        .add(b')')
+        .add(b'<')
+        .add(b'>')
+        .add(b'"')
+        .add(b'\\')
+        .add(b'`');
+    percent_encoding::utf8_percent_encode(&raw[i..], ESCAPE).to_string()
+}
+
 fn resolve(root: &Path, value: &str) -> Option<PathBuf> {
     let raw = value.trim().trim_matches(['<', '>']);
     let raw = raw
         .strip_prefix("sandbox:")
         .or_else(|| raw.strip_prefix("file:///"))
         .unwrap_or(raw);
-    let decoded = percent_encoding::percent_decode_str(raw.split('#').next()?)
+    let decoded = percent_encoding::percent_decode_str(raw.split(['?', '#']).next()?)
         .decode_utf8()
         .ok()?;
     let raw = if decoded.starts_with('/') && decoded.as_bytes().get(2) == Some(&b':') {
@@ -116,7 +135,7 @@ pub fn links(root: &Path, text: &str, paths: &mut Vec<(PathBuf, String)>) -> Str
 }
 fn links_in(root: &Path, text: &str, paths: &mut Vec<(PathBuf, String)>, profile: &Path) -> String {
     static LINK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"📄 `([^`\n]+)`|📁 `([^`\n]+)`|`[^`\n]*`|:codex-file-citation\{\s*path="([^"\n]+)"\s+purpose="output"\s*\}|!?\[([^\[\]\n]*)\]\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)"#).unwrap()
+        Regex::new(r#"📄 `([^`\n]+)`|📁 `([^`\n]+)`|`[^`\n]*`|:codex-file-citation\{\s*path="([^"\n]+)"\s+purpose="output"\s*\}|!?\[([^\[\]\n]*)\][ \t]*(?:\r?\n[ \t]*)?\((<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)"#).unwrap()
     });
     LINK.replace_all(text, |c: &regex::Captures| {
         let target = [1, 2, 3, 5].iter().find_map(|i| c.get(*i));
@@ -124,15 +143,8 @@ fn links_in(root: &Path, text: &str, paths: &mut Vec<(PathBuf, String)>, profile
             let dir = allowed_in(root, &p, true, profile) && regular(&p, true);
             if dir || (allowed_in(root, &p, false, profile) && regular(&p, false)) {
                 let anchor = target
-                    .and_then(|m| m.as_str().trim().trim_end_matches('>').split_once('#'))
-                    .filter(|(_, id)| {
-                        among(&extension(&p), "html htm")
-                            && !id.is_empty()
-                            && id
-                                .chars()
-                                .all(|ch| ch.is_alphanumeric() || "-_.:%".contains(ch))
-                    })
-                    .map(|(_, id)| format!("#{id}"))
+                    .filter(|_| among(&extension(&p), "html htm"))
+                    .map(|m| route(m.as_str()))
                     .unwrap_or_default();
                 let entry = (p.clone(), anchor);
                 if !paths.contains(&entry) {
@@ -257,7 +269,7 @@ pub async fn offer(
             }
         }
         if html || among(&ext, DOCS) || among(&ext, MEDIA) || among(&ext, "txt md markdown") {
-            controls.push(add("original", "Open original")?);
+            controls.push(add(&format!("original{anchor}"), "Open original")?);
         }
         controls.push(add("reveal", "Show in Explorer")?);
         if !html {
@@ -311,6 +323,39 @@ fn with_shell_item(
     Ok(())
 }
 
+fn browser_target(path: &Path, suffix: &str) -> Result<(Vec<u16>, Vec<u16>)> {
+    use windows_sys::Win32::UI::Shell::{
+        ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, AssocQueryStringW,
+    };
+    ensure!(
+        among(&extension(path), "html htm")
+            && suffix.starts_with(['?', '#'])
+            && route(suffix) == suffix
+    );
+    let file =
+        reqwest::Url::from_file_path(path).map_err(|_| anyhow::anyhow!("Invalid HTML path"))?;
+    let args = format!("\"{file}{suffix}\"")
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let mut exe = vec![0u16; 32768];
+    let mut size = exe.len() as u32;
+    // Windows drops query strings when opening a document by path. Give the
+    // browser the complete file URI as one quoted argument instead.
+    let hr = unsafe {
+        AssocQueryStringW(
+            ASSOCF_IS_PROTOCOL,
+            ASSOCSTR_EXECUTABLE,
+            windows_sys::w!("https"),
+            std::ptr::null(),
+            exe.as_mut_ptr(),
+            &mut size,
+        )
+    };
+    ensure!(hr == 0 && size > 1);
+    Ok((exe, args))
+}
+
 fn launch(path: &Path, action: &str) -> Result<()> {
     let wide = shell_path(path);
     if action == "reveal" {
@@ -320,8 +365,15 @@ fn launch(path: &Path, action: &str) -> Result<()> {
         });
     }
     let ext = extension(path);
+    let suffix = action.strip_prefix("original").unwrap_or("");
+    let browser = if suffix.is_empty() {
+        None
+    } else {
+        Some(browser_target(path, suffix)?)
+    };
     ensure!(
-        action == "explore"
+        browser.is_some()
+            || action == "explore"
             || (action == "original"
                 && (among(&ext, MEDIA)
                     || among(&ext, DOCS)
@@ -332,8 +384,12 @@ fn launch(path: &Path, action: &str) -> Result<()> {
         windows_sys::Win32::UI::Shell::ShellExecuteW(
             std::ptr::null_mut(),
             std::ptr::null(),
-            wide.as_ptr(),
-            std::ptr::null(),
+            browser
+                .as_ref()
+                .map_or(wide.as_ptr(), |(exe, _)| exe.as_ptr()),
+            browser
+                .as_ref()
+                .map_or(std::ptr::null(), |(_, args)| args.as_ptr()),
             std::ptr::null(),
             1,
         )
@@ -363,11 +419,7 @@ pub async fn click(app: &App, tid: &str, key: &str) -> Result<String> {
     let folder = action == "explore";
     ensure!(allowed(Path::new(&root), &path, folder) && version(&path, folder)?.0 == expected);
     if let Some(target) = action.strip_prefix("proxy:") {
-        let (port, anchor) = target
-            .split_once('#')
-            .map_or((target, String::new()), |(port, id)| {
-                (port, format!("#{id}"))
-            });
+        let (port, anchor) = target.split_at(target.find(['?', '#']).unwrap_or(target.len()));
         let port = port.parse::<u16>()?;
         ensure!(proxy::pages(&path).await.contains(&port));
         return proxy::open(
@@ -452,6 +504,23 @@ mod tests {
         assert_eq!(paths, vec![(page, String::new())]);
         assert!(rendered.contains("Open your updated dashboard 📄"));
         assert!(!rendered.contains("%20"));
+        let mut paths = vec![];
+        let rendered = links_in(
+            &root,
+            &format!("**[Open your new Content index](file:///{url}?content#discoveries)**"),
+            &mut paths,
+            profile,
+        );
+        assert!(!rendered.contains("]("));
+        assert_eq!(
+            paths,
+            vec![(dir.join("Dashboard.html"), "?content#discoveries".into())]
+        );
+        assert_eq!(
+            route("<demo.html?q=a%20b&v=(1)#tab>"),
+            "?q=a%20b&v=%281%29#tab"
+        );
+        assert!(route("test%23name.html").is_empty());
         Ok(())
     }
     #[test]

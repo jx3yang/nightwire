@@ -1062,7 +1062,7 @@ async fn live_update_offers_html_controls_and_preserves_section() -> Result<()> 
     let url = page.display().to_string().replace('\\', "/");
     ui.script(move |_, tx| async move {
         tx.send(Event::Commentary(format!(
-            "[Compare the three rough takes]({url}#blocking)."
+            "[Compare the three rough takes](file:///{url}?content#blocking)."
         )))
         .unwrap();
         tx.send(Event::Answer("Done.".into())).unwrap();
@@ -1079,7 +1079,7 @@ async fn live_update_offers_html_controls_and_preserves_section() -> Result<()> 
     assert!(content(&posts[i].1).contains("Update"));
     assert!(!content(&posts[i].1).contains("]("));
     let controls = &posts[i + 1].1;
-    assert!(content(controls).contains("#blocking)"));
+    assert!(content(controls).contains("?content#blocking)"));
     assert_eq!(
         controls["components"][0]["components"][0]["label"],
         "Open original"
