@@ -71,6 +71,7 @@ Use the parent channel to start or find sessions. Use the task thread for follow
 | Return to the terminal | `/handback` |
 | Steer a running Codex or Claude turn | Send text, an image, or both in the thread. Watch the follow-up receipt for its delivery state. |
 | Save work for later | `/queue prompt:Run the tests` for the next turn or `/schedule` for a specific delay |
+| Clear pending replies in this thread | `/queue drop_all:True` leaves the active turn and schedules alone |
 | Change model, effort, or access | `/tune` and `/permissions` |
 | Compare approaches or request a review | `/swarm` |
 | Check work across threads | `/board` or `/board inbox:True` |

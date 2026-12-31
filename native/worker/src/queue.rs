@@ -126,7 +126,7 @@ enum Start {
     Failed,
 }
 
-pub const WAITING: &str = "This session is still open in another client. Your text is queued. Nightwire will retry automatically after the session is released.";
+pub const WAITING: &str = "Session busy in another client. Text queued. Checking every second until release. Use /queue drop_all:True to clear pending replies.";
 
 fn mark_queued(db: &Connection, tid: &str) -> Result<()> {
     db.execute(
@@ -151,6 +151,16 @@ pub fn defer(s: &Store, tid: &str, prompt: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn writer_busy(app: &App, tid: &str) -> Result<bool> {
+    let s = &app.store;
+    let link = s.db()?.query_row(
+        "SELECT agent,session FROM threads JOIN activity ON activity.tid=threads.id
+         WHERE id=?1 AND owner=?2 AND state='Queued' AND session IS NOT NULL
+         AND (SELECT min(seq) FROM native_queue WHERE tid=?1 AND owner=?2) IN (SELECT seq FROM native_automatic)",
+        params![tid,s.owner], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
+    Ok(link.is_some_and(|(agent, id)| app.session_busy(&agent, &id)))
+}
+
 fn start(app: &Arc<App>, tid: &str) -> Result<Start> {
     let s = &app.store;
     if app.draining.load(Ordering::Acquire)
@@ -160,15 +170,9 @@ fn start(app: &Arc<App>, tid: &str) -> Result<Start> {
         return Ok(Start::Idle);
     }
     // Leave the durable queue untouched during long external sessions.
-    if waiting(s, tid)? {
-        let (agent, session): (String, Option<String>) = s.db()?.query_row(
-            "SELECT agent,session FROM threads WHERE id=? AND owner=?",
-            params![tid, s.owner],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        if session.is_some_and(|id| app.session_busy(&agent, &id)) {
-            return Ok(Start::Busy);
-        }
+    if writer_busy(app, tid)? {
+        recovery::Recovery::watch_writer(app, tid);
+        return Ok(Start::Busy);
     }
     if let Some(prompt) = recovery::take_auto(s, tid)? {
         let Err(error) = app.submit(tid.into(), prompt.clone(), None) else {
@@ -184,6 +188,7 @@ fn start(app: &Arc<App>, tid: &str) -> Result<Start> {
             )?;
             mark_queued(&tx, tid)?;
             tx.commit()?;
+            recovery::Recovery::watch_writer(app, tid);
             return Ok(Start::Busy);
         }
         tx.commit()?;
@@ -279,20 +284,40 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str) -> Result<String> {
     s.agent(tid)?;
     let prompt = option(v, "prompt").as_str();
     let drop_no = option(v, "drop").as_i64();
+    let drop_all = option(v, "drop_all") == true;
     let resume = option(v, "resume") == true;
     let flush_now = option(v, "flush") == true;
     let number = option(v, "page").as_i64().unwrap_or(1);
-    if [prompt.is_some(), drop_no.is_some(), resume, flush_now]
-        .into_iter()
-        .filter(|x| *x)
-        .count()
+    if [
+        prompt.is_some(),
+        drop_no.is_some(),
+        drop_all,
+        resume,
+        flush_now,
+    ]
+    .into_iter()
+    .filter(|x| *x)
+    .count()
         > 1
     {
-        return Ok("Choose only one of prompt, drop, resume or flush.".into());
+        return Ok("Choose only one of prompt, drop, drop_all, resume or flush.".into());
     }
     let mut db = s.db()?;
     if !resume && !flush_now && prompt.is_none() {
         let tx = db.transaction()?;
+        if drop_all {
+            let count = tx.execute(
+                "DELETE FROM native_queue WHERE tid=? AND owner=?",
+                params![tid, s.owner],
+            )? + tx.execute("DELETE FROM backlog WHERE tid=?", [tid])?;
+            tx.execute("UPDATE activity SET state='Idle', updated=unixepoch() WHERE tid=? AND state='Queued'",[tid])?;
+            tx.commit()?;
+            return Ok(match count {
+                0 => "No pending replies.".into(),
+                1 => "Dropped 1 pending reply.".into(),
+                n => format!("Dropped {n} pending replies."),
+            });
+        }
         if let Some(index) = drop_no
             && !remove(&tx, s, tid, index)?
         {

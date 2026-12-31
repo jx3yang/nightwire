@@ -1361,6 +1361,67 @@ async fn koji_unsent_followup_runs_after_success_without_resume() -> Result<()> 
 }
 
 #[tokio::test]
+async fn drop_all_preserves_active_turn_and_other_threads() -> Result<()> {
+    let ui = Ui::pair()?;
+    let s = &ui.app.store;
+    let (sender, mut rx) = mpsc::unbounded_channel();
+    ui.app.live.lock().unwrap().insert("100".into(), sender);
+    queue::unsent(s, "100", "automatic")?;
+    s.enqueue("100", "held")?;
+    s.enqueue("200", "other")?;
+    s.db()?
+        .execute("INSERT INTO backlog(tid,prompt) VALUES('100','legacy')", [])?;
+    let conflict = json!({"data":{"options":[{"name":"drop_all","value":true},{"name":"resume","value":true}]}});
+    assert!(
+        queue::handle(&ui.app, &conflict, "100")
+            .await?
+            .contains("Choose only one")
+    );
+    assert_eq!(s.pending("100")?, 3);
+    let clear = json!({"data":{"options":[{"name":"drop_all","value":true}]}});
+    assert_eq!(
+        queue::handle(&ui.app, &clear, "100").await?,
+        "Dropped 3 pending replies."
+    );
+    assert_eq!(s.pending("100")?, 0);
+    assert_eq!(s.pending("200")?, 1);
+    assert_eq!(
+        s.db()?
+            .query_row("SELECT count(*) FROM native_automatic", [], |r| r
+                .get::<_, i64>(0))?,
+        0
+    );
+    assert_eq!(
+        queue::handle(&ui.app, &clear, "100").await?,
+        "No pending replies."
+    );
+    assert!(matches!(
+        rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn drop_all_cancels_external_writer_wait() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let s = &ui.app.store;
+    s.session("100", "11111111-1111-4111-8111-111111111111")?;
+    ui.mock().session_busy.store(true, Ordering::Release);
+    ui.message("100", "101", "discard").await?;
+    assert!(queue::writer_busy(&ui.app, "100")?);
+    let clear = json!({"data":{"options":[{"name":"drop_all","value":true}]}});
+    assert_eq!(
+        queue::handle(&ui.app, &clear, "100").await?,
+        "Dropped 1 pending reply."
+    );
+    assert!(!queue::writer_busy(&ui.app, "100")?);
+    ui.mock().session_busy.store(false, Ordering::Release);
+    assert!(!queue::advance(&ui.app, "100").await?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn external_writer_release_resumes_unsent_text_once() -> Result<()> {
     let ui = Ui::new("codex", "read", None)?;
     let s = &ui.app.store;
@@ -1381,12 +1442,13 @@ async fn external_writer_release_resumes_unsent_text_once() -> Result<()> {
     assert_eq!(queue::handle(&ui.app, &flush, "100").await?, queue::WAITING);
     assert_eq!(s.queued("100")?, 1);
     assert!(ui.app.live.lock().unwrap().is_empty());
-    ui.mock().session_busy.store(false, Ordering::Release);
     ui.script(|_, tx| async move {
         tx.send(Event::Answer("back".into())).unwrap();
         Ok(())
     });
-    recovery::scan(&ui.app).await?;
+    ui.mock().session_busy.store(false, Ordering::Release);
+    ui.until(|| ui.mock().script.lock().unwrap().is_none())
+        .await;
     ui.idle().await;
     assert_eq!(s.last("100")?, "back");
     assert_eq!(s.queued("100")?, 0);

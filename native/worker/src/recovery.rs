@@ -19,11 +19,45 @@ pub struct Recovery {
     pub(crate) bot: std::sync::OnceLock<String>,
     review_notices: std::sync::Mutex<HashMap<String, Instant>>,
     deferred: std::sync::Mutex<std::collections::HashSet<String>>,
+    writer_waits: std::sync::Mutex<std::collections::HashSet<String>>,
     scanning: Mutex<()>,
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl Recovery {
+    // One local poller per blocked thread. The normal history scan remains the
+    // fallback after restarts or an unavailable Discord channel.
+    pub(crate) fn watch_writer(app: &Arc<App>, tid: &str) {
+        if !app.recovery.writer_waits.lock().unwrap().insert(tid.into()) {
+            return;
+        }
+        let tid = tid.to_owned();
+        let weak = Arc::downgrade(app);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let Some(app) = weak.upgrade() else { return };
+                if crate::queue::writer_busy(&app, &tid).unwrap_or(false) {
+                    continue;
+                }
+                let _guard = app.recovery.lock(&tid).await;
+                app.recovery.writer_waits.lock().unwrap().remove(&tid);
+                let Ok(_launch) = app.launches.try_read() else {
+                    return;
+                };
+                if !app.draining.load(Ordering::Acquire)
+                    && !active(&app, &tid)
+                    && crate::queue::waiting(&app.store, &tid).unwrap_or(false)
+                    && app.api.check(&app.store, &tid).await.is_ok()
+                    && crate::queue::advance_locked(&app, &tid).await.is_err()
+                {
+                    crate::log_event("Session retry deferred to history scan");
+                }
+                return;
+            }
+        });
+    }
+
     pub(crate) async fn lock(&self, tid: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = self
             .locks
@@ -659,6 +693,7 @@ async fn accept(
             crate::log_event("External session busy before dispatch");
             let notice = if can_keep && s.queued(tid)? == 0 {
                 crate::queue::defer(s, tid, &prompt)?;
+                Recovery::watch_writer(app, tid);
                 crate::queue::WAITING
             } else if can_keep {
                 s.enqueue(tid, &prompt)?;

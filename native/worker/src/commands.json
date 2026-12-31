@@ -556,9 +556,15 @@
       {
         "type": 4,
         "name": "drop",
-        "description": "…",
+        "description": "Remove one pending reply by its number in /queue.",
         "required": false,
         "min_value": 1
+      },
+      {
+        "type": 5,
+        "name": "drop_all",
+        "description": "Clear all pending replies in this thread without stopping current work.",
+        "required": false
       },
       {
         "type": 5,
