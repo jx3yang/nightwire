@@ -79,13 +79,13 @@ pub async fn line(s: &Store, opts: &Value) -> Result<String> {
     drop(db);
     let Some((cents, recorded, renews, days)) = row else {
         return Ok(format!(
-            "**API credits** · {GRANTS} · Set `/usage api_balance:… renews:YYYY-MM-DD`."
+            "**OpenAI API credits** · {GRANTS} · Set `/usage api_balance:… renews:YYYY-MM-DD`."
         ));
     };
     if days <= 0 {
         let when = if days == 0 { "due today" } else { "passed" };
         return Ok(format!(
-            "**API credits** · Renewal {when} ({renews}) · Check {GRANTS} and refresh `/usage`."
+            "**OpenAI API credits** · Renewal {when} ({renews}) · Check {GRANTS} and refresh `/usage`."
         ));
     }
     let amount = cents as f64 / 100.;
@@ -108,7 +108,7 @@ pub async fn line(s: &Store, opts: &Value) -> Result<String> {
         format!("in {days} days")
     };
     Ok(format!(
-        "**API credits** · {label}\nExpected renewal **{renews}** ({remaining}) · {GRANTS}"
+        "**OpenAI API credits** · {label}\nExpected renewal **{renews}** ({remaining}) · {GRANTS}"
     ))
 }
 

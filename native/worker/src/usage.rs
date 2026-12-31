@@ -1,8 +1,9 @@
 //! Discord quota report. Forward only checked numbers and fixed labels.
+use crate::card::label;
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub async fn report() -> String {
+pub async fn report(credits: &str) -> String {
     #[cfg(not(test))]
     let result = nightwire_agent::limits().await;
     #[cfg(test)]
@@ -20,11 +21,14 @@ pub async fn report() -> String {
             "Live limits unavailable. Check the service account’s Codex login and CLI version."
                 .into()
         });
-    let mut report = format!("**Codex · account usage** · <t:{now}:t>\n{body}");
+    let mut report = format!(
+        "**{} · account usage** · <t:{now}:t>\n{body}",
+        label("codex")
+    );
     if let Some(section) = claude_section(now).await {
-        report.push_str("\n\n");
-        report.push_str(&section);
+        report.push_str(&format!("\n\n**{} Code** · {section}", label("claude")));
     }
+    report.push_str(&format!("\n\n**{}**\n{credits}", label("koji")));
     report
 }
 
@@ -74,10 +78,7 @@ impl Snapshot {
         } else {
             "snapshot"
         };
-        Some(format!(
-            "**Claude Code** - {age} <t:{at}:R>\n{}",
-            lines.join("\n")
-        ))
+        Some(format!("{age} <t:{at}:R>\n{}", lines.join("\n")))
     }
 }
 
@@ -92,9 +93,11 @@ async fn claude_section(now: u64) -> Option<String> {
     if snapshot.is_none() && !crate::claude::installed() {
         return None;
     }
-    Some(snapshot.and_then(|s| s.render(now)).unwrap_or_else(|| {
-        "**Claude Code** - No current limits. Check the Claude Code status line.".into()
-    }))
+    Some(
+        snapshot
+            .and_then(|s| s.render(now))
+            .unwrap_or_else(|| "No current limits. Check the Claude Code status line.".into()),
+    )
 }
 
 #[cfg(test)]

@@ -1266,7 +1266,8 @@ async fn scheduled_notices_are_silent_and_not_duplicated() -> Result<()> {
     let ui = Ui::new("codex", "read", None)?;
     let s = &ui.app.store;
     let db = s.db()?;
-    db.execute_batch("CREATE TABLE thread_keepalive(tid TEXT PRIMARY KEY, enabled INTEGER DEFAULT 1,next_due INTEGER);
+    db.execute_batch("CREATE TABLE IF NOT EXISTS api_grants(owner TEXT,guild TEXT,channel TEXT,cents INTEGER,recorded INTEGER,renews TEXT,PRIMARY KEY(owner,guild,channel));
+ CREATE TABLE thread_keepalive(tid TEXT PRIMARY KEY, enabled INTEGER DEFAULT 1,next_due INTEGER);
  CREATE TABLE digest(owner TEXT PRIMARY KEY,hour INTEGER,last_day INTEGER);
  ALTER TABLE schedules ADD COLUMN prompt TEXT;
  ALTER TABLE schedules ADD COLUMN period INTEGER;")?;
@@ -1281,11 +1282,12 @@ async fn scheduled_notices_are_silent_and_not_duplicated() -> Result<()> {
     assert!(posts.iter().all(|(_, p)| p["flags"] == 4100));
     let hourly = posts[0].1["content"].as_str().unwrap();
     for expected in [
-        "Codex · account usage",
+        "**🔷 Codex · account usage**",
         "43% left",
         "Pace",
-        "Claude Code",
+        "\n\n**🔶 Claude Code**",
         "88% left",
+        "\n\n**🟣 Koji**\n**OpenAI API credits** · [Credit grants]",
         "System health",
     ] {
         assert!(hourly.contains(expected), "{hourly}");

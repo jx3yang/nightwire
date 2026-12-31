@@ -368,13 +368,10 @@ impl App {
         if !s.reporting(epoch(), None, true)? {
             return Ok(());
         }
-        let report = format!(
-            "{}\n{}",
-            usage::report().await,
-            admin::helper(s, &s.parent, "credits", json!({}))
-                .await
-                .unwrap_or_default()
-        );
+        let credits = admin::helper(s, &s.parent, "credits", json!({}))
+            .await
+            .unwrap_or_else(|_| "OpenAI API credits unavailable.".into());
+        let report = usage::report(&credits).await;
         if s.reporting(epoch(), None, false)? {
             self.api
                 .send(
@@ -634,8 +631,8 @@ impl App {
                 let on = s.reporting(epoch(), option(v, "hourly").as_bool(), false)?;
                 let setting = if on { "on" } else { "off" };
                 Ok(format!(
-                    "{}\nHourly reports {setting}\n{credits}",
-                    usage::report().await
+                    "{}\n\nHourly reports {setting}",
+                    usage::report(&credits).await
                 ))
             }
             "queue" if tid != s.parent => queue::handle(self, v, tid).await,
