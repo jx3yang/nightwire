@@ -89,6 +89,15 @@ fn activate_at(s: &Store, release: &str, prior: Option<&str>, boundary: i64) -> 
     activate_inbox(s, release, prior, None, boundary, false)
 }
 
+pub(crate) fn automatic_schema(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS native_automatic(seq INTEGER PRIMARY KEY);
+        CREATE TRIGGER IF NOT EXISTS clear_automatic AFTER DELETE ON native_queue
+        BEGIN DELETE FROM native_automatic WHERE seq=old.seq; END;",
+    )?;
+    Ok(())
+}
+
 fn activate_inbox(
     s: &Store,
     release: &str,
@@ -99,12 +108,7 @@ fn activate_inbox(
 ) -> Result<()> {
     let mut db = s.db()?;
     let tx = db.transaction()?;
-    tx.execute_batch(
-        "
-        CREATE TABLE IF NOT EXISTS native_automatic(seq INTEGER PRIMARY KEY);
-        CREATE TRIGGER IF NOT EXISTS clear_automatic AFTER DELETE ON native_queue
-        BEGIN DELETE FROM native_automatic WHERE seq=old.seq; END;",
-    )?;
+    automatic_schema(&tx)?;
     let attached = crate::handover::discover(s)?;
     let previous: Option<String> = tx
         .query_row(
@@ -598,7 +602,22 @@ async fn accept(
         None
     };
     ensure!(!app.draining.load(Ordering::Acquire) || (!recovered && active(app, tid)));
-    if prompt.is_empty() || !claim_batch(s, tid, ids, hold.then_some(&prompt), !live)? {
+    let waiting = !live && !hold && images.is_none() && crate::queue::waiting(s, tid)?;
+    if prompt.is_empty() || !claim_batch(s, tid, ids, hold.then_some(&prompt), !live && !waiting)? {
+        return Ok(false);
+    }
+    if waiting {
+        crate::queue::defer(s, tid, &prompt)?;
+        if !crate::queue::advance_locked(app, tid).await? {
+            app.api
+                .send(
+                    s,
+                    tid,
+                    "Added behind your earlier queued text. Check /queue for the order.",
+                    false,
+                )
+                .await?;
+        }
         return Ok(false);
     }
     if hold {
@@ -628,17 +647,30 @@ async fn accept(
     }
     let intake = start.elapsed();
     let can_keep = images.is_none();
-    if app
-        .submit_inner(
-            tid.to_owned(),
-            prompt.clone(),
-            images,
-            false,
-            false,
-            Some(mid),
-        )
-        .is_err()
-    {
+    if let Err(error) = app.submit_inner(
+        tid.to_owned(),
+        prompt.clone(),
+        images,
+        false,
+        false,
+        Some(mid),
+    ) {
+        if !live && error.is::<crate::SessionBusy>() {
+            crate::log_event("External session busy before dispatch");
+            let notice = if can_keep && s.queued(tid)? == 0 {
+                crate::queue::defer(s, tid, &prompt)?;
+                crate::queue::WAITING
+            } else if can_keep {
+                s.enqueue(tid, &prompt)?;
+                finish(s, tid, State::Failed)?;
+                "Session busy. Earlier replies need review. Use /queue resume:True when ready."
+            } else {
+                finish(s, tid, State::Failed)?;
+                "Session busy in another client. Resend the files once it closes."
+            };
+            app.api.send(s, tid, notice, false).await?;
+            return Ok(false);
+        }
         if !live {
             finish(s, tid, State::Failed)?;
         }

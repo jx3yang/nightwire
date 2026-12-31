@@ -48,6 +48,15 @@ use store::Store;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use twilight_gateway::{Intents, Message, Shard, ShardId};
 
+#[derive(Debug)]
+struct SessionBusy;
+impl std::fmt::Display for SessionBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Agent session busy")
+    }
+}
+impl std::error::Error for SessionBusy {}
+
 struct App {
     runners: handover::Registry,
     warmup: nightwire_agent::Warmup,
@@ -171,6 +180,13 @@ impl App {
     fn submit_if_idle(self: &Arc<Self>, tid: String, prompt: String) -> Result<()> {
         self.submit_inner(tid, prompt, None, true, false, None)
     }
+    fn session_busy(&self, agent: &str, id: &str) -> bool {
+        #[cfg(test)]
+        if let Some(mock) = &self.api.mock {
+            return mock.session_busy.load(Ordering::Acquire);
+        }
+        history::occupied(agent, id)
+    }
     fn submit_inner(
         self: &Arc<Self>,
         tid: String,
@@ -223,10 +239,7 @@ impl App {
             ensure!(req.access != nightwire_agent::Access::ReadOnly);
         }
         if let Some(id) = &req.session {
-            ensure!(
-                !history::occupied(&settings.agent, id),
-                "Agent session busy"
-            );
+            ensure!(!self.session_busy(&settings.agent, id), SessionBusy);
         }
         if scheduled {
             ensure!(!self.store.db()?.query_row(

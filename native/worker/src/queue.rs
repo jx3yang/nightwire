@@ -122,7 +122,33 @@ pub fn unsent(s: &Store, tid: &str, prompt: &str) -> Result<()> {
 enum Start {
     Idle,
     Started,
+    Busy,
     Failed,
+}
+
+pub const WAITING: &str = "This session is still open in another client. Your text is queued. Nightwire will retry automatically after the session is released.";
+
+fn mark_queued(db: &Connection, tid: &str) -> Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO activity VALUES(?,'Queued',unixepoch())",
+        [tid],
+    )?;
+    Ok(())
+}
+
+pub fn waiting(s: &Store, tid: &str) -> Result<bool> {
+    Ok(s.db()?.query_row("SELECT EXISTS(SELECT 1 FROM activity WHERE tid=?1 AND state='Queued'
+        AND (SELECT min(seq) FROM native_queue WHERE tid=?1 AND owner=?2) IN (SELECT seq FROM native_automatic))",
+        params![tid,s.owner], |r| r.get(0))?)
+}
+
+pub fn defer(s: &Store, tid: &str, prompt: &str) -> Result<()> {
+    let mut db = s.db()?;
+    let tx = db.transaction()?;
+    insert_auto(&tx, s, tid, prompt)?;
+    mark_queued(&tx, tid)?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn start(app: &Arc<App>, tid: &str) -> Result<Start> {
@@ -133,13 +159,33 @@ fn start(app: &Arc<App>, tid: &str) -> Result<Start> {
     {
         return Ok(Start::Idle);
     }
-    if let Some(prompt) = recovery::take_auto(s, tid)? {
-        if app.submit(tid.into(), prompt.clone(), None).is_ok() {
-            return Ok(Start::Started);
+    // Leave the durable queue untouched during long external sessions.
+    if waiting(s, tid)? {
+        let (agent, session): (String, Option<String>) = s.db()?.query_row(
+            "SELECT agent,session FROM threads WHERE id=? AND owner=?",
+            params![tid, s.owner],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if session.is_some_and(|id| app.session_busy(&agent, &id)) {
+            return Ok(Start::Busy);
         }
+    }
+    if let Some(prompt) = recovery::take_auto(s, tid)? {
+        let Err(error) = app.submit(tid.into(), prompt.clone(), None) else {
+            return Ok(Start::Started);
+        };
         let mut db = s.db()?;
         let tx = db.transaction()?;
         front(&tx, s, tid, &prompt)?;
+        if error.is::<SessionBusy>() {
+            tx.execute(
+                "INSERT INTO native_automatic VALUES(?)",
+                [tx.last_insert_rowid()],
+            )?;
+            mark_queued(&tx, tid)?;
+            tx.commit()?;
+            return Ok(Start::Busy);
+        }
         tx.commit()?;
         recovery::finish(s, tid, State::Failed)?;
         return Ok(Start::Failed);
@@ -155,7 +201,7 @@ pub async fn advance(app: &Arc<App>, tid: &str) -> Result<bool> {
 pub(super) async fn advance_locked(app: &Arc<App>, tid: &str) -> Result<bool> {
     match start(app, tid)? {
         Start::Started => Ok(true),
-        Start::Idle => Ok(false),
+        Start::Idle | Start::Busy => Ok(false),
         Start::Failed => {
             app.api.send(&app.store,tid,"Couldn’t start the queued reply. It’s still first in /queue. Check /status and retry with /queue resume:True.",false).await?;
             Ok(false)
@@ -319,7 +365,11 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str) -> Result<String> {
     if flush_now && let Some(sender) = sender {
         return flush(app, tid, sender);
     }
-    if matches!(start(app, tid)?, Start::Started) {
+    let outcome = start(app, tid)?;
+    if matches!(outcome, Start::Busy) {
+        return Ok(WAITING.into());
+    }
+    if matches!(outcome, Start::Started) {
         if merged > 1 {
             return Ok(format!(
                 "Started one turn with {merged} queued replies in order."

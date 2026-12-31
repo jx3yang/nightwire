@@ -12,6 +12,7 @@ type Script = Box<
 >;
 
 pub struct MockDiscord {
+    pub session_busy: AtomicBool,
     pub warmups: Mutex<Vec<(PathBuf, nightwire_agent::Access)>>,
     history: Mutex<Option<Value>>,
     pub stalled_edit: Mutex<
@@ -34,6 +35,7 @@ pub struct MockDiscord {
 impl MockDiscord {
     pub fn new(s: &Store) -> Self {
         Self {
+            session_busy: AtomicBool::new(false),
             warmups: Default::default(),
             history: Default::default(),
             stalled_edit: Default::default(),
@@ -1355,6 +1357,40 @@ async fn koji_unsent_followup_runs_after_success_without_resume() -> Result<()> 
         .await;
     ui.idle().await;
     assert_eq!(ui.app.store.queued("100")?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn external_writer_release_resumes_unsent_text_once() -> Result<()> {
+    let ui = Ui::new("codex", "read", None)?;
+    let s = &ui.app.store;
+    s.session("100", "11111111-1111-4111-8111-111111111111")?;
+    ui.mock().session_busy.store(true, Ordering::Release);
+    ui.message("100", "101", "first").await?;
+    assert_eq!(ui.posts()[0].1["content"], queue::WAITING);
+    let resume = json!({"data":{"options":[{"name":"resume","value":true}]}});
+    assert_eq!(
+        queue::handle(&ui.app, &resume, "100").await?,
+        queue::WAITING
+    );
+    ui.message("100", "102", "second").await?;
+    assert!(queue::waiting(s, "100")?);
+    assert_eq!(s.queued("100")?, 2);
+    assert!(!queue::advance(&ui.app, "100").await?);
+    let flush = json!({"data":{"options":[{"name":"flush","value":true}]}});
+    assert_eq!(queue::handle(&ui.app, &flush, "100").await?, queue::WAITING);
+    assert_eq!(s.queued("100")?, 1);
+    assert!(ui.app.live.lock().unwrap().is_empty());
+    ui.mock().session_busy.store(false, Ordering::Release);
+    ui.script(|_, tx| async move {
+        tx.send(Event::Answer("back".into())).unwrap();
+        Ok(())
+    });
+    recovery::scan(&ui.app).await?;
+    ui.idle().await;
+    assert_eq!(s.last("100")?, "back");
+    assert_eq!(s.queued("100")?, 0);
+    assert!(!queue::advance(&ui.app, "100").await?);
     Ok(())
 }
 
