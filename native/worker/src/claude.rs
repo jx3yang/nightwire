@@ -128,61 +128,6 @@ fn uuid() -> Result<String> {
     ))
 }
 
-/// Lives in the Discord process so legacy runners can also report activity.
-/// Count signals, never infer a completed task or expose tool inputs.
-#[derive(Default)]
-pub struct Activity {
-    last_post: std::time::Duration,
-    signals: u64,
-    legacy_announced: bool,
-}
-impl Activity {
-    pub fn observe(&mut self, event: &Event, elapsed: std::time::Duration) -> Option<String> {
-        match event {
-            Event::Commentary(_) | Event::PeerCommentary(..) => {
-                self.last_post = elapsed;
-                self.signals = 0;
-            }
-            Event::Progress(text) => {
-                self.signals += 1;
-                let legacy = text == "Claude is working.";
-                if legacy && !self.legacy_announced {
-                    self.legacy_announced = true;
-                    self.last_post = elapsed;
-                    self.signals = 0;
-                    return Some("Activity report: this turn is still on an older runner. Claude reported activity, but this runner cannot forward its progress text. New turns use the updated integration.".into());
-                }
-                let secs = elapsed.saturating_sub(self.last_post).as_secs();
-                if secs >= 180 {
-                    let n = std::mem::take(&mut self.signals);
-                    self.last_post = elapsed;
-                    let label = match text.as_str() {
-                        "Reading files..."
-                        | "Running a command..."
-                        | "Editing files..."
-                        | "Searching files..."
-                        | "Running a subagent..."
-                        | "Checking the web..."
-                        | "Updating the plan..."
-                        | "Using a tool..."
-                        | "Subagent working..."
-                        | "Subagent reported back."
-                        | "Compacting context..."
-                        | "Writing a response..." => text.as_str(),
-                        _ => "Waiting for the next response.",
-                    };
-                    return Some(format!(
-                        "Activity report: {n} signals in the last {}m. Latest: {label}",
-                        secs / 60
-                    ));
-                }
-            }
-            _ => {}
-        }
-        None
-    }
-}
-
 #[derive(Default)]
 struct Display {
     pending: Vec<String>,
@@ -430,26 +375,6 @@ mod tests {
             cwd: PathBuf::new(),
         }
     }
-    #[test]
-    fn activity_reports_are_bounded_and_reset_after_commentary() {
-        let mut state = Activity::default();
-        let mut observe = |t, evt| state.observe(&evt, std::time::Duration::from_secs(t));
-        let legacy = || Event::Progress("Claude is working.".into());
-        assert!(observe(1, legacy()).unwrap().contains("older runner"));
-        assert!(observe(2, legacy()).is_none());
-        assert!(observe(180, Event::Commentary("update".into())).is_none());
-        assert!(observe(181, legacy()).is_none());
-        let report = observe(360, Event::Progress("private".into())).unwrap();
-        assert!(!report.contains("private"));
-        assert!(report.contains("2 signals"));
-        assert!(observe(361, legacy()).is_none());
-        assert!(
-            observe(540, Event::Progress("Editing files...".into()))
-                .unwrap()
-                .contains("Editing files")
-        );
-    }
-
     #[test]
     fn visible_text_and_tools_only() -> Result<()> {
         let mut display = Display::default();

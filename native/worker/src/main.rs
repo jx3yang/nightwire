@@ -429,7 +429,6 @@ impl App {
         let mut delivered = false;
         let mut pulse = tokio::time::interval(Duration::from_secs(15));
         pulse.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut activity = claude::Activity::default();
         let mut first_text = true;
         let mut first_delta = true;
         let mut pending_ack = None;
@@ -458,11 +457,6 @@ impl App {
                 terminal = true;
             }
             card.touch();
-            let report = if agent == "claude" {
-                activity.observe(&event, start.elapsed())
-            } else {
-                None
-            };
             let mut notify = false;
             let final_answer = matches!(event, Event::Answer(_));
             let update = matches!(event, Event::Commentary(_) | Event::PeerCommentary(..));
@@ -508,15 +502,6 @@ impl App {
                 }
                 Event::Progress(text) => {
                     card.progress(self, tid, &text);
-                    if let Some(report) = report
-                        && self
-                            .api
-                            .send(&self.store, tid, &report, false)
-                            .await
-                            .is_err()
-                    {
-                        log_event("Claude activity delivery failed");
-                    }
                     continue;
                 }
                 Event::Commentary(text) => output::commentary(agent, &text),

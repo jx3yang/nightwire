@@ -1730,3 +1730,34 @@ async fn quota_continuation_reopens_same_session_once() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn claude_progress_only_edits_the_card() -> Result<()> {
+    let ui = Ui::new("claude", "read", None)?;
+    ui.script(|_, tx| async move {
+        for text in [
+            "Claude is working.",
+            "Reading files...",
+            "Writing a response...",
+        ] {
+            tx.send(Event::Progress(text.into())).unwrap();
+        }
+        tx.send(Event::Commentary("Checking tests.".into()))
+            .unwrap();
+        tx.send(Event::Answer("Done.".into())).unwrap();
+        Ok(())
+    });
+    ui.start()?;
+    ui.idle().await;
+    let posts = ui.posts();
+    let messages: Vec<_> = posts
+        .iter()
+        .filter(|(route, _)| route == POST)
+        .map(|(_, p)| p["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(messages.len(), 3);
+    assert!(messages[0].contains("Working"));
+    assert!(messages[1].contains("Checking tests."));
+    assert!(messages[2].contains("Done."));
+    Ok(())
+}
