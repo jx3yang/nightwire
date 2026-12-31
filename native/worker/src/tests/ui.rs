@@ -1790,7 +1790,7 @@ async fn external_transcripts_only_mirror_new_visible_messages_once() -> Result<
         fs::write(&file, &data)?;
         poll().await?;
         assert!(ui.posts().is_empty());
-        data.push_str(&line(true, "question"));
+        data.push_str(&line(true, "question\r\n\r\nmore"));
         data.push_str(&format!("{}\n",json!({"type":"user","isSidechain":false,"sessionId":sid,"message":{"role":"user","content":[{"type":"tool_result","content":"private"}]}})));
         data.push_str(&format!(
             "{}\n",
@@ -1805,13 +1805,14 @@ async fn external_transcripts_only_mirror_new_visible_messages_once() -> Result<
         poll().await?;
         let posts = ui.posts();
         assert_eq!(posts.len(), 2);
-        assert!(
-            posts[0].1["content"]
-                .as_str()
-                .unwrap()
-                .ends_with("question")
+        assert_eq!(
+            posts[0].1["content"],
+            "**You / External session**\n> question\n> \n> more"
         );
-        assert!(posts[1].1["content"].as_str().unwrap().ends_with("answer"));
+        assert_eq!(
+            posts[1].1["content"],
+            format!("**{} / External session**\nanswer", card::label(agent))
+        );
         assert_eq!(posts[1].1["flags"], 4100);
         assert!(app.live.lock().unwrap().is_empty());
         recovery::starting(&app.store, "100")?;

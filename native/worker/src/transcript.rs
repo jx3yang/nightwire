@@ -231,6 +231,42 @@ fn advance(app: &App, link: &mut Link, to: u64) -> Result<bool> {
     Ok(changed == 1)
 }
 
+fn quoted_prompt(text: &str) -> Vec<String> {
+    let mut part = String::from("**You / External session**\n> ");
+    let mut units = part.encode_utf16().count();
+    let mut parts = Vec::new();
+    // Keep every continuation quoted, even when a single line spans messages.
+    for c in text.replace("\r\n", "\n").chars() {
+        let width = if c == '\n' { 3 } else { c.len_utf16() };
+        if units + width > 1996 {
+            parts.push(part);
+            part = String::from("> ");
+            units = 2;
+            if c == '\n' {
+                continue;
+            }
+        }
+        if c == '\n' {
+            part.push_str("\n> ");
+        } else {
+            part.push(c);
+        }
+        units += width;
+    }
+    parts.push(part);
+    parts
+}
+
+#[test]
+fn long_prompts_stay_quoted_across_discord_messages() {
+    let text = "🌙".repeat(2100);
+    let parts = quoted_prompt(&text);
+    assert_eq!(parts.len(), 3);
+    assert!(parts.iter().all(|p| p.encode_utf16().count() <= 1996));
+    assert!(parts[1..].iter().all(|p| p.starts_with("> ")));
+    assert_eq!(parts.concat().matches('🌙').count(), 2100);
+}
+
 pub(super) async fn deliver(app: &App, mut link: Link, batch: Batch) -> Result<()> {
     for (end, user, text) in batch.entries {
         let _guard = app.launches.try_read()?;
@@ -238,17 +274,19 @@ pub(super) async fn deliver(app: &App, mut link: Link, batch: Batch) -> Result<(
             return Ok(());
         }
         app.api.check(&app.store, &link.tid).await?;
-        let label = if user {
-            "You"
-        } else {
-            card::label(&link.agent)
-        };
-        let body = format!("**{label} / External session**\n{text}");
         // Claim before sending. Never feed the mirrored prompt into submit().
         if !advance(app, &mut link, end)? {
             return Ok(());
         }
-        app.api.send(&app.store, &link.tid, &body, false).await?;
+        if user {
+            for part in quoted_prompt(&text) {
+                app.api.send(&app.store, &link.tid, &part, false).await?;
+            }
+        } else {
+            let label = card::label(&link.agent);
+            let body = format!("**{label} / External session**\n{text}");
+            app.api.send(&app.store, &link.tid, &body, false).await?;
+        }
     }
     if link.offset != Some(batch.end) {
         advance(app, &mut link, batch.end)?;

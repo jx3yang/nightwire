@@ -82,7 +82,7 @@ Use `/usage hourly:True` in the private channel to get hourly usage and system h
 
 ### Continue a linked session outside Discord
 
-When you continue the same Codex or Claude session in another local client, Nightwire checks its transcript about every five seconds while the thread is idle. It posts new prompts as **You / External session** and visible assistant text as **Codex / External session** or **Claude / External session**. These are silent Discord messages. Nightwire never submits them to the agent. Anyone with access to the thread can see that text.
+When you continue the same Codex or Claude session in another local client, Nightwire checks its transcript about every five seconds while the thread is idle. It posts new prompts as Discord block quotes under **You / External session** and visible assistant text as **Codex / External session** or **Claude / External session**. These are silent Discord messages. Nightwire never submits them to the agent. Anyone with access to the thread can see that text.
 
 Sync starts at the end of an existing log and stores a read position across restarts. It skips prior history, tool events, private reasoning and attachment data. During a Nightwire turn the runner owns delivery. The next idle check establishes a fresh position to avoid echoes. Changes made before that check can be skipped. Unavailable logs are checked again after five minutes. An interrupted Discord send is not replayed automatically.
 
