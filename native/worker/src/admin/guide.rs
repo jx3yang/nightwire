@@ -3,7 +3,7 @@ const TOPICS: &[(&str, &str, &str, &str, &str)] = &[
         r#"status"#,
         r#"Session status and context"#,
         r#"status context usage tune"#,
-        r#"notify pings statusline model effort tokens window limits quota pace weekly hourly billing api credits renewal"#,
+        r#"notify pings statusline model effort tokens window limits quota autoresume pace weekly hourly billing api credits renewal"#,
         r#"In a **task thread**, use `/status` for the closest thing to a terminal status line. It shows the agent, permissions, activity, configured model and effort, plus a compact context meter.
 
 `/context` shows the last recorded model when available, token counts, context used and free, and session totals. A session total includes repeated context and can exceed the window. Estimates can lag during a turn or after compaction. In the **private parent**, use `/context page:2` to browse five linked threads per page.
@@ -12,7 +12,9 @@ Final answers mention you once by default. Use `/tune notify:False` to mute this
 
 In an idle thread, choose the model first in `/tune`. Claude suggests models and efforts from its local catalog. Codex suggests efforts from its local model list, including `persistent` when supported. Try `/tune model:gpt-6.3-astra effort:persistent`. Use `effort:default` or `model:default` to clear an override. Switching models clears an incompatible effort.
 
-`/usage` shows live Codex limits and the latest Claude Code quota snapshot, with reset times and weekly pacing. Check the snapshot age for Claude. `/usage hourly:True` posts usage and system health in the private parent. Use `hourly:False` to turn them off.
+`/usage` shows live Codex limits and the latest Claude Code quota snapshot, with reset times and weekly pacing. Claude reads the shared status line snapshot. Check its age. `/usage hourly:True` posts usage and system health in the private parent. Use `hourly:False` to turn them off.
+
+In a solo Claude or Codex thread, send !autoresume on to continue after a confirmed five-hour reset. Use !autoresume for status or !autoresume off to cancel. Normal permissions apply. A continuation consumes quota.
 
 For API credits, check [Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants) and enter the **remaining** USD amount and renewal date with `/usage api_balance:42.50 renews:2027-01-15` (example). The hourly report shows the timestamped snapshot or an estimate if a local Costs credential is configured. Refresh after renewal. `/usage clear_api:True` removes it. Never paste keys here."#,
     ),

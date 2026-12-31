@@ -125,7 +125,7 @@ async fn collect(
                     let _ = tx.send(Event::PeerCommentary(agent.into(), text));
                 }
                 Event::Answer(body) => answer = Some(body),
-                Event::Stopped => {}
+                Event::Stopped | Event::FiveHourLimit(_) => {}
                 e => {
                     let _ = tx.send(e);
                 }

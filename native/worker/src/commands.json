@@ -404,6 +404,12 @@
       },
       {
         "type": 5,
+        "name": "autoresume",
+        "description": "Resume this solo session after a confirmed five-hour limit. Set separately.",
+        "required": false
+      },
+      {
+        "type": 5,
         "name": "notify",
         "description": "True mentions you on completion, failure and decisions. False mutes mentions.",
         "required": false

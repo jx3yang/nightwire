@@ -316,7 +316,16 @@ impl Display {
     }
 }
 
+fn rejected_window(v: &Value) -> Option<u64> {
+    let info = &v["rate_limit_info"];
+    if info["status"] != "rejected" || info["rateLimitType"] != "five_hour" {
+        return None;
+    }
+    info["resetsAt"].as_u64()
+}
+
 async fn stream(pipe: &mut Pipe, mut current: Option<String>) -> Result<()> {
+    let mut reset = None;
     let mut display = Display::default();
     let mut pending = HashMap::<String, Receipt>::new();
     // Claude may return a result before it starts a follow-up received
@@ -374,7 +383,12 @@ async fn stream(pipe: &mut Pipe, mut current: Option<String>) -> Result<()> {
                     r.recorded=Some(crate::epoch() as u64);
                     pipe.emit(Event::Steered(r))?;
                 }
+                if v["type"]=="rate_limit_event"{reset=rejected_window(&v);}
                 if v["type"]=="result"{
+                    if v["is_error"]==true && let Some(at)=reset.filter(|t|*t>crate::epoch() as u64 && *t<=crate::epoch() as u64+18300){
+                        return pipe.emit(Event::FiveHourLimit(at))
+                    }
+                    reset=None;
                     ensure!(v["subtype"]=="success" && v["is_error"]!=true);
                     let text=v["result"].as_str().context("missing result")?;
                     display.pending.clear();
@@ -564,6 +578,16 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn only_rejected_five_hour_windows_trigger_resume() {
+        let event = |status: &str, kind: &str| json!({"rate_limit_info":{"status":status,"rateLimitType":kind,"resetsAt":123}});
+        assert_eq!(rejected_window(&event("rejected", "five_hour")), Some(123));
+        assert_eq!(
+            rejected_window(&event("allowed_warning", "five_hour")),
+            None
+        );
+        assert_eq!(rejected_window(&event("rejected", "seven_day")), None);
+    }
     #[test]
     fn cli_policy() {
         let mut r = req();

@@ -354,7 +354,7 @@ pub(crate) async fn tick(app: &Arc<App>) -> Result<()> {
         .db()?
         .prepare(
             "SELECT t.id,1 FROM threads t JOIN schedules s ON t.id=s.tid
-            WHERE t.owner=?1 AND t.writable=0 AND s.due<=?2
+            WHERE t.owner=?1 AND t.writable=0 AND s.due<=?2 AND NOT EXISTS(SELECT 1 FROM quota_resume q WHERE q.tid=t.id AND q.due IS NOT NULL)
             UNION ALL SELECT t.id,0 FROM threads t LEFT JOIN thread_keepalive k ON t.id=k.tid
             WHERE t.owner=?1 AND coalesce(k.enabled,1)=1 AND coalesce(k.next_due,0)<=?2",
         )?
@@ -375,6 +375,9 @@ pub(crate) async fn tick(app: &Arc<App>) -> Result<()> {
 
 pub async fn watch(app: Arc<App>) {
     loop {
+        if !app.draining.load(Ordering::Acquire) && crate::quota::tick(&app).await.is_err() {
+            crate::log_event("Quota resume check deferred");
+        }
         if !app.draining.load(Ordering::Acquire) && tick(&app).await.is_err() {
             crate::log_event("Schedule check deferred");
         }

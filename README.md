@@ -80,6 +80,24 @@ Use the parent channel to start or find sessions. Use the task thread for follow
 
 Use `/usage hourly:True` in the private channel to get hourly usage and system health. The same `/usage` report shows live Codex limits and the latest local Claude Code quota snapshot. Claude Code controls when the snapshot refreshes. Nightwire shows its age, marks snapshots at least an hour old as stale, and omits expired windows. Weekly pace is calculated at the time of the snapshot. No Claude prompt or extra credentials are required.
 
+### Claude subscription limits
+
+Nightwire watches %LOCALAPPDATA%\RealityMarble\claude-limits.json for changes and polls every 30 seconds. The status line supplies the five-hour and weekly windows. Discord shows local reset times and the age of the file. Expired or missing windows are omitted. If you already use Reality Marble's exporter, no setup is needed.
+
+For standalone Windows installations, run the following once from the repo in PowerShell, then start an interactive Claude Code session.
+
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\setup-claude-usage.ps1
+~~~
+
+The installer adds a small filter to your Claude status line. If a command already exists, the filter forwards the original JSON on stdin to that command and leaves its output in place. Only percentages and Unix reset times go into the shared file. Without an interactive status line refresh, the reading ages even while headless sessions run. Reading limits makes no additional model requests.
+
+### Continue after a five-hour limit
+
+In a solo Claude or Codex thread, send !autoresume on before you hit the limit. Send !autoresume to check the setting or !autoresume off to disable it and cancel pending work. The equivalent slash option is /tune autoresume:True or False after refreshing command registration. It defaults to off.
+
+Nightwire waits for a provider-reported five-hour rejection and reset time. An exhausted status line alone never starts work. The scheduler checks every 30 seconds while Nightwire is online and catches up after sleep. It claims the continuation once for the same saved session and asks the agent to check what finished before continuing. This uses normal subscription quota and the thread's current permissions, including any approval prompt. Starting another turn or using /stop cancels a pending continuation. Resetting or switching sessions clears the setting. Weekly limits, generic failures and missing reset times do not trigger automatic work.
+
 ### Claude Code in Discord
 
 Start with `/ask agent:claude`. In an idle thread, /tune suggests Claude models and their supported effort levels from the local Claude Code catalog. The card starts with the selected settings or cached defaults and updates when Claude reports settings. /context shows the most recent saved token count, estimated percentage of the catalog input limit, and reported effort when available.

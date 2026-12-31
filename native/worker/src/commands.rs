@@ -247,6 +247,7 @@ fn release_session(
         }
     }
     for table in [
+        "quota_resume",
         "schedules",
         "undelivered",
         "staged_files",
@@ -511,6 +512,14 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str, cmd: &str) -> Result<S
             ));
         }
         _ => {}
+    }
+    if cmd == "tune"
+        && let Some(on) = option(v, "autoresume").as_bool()
+    {
+        if v["data"]["options"].as_array().is_some_and(|a| a.len() > 1) {
+            return Ok("Set autoresume separately from the other settings.".into());
+        }
+        return crate::quota::setting(s, tid, Some(on));
     }
     let agent = s.agent(tid)?;
     let catalog = if cmd == "tune" {

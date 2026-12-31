@@ -63,6 +63,7 @@ pub enum Event {
     Steered(Receipt),
     /// Definitely unsent or rejected input. Ambiguous delivery must never be replayed.
     SteerFailed(String),
+    FiveHourLimit(u64),
     Answer(String),
     Stopped,
 }
@@ -132,6 +133,22 @@ impl Receipt {
         self.accepted = Some(stamp());
         Event::Steered(self)
     }
+}
+fn exhausted_five_hour(limits: &Value) -> Option<u64> {
+    ["primary", "secondary"]
+        .into_iter()
+        .map(|k| &limits[k])
+        .find(|w| {
+            w["windowDurationMins"] == 300 && w["usedPercent"].as_f64().is_some_and(|n| n >= 100.)
+        })
+        .and_then(|w| w["resetsAt"].as_u64())
+}
+#[test]
+fn quota_window_must_be_exhausted_and_five_hours() {
+    let mut data = json!({"primary":{"windowDurationMins":300,"usedPercent":99,"resetsAt":123},"secondary":{"windowDurationMins":10080,"usedPercent":100,"resetsAt":456}});
+    assert_eq!(exhausted_five_hour(&data), None);
+    data["primary"]["usedPercent"] = json!(100);
+    assert_eq!(exhausted_five_hour(&data), Some(123));
 }
 fn stamp() -> u64 {
     std::time::SystemTime::now()
@@ -607,6 +624,7 @@ async fn converse(
     let mut next = if initialized { 2 } else { 1 };
     let mut sid = String::new();
     let mut turn = String::new();
+    let mut five_hour = None;
     let mut answer = String::new();
     let mut streaming_text = false;
     let mut pending: Option<(String, Vec<PathBuf>, String)> = None;
@@ -692,6 +710,12 @@ async fn converse(
         let msg: Value = serde_json::from_str(&line).map_err(|_| PROTOCOL)?;
         let method = msg["method"].as_str().unwrap_or_default();
         let p = &msg["params"];
+        if method == "account/rateLimits/updated" {
+            let limits = &p["rateLimits"];
+            if limits["limitId"].is_null() || limits["limitId"] == "codex" {
+                five_hour = exhausted_five_hour(limits);
+            }
+        }
         if let Some(id) = msg.get("id") {
             if !method.is_empty() {
                 match method {
@@ -826,6 +850,12 @@ async fn converse(
                     answer
                 })),
                 Some("interrupted") => Ok(Event::Stopped),
+                Some("failed")
+                    if p["turn"]["error"]["codexErrorInfo"] == "usageLimitExceeded"
+                        && five_hour.is_some_and(|t| t > stamp() && t <= stamp() + 18300) =>
+                {
+                    Ok(Event::FiveHourLimit(five_hour.unwrap_or_default()))
+                }
                 _ => Err("Codex turn failed. Check the session before retrying.".into()),
             };
         }

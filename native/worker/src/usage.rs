@@ -28,110 +28,82 @@ pub async fn report() -> String {
     report
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Snapshot {
+    at: u64,
+    windows: [Option<(f64, u64)>; 2],
+}
+const WINDOWS: [(&str, &str, u64); 2] =
+    [("five_hour", "5h", 18000), ("seven_day", "Weekly", 604800)];
+
+impl Snapshot {
+    fn parse(bytes: &[u8], at: u64) -> Option<Self> {
+        if bytes.len() > 2048 || at == 0 {
+            return None;
+        }
+        let data: Value = serde_json::from_slice(bytes).ok()?;
+        let windows = WINDOWS.map(|(key, _, seconds)| {
+            let v = &data["rate_limits"][key];
+            let used = v["used_percentage"].as_f64()?;
+            let reset = v["resets_at"].as_u64()?;
+            ((0.0..=100.).contains(&used) && reset > at && reset - at <= seconds + 300)
+                .then_some((used, reset))
+        });
+        Some(Self { at, windows })
+    }
+    fn render(&self, now: u64) -> Option<String> {
+        let at = self.at;
+        if at > now {
+            return None;
+        }
+        let mut lines = vec![];
+        for ((key, label, seconds), window) in WINDOWS.into_iter().zip(self.windows) {
+            let Some((used, reset)) = window.filter(|(_, t)| *t > now) else {
+                continue;
+            };
+            lines.push(window_line(label, used, Some(reset)));
+            if key == "seven_day" && reset - at <= seconds {
+                lines.push(pace(used, reset - at));
+            }
+        }
+        if lines.is_empty() {
+            return None;
+        }
+        let age = if now - at >= 3600 {
+            "stale snapshot"
+        } else {
+            "snapshot"
+        };
+        Some(format!(
+            "**Claude Code** - {age} <t:{at}:R>\n{}",
+            lines.join("\n")
+        ))
+    }
+}
+
+mod shared;
+pub fn watch_claude() {
+    shared::start();
+}
+
 #[cfg(not(test))]
 async fn claude_section(now: u64) -> Option<String> {
-    let home = std::path::PathBuf::from(std::env::var_os("USERPROFILE")?);
-    let bytes = match tokio::fs::read(home.join(".claude.json")).await {
-        Ok(bytes) => bytes,
-        Err(_) if !crate::claude::installed() => return None,
-        Err(_) => vec![],
-    };
-    Some(format_claude(&bytes, now).unwrap_or_else(|| {
-        "**Claude Code** - No current quota snapshot. Check /usage in Claude Code.".into()
+    let snapshot = shared::current();
+    if snapshot.is_none() && !crate::claude::installed() {
+        return None;
+    }
+    Some(snapshot.and_then(|s| s.render(now)).unwrap_or_else(|| {
+        "**Claude Code** - No current limits. Check the Claude Code status line.".into()
     }))
 }
 
 #[cfg(test)]
 async fn claude_section(now: u64) -> Option<String> {
-    let data = serde_json::json!({"oauthAccount":{"accountUuid":"test"},"cachedUsageUtilization":{
-        "accountUuid":"test","fetchedAtMs":now*1000,"utilization":{"five_hour":{"utilization":12}}
-    }});
-    format_claude(&serde_json::to_vec(&data).ok()?, now)
-}
-
-// Only read the account match and usage snapshot. Never forward raw cache fields.
-fn format_claude(bytes: &[u8], now: u64) -> Option<String> {
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Profile {
-        oauth_account: Account,
-        cached_usage_utilization: Snapshot,
+    Snapshot {
+        at: now,
+        windows: [Some((12., now + 1800)), None],
     }
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Account {
-        account_uuid: String,
-    }
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Snapshot {
-        account_uuid: String,
-        fetched_at_ms: u64,
-        utilization: Value,
-    }
-    let profile: Profile = serde_json::from_slice(bytes).ok()?;
-    let cache = profile.cached_usage_utilization;
-    let at = cache.fetched_at_ms / 1000;
-    if cache.account_uuid.is_empty()
-        || cache.account_uuid != profile.oauth_account.account_uuid
-        || at == 0
-        || at > now
-    {
-        return None;
-    }
-    let mut lines = vec![];
-    for (key, label, seconds) in [
-        ("five_hour", "5h", 18000),
-        ("seven_day", "Weekly", 604800),
-        ("seven_day_sonnet", "Sonnet weekly", 604800),
-        ("seven_day_opus", "Opus weekly", 604800),
-    ] {
-        let w = &cache.utilization[key];
-        let Some(used) = w["utilization"]
-            .as_f64()
-            .filter(|n| (0.0..=100.0).contains(n))
-        else {
-            continue;
-        };
-        let reset = if w["resets_at"].is_null() {
-            if now - at >= seconds {
-                continue;
-            }
-            None
-        } else {
-            let Some(t) = w["resets_at"]
-                .as_str()
-                .and_then(|s| {
-                    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
-                        .ok()
-                })
-                .and_then(|dt| u64::try_from(dt.unix_timestamp()).ok())
-                .filter(|t| *t > now)
-            else {
-                continue;
-            };
-            Some(t)
-        };
-        lines.push(window_line(label, used, reset));
-        if key == "seven_day"
-            && let Some(t) = reset
-            && t - at <= seconds
-        {
-            lines.push(pace(used, t - at));
-        }
-    }
-    if lines.is_empty() {
-        return None;
-    }
-    let age = if now - at >= 3600 {
-        "stale snapshot"
-    } else {
-        "snapshot"
-    };
-    Some(format!(
-        "**Claude Code** - {age} <t:{at}:R>\n{}",
-        lines.join("\n")
-    ))
+    .render(now)
 }
 
 fn pace(used: f64, seconds: u64) -> String {
@@ -225,35 +197,35 @@ mod tests {
     use serde_json::json;
     #[test]
     fn claude_uses_snapshot_time_and_ignores_expired_or_unrelated_limits() {
-        let mut data = json!({"oauthAccount":{"accountUuid":"private"},
-        "cachedUsageUtilization":{"accountUuid":"private","fetchedAtMs":1735689600000u64,
-          "utilization":{
-            "five_hour":{"utilization":12.5,"resets_at":"2025-01-01T05:00:00Z"},
-            "seven_day":{"utilization":60,"resets_at":"2025-01-04T12:00:00+00:00"},
-            "seven_day_opus":{"utilization":101},
-            "seven_day_sonnet":{"utilization":30,"resets_at":"invalid"}
-          }}});
-        let render = |v: &Value, now| format_claude(&serde_json::to_vec(v).unwrap(), now);
-        let at = 1735689600;
+        let at = 1735689600u64;
+        let mut data = json!({"other":"private","rate_limits":{
+            "five_hour":{"used_percentage":12.5,"resets_at":at+18000},
+            "seven_day":{"used_percentage":60,"resets_at":at+302400}
+        }});
+        let render =
+            |v: &Value, now| Snapshot::parse(&serde_json::to_vec(v).unwrap(), at)?.render(now);
         let report = render(&data, at + 3600).unwrap();
+        assert_eq!(report.lines().count(), 5);
         for part in [
             "stale snapshot",
             "87.5% left",
             "40% left",
             "10.0 points over pace",
             "<t:1735707600:R>",
+            "<t:1735707600:f>",
+            "<t:1735689600:R>",
         ] {
             assert!(report.contains(part), "{report}");
         }
-        for part in ["private", "Sonnet", "Opus"] {
-            assert!(!report.contains(part));
-        }
+        assert!(!report.contains("private"));
         assert!(!render(&data, at + 18000).unwrap().contains("87.5%"));
         assert!(render(&data, at + 604800).is_none());
         assert!(render(&data, at - 1).is_none());
-        data["oauthAccount"]["accountUuid"] = json!("changed");
+        data["rate_limits"]["five_hour"]["used_percentage"] = json!(101);
+        assert!(render(&data, at).unwrap().contains("40% left"));
+        data["rate_limits"]["seven_day"]["resets_at"] = json!(at * 1000);
         assert!(render(&data, at).is_none());
-        assert!(format_claude(b"partial", at).is_none());
+        assert!(Snapshot::parse(b"partial", at).is_none());
     }
     #[test]
     fn live_windows_and_weekly_target() {

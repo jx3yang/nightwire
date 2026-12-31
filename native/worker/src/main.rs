@@ -12,6 +12,7 @@ mod output;
 mod phone;
 mod providers;
 mod queue;
+mod quota;
 mod recovery;
 mod runner;
 mod runner_pool;
@@ -225,6 +226,15 @@ impl App {
                 !history::occupied(&settings.agent, id),
                 "Agent session busy"
             );
+        }
+        if scheduled {
+            ensure!(!self.store.db()?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM quota_resume WHERE tid=? AND due IS NOT NULL)",
+                [&tid],
+                |r| r.get::<_, bool>(0)
+            )?);
+        } else {
+            quota::cancel(&self.store, &tid)?;
         }
         req.images = paths;
         let (tx, rx) = mpsc::unbounded_channel();
@@ -440,7 +450,10 @@ impl App {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             pending_ack = Some(_gate);
-            if matches!(event, Event::Stopped | Event::Answer(_)) {
+            if matches!(
+                event,
+                Event::Stopped | Event::Answer(_) | Event::FiveHourLimit(_)
+            ) {
                 self.runners.finishing(tid);
                 terminal = true;
             }
@@ -541,6 +554,19 @@ impl App {
                 Event::SteerFailed(prompt) => {
                     queue::unsent(&self.store, tid, &prompt)?;
                     "Follow-up queued. It will run automatically after this turn succeeds.".into()
+                }
+                Event::FiveHourLimit(reset) => {
+                    let armed = !ship && quota::arm(&self.store, tid, reset, epoch())?;
+                    card.finish(self, tid, State::Failed).await;
+                    if armed {
+                        format!(
+                            "Five-hour limit reached. Automatic continuation scheduled for <t:{reset}:f>. Use !autoresume off to cancel."
+                        )
+                    } else {
+                        format!(
+                            "Five-hour limit reached. Resets <t:{reset}:f>. No continuation scheduled. Use !autoresume on for future solo turns."
+                        )
+                    }
                 }
                 Event::Stopped => {
                     card.finish(self, tid, State::Stopped).await;
@@ -1043,6 +1069,7 @@ async fn serve(config: PathBuf) -> Result<()> {
     let api = connect(&config, &s).await?;
     let token = api.token.clone();
     s.init()?;
+    usage::watch_claude();
     let app = Arc::new(App {
         runners: Default::default(),
         warmup: health::monitor(s.file.clone()),

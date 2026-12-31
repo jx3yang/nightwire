@@ -54,9 +54,11 @@ pub fn request_stop(app: &App, tid: &str, card: Option<&str>) -> Result<bool> {
     app.store
         .db()?
         .execute("DELETE FROM backlog WHERE tid=?", [tid])?;
+    let cancelled = crate::quota::cancel(&app.store, tid)?;
     Ok(live
         .get(tid)
-        .is_some_and(|tx| tx.send(Command::Stop).is_ok()))
+        .is_some_and(|tx| tx.send(Command::Stop).is_ok())
+        || cancelled)
 }
 pub async fn stop(app: &App, tid: &str) -> Result<bool> {
     let sent = request_stop(app, tid, None)?;
@@ -78,6 +80,7 @@ pub async fn close(app: &App, tid: &str) -> Result<String> {
     );
     for table in [
         "backlog",
+        "quota_resume",
         "schedules",
         "peers",
         "prefs",

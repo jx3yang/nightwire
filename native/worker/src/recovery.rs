@@ -451,6 +451,17 @@ async fn accept(
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
+    if command == "!autoresume" && files.is_none() {
+        let reply = match prompt.to_ascii_lowercase().as_str() {
+            "!autoresume on" => crate::quota::setting(s, tid, Some(true))?,
+            "!autoresume off" => crate::quota::setting(s, tid, Some(false))?,
+            "!autoresume" => crate::quota::setting(s, tid, None)?,
+            _ => "Use !autoresume on, !autoresume off, or !autoresume for status.".into(),
+        };
+        claim(s, tid, mid, None, false)?;
+        app.api.send(s, tid, &reply, false).await?;
+        return Ok(false);
+    }
     let send = command == "!send";
     let add = command == "!add";
     let pending = recovered && !live && s.queued(tid)? > 0;

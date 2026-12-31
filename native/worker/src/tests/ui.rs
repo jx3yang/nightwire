@@ -1689,3 +1689,44 @@ async fn html_next_to_video_gets_open_controls() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn quota_continuation_reopens_same_session_once() -> Result<()> {
+    let ui = Ui::new("claude", "read", None)?;
+    let app = &ui.app;
+    let sid = "11111111-1111-4111-8111-111111111111";
+    ui.message("100", "110", "!autoresume on").await?;
+    assert!(quota::setting(&app.store, "100", None)?.contains("is on"));
+    ui.script(move |_, tx| async move {
+        tx.send(Event::Session(sid.into())).unwrap();
+        tx.send(Event::FiveHourLimit(epoch() as u64 + 600)).unwrap();
+        Ok(())
+    });
+    ui.start()?;
+    ui.idle().await;
+    assert!(quota::setting(&app.store, "100", None)?.contains("Waiting until"));
+    quota::tick(app).await?;
+    assert!(quota::setting(&app.store, "100", None)?.contains("Waiting until"));
+    app.store.db()?.execute(
+        "UPDATE quota_resume SET due=unixepoch()-1 WHERE tid='100'",
+        [],
+    )?;
+    ui.script(|_, tx| async move {
+        tx.send(Event::Answer("continued".into())).unwrap();
+        Ok(())
+    });
+    quota::tick(app).await?;
+    ui.idle().await;
+    quota::tick(app).await?;
+    assert_eq!(app.store.last("100")?, "continued");
+    assert_eq!(
+        ui.posts()
+            .iter()
+            .filter(|(_, p)| p["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("Resuming this session")))
+            .count(),
+        1
+    );
+    Ok(())
+}

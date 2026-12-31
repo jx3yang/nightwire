@@ -1,6 +1,6 @@
 use super::*;
 use rusqlite::Connection;
-fn fixture() -> (tempfile::TempDir, Store) {
+pub(crate) fn fixture() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let cfg = dir.path().join("config.toml");
     fs::write(
