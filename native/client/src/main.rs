@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 //! One Win32 message loop, one I/O thread, no embedded browser.
+mod settings;
 mod view;
 use anyhow::{Result, ensure};
 use nightwire_mesh::{config, request};
@@ -19,6 +20,8 @@ struct Draft {
     retry: Option<String>,
 }
 struct Client {
+    settings: settings::Settings,
+    catalog: Value,
     ui: View,
     tx: mpsc::Sender<Job>,
     target: Target,
@@ -41,7 +44,9 @@ fn chat(v: &Value) -> String {
     out.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 fn controls(ui: &View, locked: bool) {
-    for id in [MACHINE, SESSIONS, INPUT, SEND, REFRESH, STOP] {
+    for id in [
+        MACHINE, SESSIONS, INPUT, SEND, REFRESH, STOP, AGENT, MODEL, EFFORT,
+    ] {
         ui.enable(id, !locked);
     }
 }
@@ -72,6 +77,7 @@ impl Client {
                 draft.retry = None;
             }
         }
+        self.ui.empty(new.1.starts_with("new:") || new.1.is_empty());
         self.target = new;
         self.ui
             .text(INPUT, self.drafts.get(&self.target).map_or("", |d| &d.text));
@@ -80,13 +86,50 @@ impl Client {
         self.ui.text(TITLE, "Loading…");
         self.answer.clear();
     }
+    fn render_settings(&self) {
+        for id in [AGENT, MODEL, EFFORT] {
+            self.ui.text(id, &self.settings.label(id));
+            self.ui.enable(
+                id,
+                !self.target.1.is_empty() && self.settings.options(id).len() > 1,
+            );
+        }
+    }
+    fn sync_settings(&mut self) {
+        if let Some(row) = self
+            .sessions
+            .iter()
+            .find(|s| field(s, "id") == self.target.1)
+        {
+            self.settings.update(self.target.0, row, &self.catalog);
+            self.render_settings();
+        }
+    }
     fn click(&mut self, id: usize) {
         if self.writing {
             return;
         }
         match id {
+            NEW_SESSION
+                if self
+                    .sessions
+                    .first()
+                    .is_some_and(|s| field(s, "id").starts_with("new:")) =>
+            {
+                self.ui.first_session();
+                self.click(SESSIONS);
+            }
+            AGENT | MODEL | EFFORT => {
+                let options = self.settings.options(id);
+                if let Some(i) = self.ui.menu(id, &options, self.settings.selected(id)) {
+                    self.settings.choose(id, i);
+                    self.render_settings();
+                    self.ui.text(STATUS, "Selections apply on the next turn.");
+                    self.ui.focus_input();
+                }
+            }
             MACHINE => {
-                let idx = self.ui.selected(MACHINE);
+                let idx = self.ui.choose_machine();
                 if idx == usize::MAX || idx == self.target.0 {
                     return;
                 }
@@ -99,6 +142,7 @@ impl Client {
             SESSIONS => {
                 if let Some(s) = self.sessions.get(self.ui.selected(SESSIONS)) {
                     self.select((self.target.0, field(s, "id").to_owned()));
+                    self.sync_settings();
                     self.refresh();
                 }
             }
@@ -132,6 +176,9 @@ impl Client {
                     }
                     body = json!({"op":"send","prompt":draft.text,"id":self.target.1,"request_id":draft.retry});
                 }
+                if id == SEND {
+                    self.settings.apply(&mut body);
+                }
                 self.writing = true;
                 controls(&self.ui, true);
                 self.ui.text(STATUS, "Contacting machine…");
@@ -145,6 +192,8 @@ impl Client {
         if op == "send" || op == "stop" {
             self.writing = false;
             controls(&self.ui, false);
+            self.render_settings();
+            self.ui.focus_input();
             let status = result.as_ref().map_or("", |v| field(v, "status"));
             let label = match status {
                 "accepted" | "started" | "held" | "queued" | "duplicate" if op == "send" => {
@@ -192,7 +241,20 @@ impl Client {
         if op == "list" {
             self.ui
                 .text(HEALTH, &field(&v, "health").replace('\n', "    "));
-            let rows = v["sessions"].as_array().cloned().unwrap_or_default();
+            let mut rows = v["sessions"].as_array().cloned().unwrap_or_default();
+            self.catalog = v["catalog"].clone();
+            let mut starter = false;
+            rows.retain_mut(|s| {
+                if !field(s, "id").starts_with("new:") {
+                    return true;
+                }
+                if starter {
+                    return false;
+                }
+                starter = true;
+                *s = json!({"id":"new:codex","name":"New session","agent":"codex","state":"New"});
+                true
+            });
             let idx = rows
                 .iter()
                 .position(|s| field(s, "id") == self.target.1)
@@ -200,7 +262,13 @@ impl Client {
             if self.sessions != rows || self.ui.selected(SESSIONS) != idx {
                 let labels = rows
                     .iter()
-                    .map(|s| format!("{}   ·   {}", field(s, "agent"), field(s, "name")))
+                    .map(|s| {
+                        if field(s, "id").starts_with("new:") {
+                            "new   ·   New session".to_owned()
+                        } else {
+                            format!("{}   ·   {}", field(s, "agent"), field(s, "name"))
+                        }
+                    })
                     .collect::<Vec<_>>();
                 self.ui.options(SESSIONS, &labels, idx);
             }
@@ -213,12 +281,9 @@ impl Client {
             let id = field(row, "id").to_owned();
             let title = field(row, "name").to_owned();
             self.select((self.target.0, id));
+            self.sync_settings();
             self.ui.text(TITLE, &title);
             if self.target.1.starts_with("new:") {
-                self.ui.text(
-                    CHAT,
-                    "Write a prompt below to start a session on this machine.",
-                );
                 self.ui.timer(12000);
             } else {
                 self.reading = true;
@@ -277,6 +342,8 @@ fn run() -> Result<()> {
         }
     })?;
     let mut client = Client {
+        settings: Default::default(),
+        catalog: Value::Null,
         ui,
         tx,
         target: (0, String::new()),
@@ -318,6 +385,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         ui.options(MACHINE, &["alpha".into(), "beta".into()], 0);
         let mut c = Client {
+            settings: Default::default(),
+            catalog: Value::Null,
             ui,
             tx,
             target: (0, String::new()),
@@ -330,8 +399,10 @@ mod tests {
         c.refresh();
         c.reply((
             rx.try_recv()?,
-            Some(json!({"sessions":[{"id":"new:codex","agent":"codex","name":"New"}]})),
+            Some(json!({"sessions":[{"id":"new:codex","agent":"codex"},{"id":"new:claude","agent":"claude"},{"id":"new:koji","agent":"koji"}]})),
         ));
+        assert_eq!(c.sessions.len(), 1);
+        assert_eq!(c.sessions[0]["name"], "New session");
         c.ui.text(INPUT, "first");
         c.click(SEND);
         let first = rx.try_recv()?;

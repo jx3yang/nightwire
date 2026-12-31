@@ -43,8 +43,9 @@ fn list(app: &App) -> Result<Value> {
     let s = &app.store;
     let db = s.db()?;
     let mut rows = db.prepare(
-        "SELECT t.id,t.agent,coalesce(t.project,''),coalesce(a.state,'Idle')
+        "SELECT t.id,t.agent,coalesce(t.project,''),coalesce(a.state,'Idle'),p.model,p.effort
          FROM threads t JOIN discord_cursor c ON c.tid=t.id LEFT JOIN activity a ON a.tid=t.id
+         LEFT JOIN prefs p ON p.tid=t.id
          WHERE t.owner=? AND c.guild=? AND c.channel=? AND t.agent IN ('codex','claude','koji')
          ORDER BY a.updated DESC,t.id DESC",
     )?;
@@ -57,18 +58,20 @@ fn list(app: &App) -> Result<Value> {
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<String>>(5)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let sessions = items
         .into_iter()
-        .map(|(id, agent, folder, saved)| {
+        .map(|(id, agent, folder, saved, model, effort)| {
             let name = app.api.cached_name(&id).unwrap_or_else(|| {
                 let suffix = id.get(id.len().saturating_sub(6)..).unwrap_or(&id);
                 format!("{folder} #{suffix}")
             });
             let state = state(app, &id, saved);
-            json!({"id":id,"agent":agent,"name":name,"state":state})
+            json!({"id":id,"agent":agent,"name":name,"state":state,"model":model,"effort":effort})
         })
         .collect::<Vec<_>>();
     let active = app.live.lock().unwrap().len();
@@ -91,15 +94,35 @@ fn request_key(id: &str) -> Result<String> {
     Ok(key)
 }
 
-fn claim(s: &Store, request: &Value) -> Result<bool> {
+fn claim(s: &Store, request: &Value, profiles: &commands::catalog::Profiles) -> Result<bool> {
     let key = request_key(field(request, "request_id")?)?;
     // Claim before dispatch. A crash or lost HTTP response must not replay work.
     // Store only the random key, never the prompt or the machine credential.
-    let db = s.db()?;
+    let mut db = s.db()?;
+    let db = db.transaction()?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS machine_receipts(request_id TEXT PRIMARY KEY) WITHOUT ROWID",
     )?;
-    Ok(db.execute("INSERT OR IGNORE INTO machine_receipts VALUES(?)", [&key])? == 1)
+    if db.execute("INSERT OR IGNORE INTO machine_receipts VALUES(?)", [&key])? != 1 {
+        return Ok(false);
+    }
+    if request["op"] == "send"
+        && (request.get("model").is_some() || request.get("effort").is_some())
+    {
+        let id = field(request, "id")?;
+        let (agent,model,effort):(String,Option<String>,Option<String>)=db.query_row(
+            "SELECT t.agent,p.model,p.effort FROM threads t JOIN prefs p ON p.tid=t.id WHERE t.id=? AND t.owner=?",
+            params![id,s.owner],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        let (model, effort) = profiles.resolve(&agent, request, (model, effort))?;
+        ensure!(
+            db.execute(
+                "UPDATE prefs SET model=?,effort=? WHERE tid=?",
+                params![model, effort, id]
+            )? == 1
+        );
+    }
+    db.commit()?;
+    Ok(true)
 }
 
 fn send(app: &Arc<App>, id: &str, text: &str) -> Result<Value> {
@@ -128,9 +151,12 @@ fn send(app: &Arc<App>, id: &str, text: &str) -> Result<Value> {
 pub(crate) async fn handle(app: Arc<App>, request: Value) -> Result<Value> {
     let s = &app.store;
     let op = field(&request, "op")?;
+    let profiles = commands::catalog::profiles().await;
     if op == "list" {
         app.api.check(s, &s.parent).await?;
-        return list(&app);
+        let mut response = list(&app)?;
+        response["catalog"] = profiles.menu.clone();
+        return Ok(response);
     }
     ensure!(matches!(op, "read" | "send" | "stop"));
     let id = field(&request, "id")?;
@@ -150,7 +176,7 @@ pub(crate) async fn handle(app: Arc<App>, request: Value) -> Result<Value> {
     let _launch = app.launches.try_read()?;
     ensure!(!app.draining.load(Ordering::Acquire));
     if op == "stop" {
-        if !claim(s, &request)? {
+        if !claim(s, &request, &profiles)? {
             return Ok(json!({"status":"duplicate"}));
         }
         let sent = admin::request_stop(&app, id, None)?;
@@ -158,7 +184,7 @@ pub(crate) async fn handle(app: Arc<App>, request: Value) -> Result<Value> {
     }
     let text = field(&request, "prompt")?;
     ensure!(!text.trim().is_empty() && !text.contains('\0'));
-    if !claim(s, &request)? {
+    if !claim(s, &request, &profiles)? {
         return Ok(json!({"status":"duplicate"}));
     }
     send(&app, id, text)
@@ -200,6 +226,10 @@ mod tests {
             json!({"op":"send","id":"100","request_id":"not-valid","prompt":"change"});
         assert!(handle(app.clone(), request.clone()).await.is_err());
         request["request_id"] = json!("11111111-1111-4111-8111-111111111111");
+        request["model"] = json!("claude-invalid");
+        assert!(handle(app.clone(), request.clone()).await.is_err());
+        request["model"] = json!("test-model");
+        request["effort"] = json!("high");
         let (a, b) = tokio::try_join!(
             handle(app.clone(), request.clone()),
             handle(app.clone(), request.clone())
@@ -207,7 +237,11 @@ mod tests {
         assert!(a["status"] == "accepted" || b["status"] == "accepted");
         assert!(a["status"] == "duplicate" || b["status"] == "duplicate");
         request["request_id"] = json!("11111111111141118111111111111111");
+        request["effort"] = json!("low");
         assert_eq!(handle(app.clone(), request).await?["status"], "duplicate");
+        let list = handle(app.clone(), json!({"op":"list"})).await?;
+        assert_eq!(list["sessions"][0]["model"], "test-model");
+        assert_eq!(list["sessions"][0]["effort"], "high");
         assert!(matches!(rx.try_recv(),Ok(Command::Steer(text,None)) if text=="change"));
         app.store.enqueue("100", "later")?;
         app.store.enqueue("200", "unrelated")?;

@@ -10,6 +10,8 @@ pub(crate) struct Catalog {
     efforts: HashMap<String, String>,
     models: Vec<(String, Vec<String>)>,
     configured: Option<String>,
+    suggested: Option<String>,
+    default_effort: Option<String>,
 }
 
 fn valid_level(s: &str) -> bool {
@@ -54,11 +56,17 @@ pub(crate) async fn load(agent: &str) -> Catalog {
             .as_ref()
             .and_then(|v| card::config_value(v, "model"))
             .map(str::to_owned);
-        let data = fs::read(home.join("models_cache.json")).ok()?;
-        Some(Catalog::parse(
-            &serde_json::from_slice(&data).ok()?,
-            configured,
-        ))
+        let data = fs::read(home.join("models_cache.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let mut cat = Catalog::parse(&data, configured.filter(|m| valid_model(m)));
+        cat.default_effort = config
+            .as_ref()
+            .and_then(|v| card::config_value(v, "model_reasoning_effort"))
+            .filter(|e| valid_level(e))
+            .map(str::to_owned);
+        Some(cat)
     })
     .await
     .ok()
@@ -203,7 +211,21 @@ impl Catalog {
     }
 
     fn parse(data: &Value, configured: Option<String>) -> Self {
+        let suggested = data["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|m| m["visibility"] == "list" && m["slug"].as_str().is_some_and(valid_model))
+            .min_by_key(|m| {
+                (
+                    m["is_default"] != true,
+                    m["priority"].as_i64().unwrap_or(i64::MAX),
+                )
+            })
+            .and_then(|m| m["slug"].as_str())
+            .map(str::to_owned);
         let mut models = vec![];
+        let mut efforts = HashMap::new();
         for m in data["models"].as_array().into_iter().flatten() {
             let Some(slug) = m["slug"].as_str().filter(|s| valid_model(s)) else {
                 continue;
@@ -222,11 +244,19 @@ impl Catalog {
                     levels.push(e.to_owned());
                 }
             }
+            if let Some(e) = m["default_reasoning_level"]
+                .as_str()
+                .filter(|e| valid_level(e))
+            {
+                efforts.insert(slug.to_owned(), e.to_owned());
+            }
             models.push((slug.to_owned(), levels));
         }
         Self {
             models,
             configured,
+            efforts,
+            suggested,
             ..Default::default()
         }
     }
@@ -291,9 +321,138 @@ impl Catalog {
     }
 }
 
+// One snapshot per host. The native client refreshes frequently while an
+// agent works. Never reparse provider files for every poll.
+pub(crate) struct Profiles {
+    codex: Catalog,
+    claude: Catalog,
+    koji: Catalog,
+    pub menu: Value,
+}
+pub(crate) async fn profiles() -> Arc<Profiles> {
+    type Cache = tokio::sync::Mutex<Option<(Instant, Arc<Profiles>)>>;
+    static CACHE: Cache = tokio::sync::Mutex::const_new(None);
+    let mut cache = CACHE.lock().await;
+    if let Some((at, value)) = cache.as_ref()
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return value.clone();
+    }
+    let (mut codex, claude) = tokio::join!(load("codex"), load("claude"));
+    if codex.configured.is_none() {
+        codex.configured = codex.suggested.take();
+    }
+    // Koji bridge defaults from api::DEFAULT_MODEL and agent::Chat.
+    let koji = Catalog {
+        configured: Some("gpt-6.3-astra".into()),
+        default_effort: Some("medium".into()),
+        ..Default::default()
+    };
+    let menu = json!({
+        "codex":codex.menu("codex"),
+        "claude":claude.menu("claude"),
+        "koji":koji.menu("koji")
+    });
+    let value = Arc::new(Profiles {
+        codex,
+        claude,
+        koji,
+        menu,
+    });
+    *cache = Some((Instant::now(), value.clone()));
+    value
+}
+impl Catalog {
+    fn menu(&self, agent: &str) -> Value {
+        let mut models: Vec<&str> = self.models.iter().map(|(m, _)| m.as_str()).collect();
+        match agent {
+            "claude" if models.is_empty() => models.extend(["opus", "sonnet", "haiku"]),
+            "koji" => models.extend(["gpt-6.3-astra", "gpt-5-mini", "gpt-5-nano"]),
+            _ => {}
+        }
+        let (model, effort) = self.effective(None, None);
+        if let Some(id) = model
+            && !models.contains(&id)
+        {
+            models.insert(0, id);
+        }
+        let mut efforts = self.levels(agent, None);
+        if efforts.is_empty() && agent == "codex" {
+            for (_, items) in &self.models {
+                for item in items {
+                    if !efforts.contains(&item.as_str()) {
+                        efforts.push(item)
+                    }
+                }
+            }
+        }
+        let mut by_model = json!({});
+        for id in &models {
+            by_model[*id] = json!(self.levels(agent, Some(id)));
+        }
+        json!({"models":models,"efforts":efforts,"by_model":by_model,"default_model":model,"default_effort":self.default_effort.as_deref().or(effort),"defaults":self.efforts})
+    }
+}
+impl Profiles {
+    pub fn resolve(
+        &self,
+        agent: &str,
+        body: &Value,
+        saved: (Option<String>, Option<String>),
+    ) -> Result<(Option<String>, Option<String>)> {
+        let catalog = match agent {
+            "codex" => &self.codex,
+            "claude" => &self.claude,
+            "koji" => &self.koji,
+            _ => anyhow::bail!("Unknown agent"),
+        };
+        fn choice(body: &Value, key: &str, saved: Option<String>) -> Result<Option<String>> {
+            match body.get(key) {
+                None => Ok(saved),
+                Some(Value::String(v)) if v.is_empty() || v == "default" => Ok(None),
+                Some(Value::String(v)) => Ok(Some(v.clone())),
+                _ => anyhow::bail!("Invalid setting"),
+            }
+        }
+        let model = choice(body, "model", saved.0)?;
+        if let Some(m) = model.as_deref() {
+            ensure!(
+                valid_model(m)
+                    && !(agent == "claude" && m.starts_with("gpt-"))
+                    && !(agent == "codex" && m.starts_with("claude-")),
+                "Invalid model"
+            );
+        }
+        let mut effort = choice(body, "effort", saved.1)?;
+        if let Some(e) = effort.as_deref()
+            && !allowed(agent, &catalog.levels(agent, model.as_deref()), e)
+        {
+            ensure!(
+                body.get("model").is_some() && body.get("effort").is_none(),
+                "Unsupported effort"
+            );
+            effort = None;
+        }
+        Ok((model, effort))
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_menu_preserves_provider_defaults() {
+        let cat = Catalog::parse(
+            &json!({"models":[
+                {"slug":"internal","priority":0,"visibility":"hide"},
+                {"slug":"test","priority":1,"visibility":"list","default_reasoning_level":"high","supported_reasoning_levels":[{"effort":"high"}]}
+            ]}),
+            None,
+        );
+        assert_eq!(cat.suggested.as_deref(), Some("test"));
+        let menu = cat.menu("codex");
+        assert_eq!(menu["defaults"]["test"], "high");
+        assert_eq!(menu["by_model"]["test"], json!(["high"]));
+    }
     #[test]
     fn claude_catalog_resolves_aliases_and_efforts() -> Result<()> {
         let root = tempfile::tempdir()?;

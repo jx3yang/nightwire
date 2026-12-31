@@ -97,7 +97,7 @@ pub async fn cli(args: &[&str]) -> Result<()> {
             );
             nightwire_mesh::serve(ADDR.parse()?, secret, move |v| {
                 let host = host.clone();
-                async move { host.handle(v) }
+                async move { host.handle(v).await }
             })
             .await?;
         }
@@ -136,6 +136,7 @@ impl Node {
     fn open(db: Connection, cwd: PathBuf, full: bool) -> Result<Self> {
         db.execute_batch("CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,agent TEXT,cwd TEXT,sid TEXT,name TEXT,prompt TEXT,answer TEXT,state TEXT,updated INTEGER);
             CREATE TABLE IF NOT EXISTS sent(key TEXT PRIMARY KEY,id TEXT);
+            CREATE TABLE IF NOT EXISTS preferences(id TEXT PRIMARY KEY,model TEXT,effort TEXT);
             UPDATE sessions SET state='Interrupted' WHERE state='Running';")?;
         Ok(Self {
             cwd,
@@ -144,18 +145,19 @@ impl Node {
             turns: Mutex::new(HashMap::new()),
         })
     }
-    fn handle(self: &Arc<Self>, v: Value) -> Result<Value> {
+    async fn handle(self: &Arc<Self>, v: Value) -> Result<Value> {
+        let profiles = commands::catalog::profiles().await;
         let op = field(&v, "op")?;
         let cwd = self.cwd.to_str().context("Workspace path unavailable")?;
         let mut db = self.db.lock().unwrap();
         if op == "list" {
             let mut sessions=AGENTS.map(|agent|json!({"id":format!("new:{agent}"),"name":format!("New {agent} session"),"agent":agent,"state":"New"})).to_vec();
             let mut q = db.prepare(
-                "SELECT id,name,agent,state FROM sessions WHERE cwd=? ORDER BY updated DESC",
+                "SELECT id,name,agent,state,model,effort FROM sessions LEFT JOIN preferences USING(id) WHERE cwd=? ORDER BY updated DESC",
             )?;
-            for row in q.query_map([cwd],|r|Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"agent":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?})))?{sessions.push(row?);}
+            for row in q.query_map([cwd],|r|Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"agent":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?,"model":r.get::<_,Option<String>>(4)?,"effort":r.get::<_,Option<String>>(5)?})))?{sessions.push(row?);}
             return Ok(
-                json!({"sessions":sessions,"health":health(self.turns.lock().unwrap().len())}),
+                json!({"sessions":sessions,"health":health(self.turns.lock().unwrap().len()),"catalog":profiles.menu}),
             );
         }
         let target = field(&v, "id")?;
@@ -226,6 +228,19 @@ impl Node {
         if new.is_none() && sid.is_none() {
             return Ok(json!({"status":"missing session, start a new one"}));
         }
+        let saved = tx
+            .query_row(
+                "SELECT model,effort FROM preferences WHERE id=?",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_default();
+        let (model, effort) = profiles.resolve(&agent, &v, saved)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO preferences VALUES(?,?,?)",
+            params![id, model, effort],
+        )?;
         tx.execute("INSERT INTO sent VALUES(?,?)", params![key, id])?;
         tx.execute(
             "UPDATE sessions SET state='Running',prompt=?,answer='',updated=unixepoch() WHERE id=?",
@@ -237,8 +252,8 @@ impl Node {
             session: sid,
             prompt: prompt.into(),
             images: vec![],
-            model: None,
-            effort: None,
+            model,
+            effort,
             access: if self.full {
                 nightwire_agent::Access::FullHost
             } else {
@@ -332,15 +347,17 @@ mod tests {
             dir.path().into(),
             false,
         )?);
-        let send =
-            json!({"op":"send","id":"new:codex","prompt":"check","request_id":"a".repeat(32)});
-        let id = a.handle(send.clone())?["id"].clone();
-        assert_eq!(a.handle(send.clone())?["status"], "duplicate");
+        let send = json!({"op":"send","id":"new:codex","prompt":"check","request_id":"a".repeat(32),"model":"test-model","effort":"high"});
+        let mut invalid = send.clone();
+        invalid["effort"] = json!("not valid!");
+        assert!(a.handle(invalid).await.is_err());
+        let id = a.handle(send.clone()).await?["id"].clone();
+        assert_eq!(a.handle(send.clone()).await?["status"], "duplicate");
         let read = json!({"op":"read","id":id});
-        assert!(b.handle(read.clone()).is_err());
+        assert!(b.handle(read.clone()).await.is_err());
         let other = b.handle(
             json!({"id":"new:claude","op":"send","request_id":"a".repeat(32),"prompt":"second"}),
-        )?;
+        ).await?;
         assert_ne!(other["id"], id);
         tokio::time::timeout(Duration::from_secs(5), async {
             while !a.turns.lock().unwrap().is_empty() || !b.turns.lock().unwrap().is_empty() {
@@ -348,13 +365,13 @@ mod tests {
             }
         })
         .await?;
-        assert_eq!(a.handle(read.clone())?["answer"], "codex check");
+        assert_eq!(a.handle(read.clone()).await?["answer"], "codex check");
         assert_eq!(
-            b.handle(json!({"op":"read","id":other["id"]}))?["answer"],
+            b.handle(json!({"op":"read","id":other["id"]})).await?["answer"],
             "claude second"
         );
         assert_eq!(
-            a.handle(json!({"op":"list"}))?["sessions"]
+            a.handle(json!({"op":"list"})).await?["sessions"]
                 .as_array()
                 .unwrap()
                 .len(),
@@ -365,10 +382,18 @@ mod tests {
             .execute("UPDATE sessions SET state='Running'", [])?;
         drop(a);
         let a = open()?;
-        assert_eq!(a.handle(read)?["state"], "Interrupted");
-        assert_eq!(a.handle(send)?["status"], "duplicate");
+        let list = a.handle(json!({"op":"list"})).await?;
+        assert_eq!(list["sessions"][3]["model"], "test-model");
+        assert_eq!(list["sessions"][3]["effort"], "high");
+        assert_eq!(list["catalog"]["claude"]["default_model"], "claude-fixture");
+        assert_eq!(a.handle(read).await?["state"], "Interrupted");
+        assert_eq!(a.handle(send).await?["status"], "duplicate");
         assert!(a.turns.lock().unwrap().is_empty());
-        assert!(a.handle(json!({"op":"send","id":"new:unknown"})).is_err());
+        assert!(
+            a.handle(json!({"op":"send","id":"new:unknown"}))
+                .await
+                .is_err()
+        );
         Ok(())
     }
 }
