@@ -1,0 +1,229 @@
+//! Owner-only requests from the authenticated local machine endpoint.
+//! Use the same session, approval, runner and delivery paths as Discord.
+use super::*;
+use rusqlite::{Connection, params};
+
+fn state(app: &App, id: &str, saved: String) -> String {
+    if app.waiting(id) {
+        "Needs input".into()
+    } else if app.live.lock().unwrap().contains_key(id) {
+        "Running".into()
+    } else {
+        saved
+    }
+}
+
+// Reuse the current sample. Don't enumerate processes, poll GPU counters or
+// calculate an hour of latency percentiles for each client refresh.
+fn health(db: &Connection, active: usize) -> Result<String> {
+    let mut parts = vec![format!("{active} active")];
+    let mut query = db.prepare(
+        "SELECT name,value FROM metrics WHERE stamp=(
+         SELECT max(stamp) FROM metrics WHERE stamp>=unixepoch()-90 AND name='rust_rss')",
+    )?;
+    let samples = query
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))?
+        .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+    if let (Some(used), Some(total)) = (samples.get("host_used"), samples.get("host_total")) {
+        parts.push(format!("RAM {:.1}/{:.1} GiB", used / 1024., total / 1024.));
+    }
+    if let Some(cpu) = samples.get("rust_cpu") {
+        parts.push(format!("Nightwire CPU {cpu:.1}%"));
+    }
+    if let Some(rss) = samples.get("rust_rss") {
+        parts.push(format!("RSS {rss:.1} MiB"));
+    }
+    if let Some(gpu) = samples.get("gpu") {
+        parts.push(format!("Tree GPU {gpu:.1}%"));
+    }
+    Ok(parts.join(" | "))
+}
+
+fn list(app: &App) -> Result<Value> {
+    let s = &app.store;
+    let db = s.db()?;
+    let mut rows = db.prepare(
+        "SELECT t.id,t.agent,coalesce(t.project,''),coalesce(a.state,'Idle')
+         FROM threads t JOIN discord_cursor c ON c.tid=t.id LEFT JOIN activity a ON a.tid=t.id
+         WHERE t.owner=? AND c.guild=? AND c.channel=? AND t.agent IN ('codex','claude','koji')
+         ORDER BY a.updated DESC,t.id DESC",
+    )?;
+    // Finish the SQLite read before consulting live state. Submission can hold
+    // the live map while it commits the new turn to the same database.
+    let items = rows
+        .query_map(params![s.owner, s.guild, s.parent], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let sessions = items
+        .into_iter()
+        .map(|(id, agent, folder, saved)| {
+            let name = app.api.cached_name(&id).unwrap_or_else(|| {
+                let suffix = id.get(id.len().saturating_sub(6)..).unwrap_or(&id);
+                format!("{folder} #{suffix}")
+            });
+            let state = state(app, &id, saved);
+            json!({"id":id,"agent":agent,"name":name,"state":state})
+        })
+        .collect::<Vec<_>>();
+    let active = app.live.lock().unwrap().len();
+    Ok(json!({"health":health(&db,active)?,"sessions":sessions}))
+}
+
+fn scoped(s: &Store, id: &str) -> Result<()> {
+    ensure!(id != s.parent && id.parse::<u64>().is_ok());
+    ensure!(s.db()?.query_row(
+        "SELECT EXISTS(SELECT 1 FROM threads t JOIN discord_cursor c ON c.tid=t.id
+         WHERE t.id=? AND t.owner=? AND c.guild=? AND c.channel=? AND t.agent IN ('codex','claude','koji'))",
+        params![id,s.owner,s.guild,s.parent], |r| r.get::<_,bool>(0))?);
+    Ok(())
+}
+
+fn request_key(id: &str) -> Result<String> {
+    ensure!(id.len() == 32 || history::valid(&id.to_ascii_lowercase()));
+    let key = id.replace('-', "").to_ascii_lowercase();
+    ensure!(key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()));
+    Ok(key)
+}
+
+fn claim(s: &Store, request: &Value) -> Result<bool> {
+    let key = request_key(field(request, "request_id")?)?;
+    // Claim before dispatch. A crash or lost HTTP response must not replay work.
+    // Store only the random key, never the prompt or the machine credential.
+    let db = s.db()?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS machine_receipts(request_id TEXT PRIMARY KEY) WITHOUT ROWID",
+    )?;
+    Ok(db.execute("INSERT OR IGNORE INTO machine_receipts VALUES(?)", [&key])? == 1)
+}
+
+fn send(app: &Arc<App>, id: &str, text: &str) -> Result<Value> {
+    let s = &app.store;
+    let live = app.live.lock().unwrap().contains_key(id);
+    if !live && s.pending(id)? > 0 {
+        if queue::waiting(s, id)? {
+            queue::defer(s, id, text)?;
+            recovery::Recovery::watch_writer(app, id);
+            return Ok(json!({"status":"queued"}));
+        }
+        s.enqueue(id, text)?;
+        return Ok(json!({"status":"held"}));
+    }
+    match app.submit(id.into(), text.into(), None) {
+        Ok(()) => Ok(json!({"status":"accepted"})),
+        Err(e) if e.is::<SessionBusy>() => {
+            queue::defer(s, id, text)?;
+            recovery::Recovery::watch_writer(app, id);
+            Ok(json!({"status":"queued"}))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub(crate) async fn handle(app: Arc<App>, request: Value) -> Result<Value> {
+    let s = &app.store;
+    let op = field(&request, "op")?;
+    if op == "list" {
+        app.api.check(s, &s.parent).await?;
+        return list(&app);
+    }
+    ensure!(matches!(op, "read" | "send" | "stop"));
+    let id = field(&request, "id")?;
+    scoped(s, id)?;
+    app.api.check(s, id).await?;
+    let _guard = app.recovery.lock(id).await;
+    scoped(s, id)?;
+    if op == "read" {
+        let (answer, saved): (String, String) = s.db()?.query_row(
+            "SELECT coalesce((SELECT answer FROM native_answers WHERE tid=?1 AND owner=?2),''),
+            coalesce((SELECT state FROM activity WHERE tid=?1),'Idle')",
+            params![id, s.owner],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        return Ok(json!({"answer":answer,"state":state(&app,id,saved)}));
+    }
+    let _launch = app.launches.try_read()?;
+    ensure!(!app.draining.load(Ordering::Acquire));
+    if op == "stop" {
+        if !claim(s, &request)? {
+            return Ok(json!({"status":"duplicate"}));
+        }
+        let sent = admin::request_stop(&app, id, None)?;
+        return Ok(json!({"status": if sent {"stop requested"} else {"queue cleared"}}));
+    }
+    let text = field(&request, "prompt")?;
+    ensure!(!text.trim().is_empty() && !text.contains('\0'));
+    if !claim(s, &request)? {
+        return Ok(json!({"status":"duplicate"}));
+    }
+    send(&app, id, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn machine_limits_scope_and_claims_a_followup_once() -> Result<()> {
+        let (dir, s) = crate::tests::fixture();
+        for id in ["100", "200", "300"] {
+            s.bind_agent("codex", id, dir.path(), None, ("read", true), None)?;
+        }
+        s.save("100", "latest")?;
+        s.db()?.execute_batch(
+            "UPDATE threads SET owner='other' WHERE id='200';
+            UPDATE discord_cursor SET channel='other' WHERE tid='300';
+            CREATE TABLE metrics(stamp REAL,name TEXT,value REAL);
+            INSERT INTO metrics VALUES(unixepoch(),'rust_rss',48);",
+        )?;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let app = Arc::new(crate::tests::test_app(s, dir.path(), "100", tx));
+        let list = handle(app.clone(), json!({"op":"list"})).await?;
+        assert_eq!(list["sessions"].as_array().unwrap().len(), 1);
+        assert!(list["health"].as_str().unwrap().contains("48.0 MiB"));
+        assert_eq!(
+            handle(app.clone(), json!({"op":"read","id":"100"})).await?["answer"],
+            "latest"
+        );
+        for id in ["200", "300", "400", "../100"] {
+            assert!(
+                handle(app.clone(), json!({"op":"read","id":id}))
+                    .await
+                    .is_err()
+            );
+        }
+        let mut request =
+            json!({"op":"send","id":"100","request_id":"not-valid","prompt":"change"});
+        assert!(handle(app.clone(), request.clone()).await.is_err());
+        request["request_id"] = json!("11111111-1111-4111-8111-111111111111");
+        let (a, b) = tokio::try_join!(
+            handle(app.clone(), request.clone()),
+            handle(app.clone(), request.clone())
+        )?;
+        assert!(a["status"] == "accepted" || b["status"] == "accepted");
+        assert!(a["status"] == "duplicate" || b["status"] == "duplicate");
+        request["request_id"] = json!("11111111111141118111111111111111");
+        assert_eq!(handle(app.clone(), request).await?["status"], "duplicate");
+        assert!(matches!(rx.try_recv(),Ok(Command::Steer(text,None)) if text=="change"));
+        app.store.enqueue("100", "later")?;
+        app.store.enqueue("200", "unrelated")?;
+        let stop =
+            json!({"op":"stop","id":"100","request_id":"22222222-2222-4222-8222-222222222222"});
+        assert_eq!(
+            handle(app.clone(), stop.clone()).await?["status"],
+            "stop requested"
+        );
+        assert_eq!(app.store.queued("100")?, 0);
+        assert_eq!(app.store.queued("200")?, 1);
+        app.store.enqueue("100", "new work")?;
+        assert_eq!(handle(app.clone(), stop).await?["status"], "duplicate");
+        assert_eq!(app.store.queued("100")?, 1);
+        assert!(matches!(rx.try_recv(), Ok(Command::Stop)));
+        assert!(rx.try_recv().is_err());
+        Ok(())
+    }
+}

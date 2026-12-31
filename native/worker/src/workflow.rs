@@ -98,7 +98,7 @@ pub async fn decision(app: &App, v: &Value, tid: &str) -> Result<()> {
         .await?;
     Ok(())
 }
-async fn run(agent: &str, req: Request, rx: Input, tx: Output) -> Turn {
+pub(crate) async fn run(agent: &str, req: Request, rx: Input, tx: Output) -> Turn {
     match agent {
         "koji" => koji::run(req, rx, tx).await,
         "claude" => claude::run(req, rx, tx).await,

@@ -189,7 +189,12 @@ fn stop_card_is_scoped_to_current_message_and_queue() -> Result<()> {
     Ok(())
 }
 
-fn test_app(s: Store, dir: &std::path::Path, tid: &str, tx: UnboundedSender<Command>) -> App {
+pub(crate) fn test_app(
+    s: Store,
+    dir: &std::path::Path,
+    tid: &str,
+    tx: UnboundedSender<Command>,
+) -> App {
     App {
         runners: Default::default(),
         warmup: Default::default(),

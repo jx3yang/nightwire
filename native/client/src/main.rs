@@ -1,0 +1,363 @@
+#![windows_subsystem = "windows"]
+//! One Win32 message loop, one I/O thread, no embedded browser.
+mod view;
+use anyhow::{Result, ensure};
+use nightwire_mesh::{config, request};
+use serde_json::{Value, json};
+use std::{collections::HashMap, sync::mpsc};
+use view::*;
+
+type Target = (usize, String);
+struct Job {
+    target: Target,
+    body: Value,
+}
+type Reply = (Job, Option<Value>);
+#[derive(Default)]
+struct Draft {
+    text: String,
+    retry: Option<String>,
+}
+struct Client {
+    ui: View,
+    tx: mpsc::Sender<Job>,
+    target: Target,
+    sessions: Vec<Value>,
+    drafts: HashMap<Target, Draft>,
+    reading: bool,
+    writing: bool,
+    answer: String,
+}
+fn field<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or_default()
+}
+fn chat(v: &Value) -> String {
+    let prompt = field(v, "prompt");
+    let mut out = String::new();
+    if !prompt.is_empty() {
+        out.push_str(&format!("You\r\n{prompt}\r\n\r\n"));
+    }
+    out.push_str(field(v, "answer"));
+    out.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+fn controls(ui: &View, locked: bool) {
+    for id in [MACHINE, SESSIONS, INPUT, SEND, REFRESH, STOP] {
+        ui.enable(id, !locked);
+    }
+}
+impl Client {
+    fn send(&self, body: Value) {
+        let _ = self.tx.send(Job {
+            target: self.target.clone(),
+            body,
+        });
+    }
+    fn refresh(&mut self) {
+        if !self.reading && !self.writing {
+            self.reading = true;
+            self.send(json!({"op":"list"}));
+        }
+    }
+    fn select(&mut self, new: Target) {
+        if new == self.target {
+            return;
+        }
+        let text = self.ui.prompt();
+        if text.is_empty() {
+            self.drafts.remove(&self.target);
+        } else {
+            let draft = self.drafts.entry(self.target.clone()).or_default();
+            if draft.text != text {
+                draft.text = text;
+                draft.retry = None;
+            }
+        }
+        self.target = new;
+        self.ui
+            .text(INPUT, self.drafts.get(&self.target).map_or("", |d| &d.text));
+        self.ui.text(STATUS, "");
+        self.ui.text(CHAT, "");
+        self.ui.text(TITLE, "Loading…");
+        self.answer.clear();
+    }
+    fn click(&mut self, id: usize) {
+        if self.writing {
+            return;
+        }
+        match id {
+            MACHINE => {
+                let idx = self.ui.selected(MACHINE);
+                if idx == usize::MAX || idx == self.target.0 {
+                    return;
+                }
+                self.select((idx, String::new()));
+                self.sessions.clear();
+                self.ui.options(SESSIONS, &[], 0);
+                self.ui.text(HEALTH, "");
+                self.refresh();
+            }
+            SESSIONS => {
+                if let Some(s) = self.sessions.get(self.ui.selected(SESSIONS)) {
+                    self.select((self.target.0, field(s, "id").to_owned()));
+                    self.refresh();
+                }
+            }
+            REFRESH => self.refresh(),
+            SEND | STOP if !self.target.1.is_empty() => {
+                if self.ui.selected(MACHINE) != self.target.0
+                    || self
+                        .sessions
+                        .get(self.ui.selected(SESSIONS))
+                        .is_none_or(|v| field(v, "id") != self.target.1)
+                {
+                    return;
+                }
+                let Ok(stop_key) = config::random() else {
+                    return;
+                };
+                let mut body = json!({"op":"stop","id":self.target.1,"request_id":&stop_key[..32]});
+                if id == SEND {
+                    let prompt = self.ui.prompt();
+                    if prompt.trim().is_empty() {
+                        return;
+                    }
+                    let draft = self.drafts.entry(self.target.clone()).or_default();
+                    if draft.text != prompt || draft.retry.is_none() {
+                        let Ok(key) = config::random() else {
+                            self.ui.text(STATUS, "Could not create a request ID.");
+                            return;
+                        };
+                        draft.retry = Some(key[..32].to_string());
+                        draft.text = prompt;
+                    }
+                    body = json!({"op":"send","prompt":draft.text,"id":self.target.1,"request_id":draft.retry});
+                }
+                self.writing = true;
+                controls(&self.ui, true);
+                self.ui.text(STATUS, "Contacting machine…");
+                self.send(body);
+            }
+            _ => {}
+        }
+    }
+    fn reply(&mut self, (job, result): Reply) {
+        let op = field(&job.body, "op");
+        if op == "send" || op == "stop" {
+            self.writing = false;
+            controls(&self.ui, false);
+            let status = result.as_ref().map_or("", |v| field(v, "status"));
+            let label = match status {
+                "accepted" | "started" | "held" | "queued" | "duplicate" if op == "send" => {
+                    self.ui.text(INPUT, "");
+                    self.drafts.remove(&self.target);
+                    if let Some(id) = result.as_ref().and_then(|v| v["id"].as_str()) {
+                        self.select((self.target.0, id.into()));
+                    }
+                    match status {
+                        "held" => "Saved. Review /queue on Discord.",
+                        "queued" => "Queued for the next turn.",
+                        "duplicate" => "Already received. Check session state.",
+                        _ => "Accepted by machine.",
+                    }
+                }
+                "busy" => "Session busy. Draft kept. Retry when idle.",
+                "idle" => "Already idle.",
+                "queue cleared" => "Queue cleared.",
+                "duplicate" => "Already received. Check session state.",
+                "missing session, start a new one" => "Missing session. Start a new one.",
+                "stop requested" | "stopped" | "stopping" | "accepted" => "Stop requested.",
+                _ => "Delivery unconfirmed. Check the session before retrying.",
+            };
+            if status == "busy" {
+                self.drafts.remove(&self.target);
+            }
+            self.ui.text(STATUS, label);
+            self.refresh();
+            return;
+        }
+        self.reading = false;
+        if self.writing {
+            return;
+        }
+        if job.target != self.target {
+            self.refresh();
+            return;
+        }
+        let Some(v) = result else {
+            self.ui
+                .text(HEALTH, "Could not refresh. Check the machine and pairing.");
+            self.ui.timer(12000);
+            return;
+        };
+        if op == "list" {
+            self.ui
+                .text(HEALTH, &field(&v, "health").replace('\n', "    "));
+            let rows = v["sessions"].as_array().cloned().unwrap_or_default();
+            let idx = rows
+                .iter()
+                .position(|s| field(s, "id") == self.target.1)
+                .unwrap_or(0);
+            if self.sessions != rows || self.ui.selected(SESSIONS) != idx {
+                let labels = rows
+                    .iter()
+                    .map(|s| format!("{}   ·   {}", field(s, "agent"), field(s, "name")))
+                    .collect::<Vec<_>>();
+                self.ui.options(SESSIONS, &labels, idx);
+            }
+            self.sessions = rows;
+            let Some(row) = self.sessions.get(idx) else {
+                self.select((self.target.0, String::new()));
+                self.ui.text(TITLE, "No sessions");
+                return;
+            };
+            let id = field(row, "id").to_owned();
+            let title = field(row, "name").to_owned();
+            self.select((self.target.0, id));
+            self.ui.text(TITLE, &title);
+            if self.target.1.starts_with("new:") {
+                self.ui.text(
+                    CHAT,
+                    "Write a prompt below to start a session on this machine.",
+                );
+                self.ui.timer(12000);
+            } else {
+                self.reading = true;
+                self.send(json!({"op":"read","id":self.target.1}));
+            }
+        } else {
+            let state = field(&v, "state");
+            let title = self
+                .sessions
+                .iter()
+                .find(|s| field(s, "id") == self.target.1)
+                .map_or("", |s| field(s, "name"));
+            self.ui.text(TITLE, &format!("{title}   ·   {state}"));
+            self.ui
+                .timer(if matches!(state, "Running" | "Queued" | "Working") {
+                    1500
+                } else {
+                    12000
+                });
+            let next = chat(&v);
+            if next != self.answer {
+                self.ui.text(CHAT, &next);
+                self.answer = next;
+            }
+        }
+    }
+}
+
+fn run() -> Result<()> {
+    let machines = config::machines()?;
+    ensure!(!machines.is_empty());
+    let ui = View::new()?;
+    ui.options(
+        MACHINE,
+        &machines.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
+        0,
+    );
+    let handle = ui.handle();
+    let (tx, rx) = mpsc::channel::<Job>();
+    let (done, replies) = mpsc::channel::<Reply>();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    std::thread::Builder::new().spawn(move || {
+        for job in rx {
+            let Some(m) = machines.get(job.target.0) else {
+                break;
+            };
+            let result = runtime
+                .block_on(request(&m.url, &m.secret, job.body.clone()))
+                .ok();
+            if done.send((job, result)).is_err() {
+                break;
+            }
+            wake(handle);
+        }
+    })?;
+    let mut client = Client {
+        ui,
+        tx,
+        target: (0, String::new()),
+        sessions: Vec::new(),
+        drafts: HashMap::new(),
+        reading: false,
+        writing: false,
+        answer: String::new(),
+    };
+    client.ui.show();
+    client.ui.timer(12000);
+    client.refresh();
+    loop {
+        match client.ui.next() {
+            Event::Click(id) => client.click(id),
+            Event::Ready => {
+                while let Ok(reply) = replies.try_recv() {
+                    client.reply(reply);
+                }
+            }
+            Event::Tick => client.refresh(),
+            Event::Quit => break,
+        }
+    }
+    Ok(())
+}
+fn main() {
+    if run().is_err() {
+        alert();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hidden_window_keeps_drafts_and_retries_scoped_to_target() -> Result<()> {
+        let ui = View::new()?;
+        let (tx, rx) = mpsc::channel();
+        ui.options(MACHINE, &["alpha".into(), "beta".into()], 0);
+        let mut c = Client {
+            ui,
+            tx,
+            target: (0, String::new()),
+            sessions: Vec::new(),
+            drafts: HashMap::new(),
+            reading: false,
+            writing: false,
+            answer: String::new(),
+        };
+        c.refresh();
+        c.reply((
+            rx.try_recv()?,
+            Some(json!({"sessions":[{"id":"new:codex","agent":"codex","name":"New"}]})),
+        ));
+        c.ui.text(INPUT, "first");
+        c.click(SEND);
+        let first = rx.try_recv()?;
+        assert_eq!(first.body["prompt"], "first");
+        let key = first.body["request_id"].clone();
+        assert_eq!(key.as_str().unwrap().len(), 32);
+        c.reply((first, None));
+        let _refresh = rx.try_recv()?;
+        c.select((1, "new:codex".into()));
+        assert_eq!(c.ui.prompt(), "");
+        c.ui.text(INPUT, "second");
+        c.select((0, "new:codex".into()));
+        assert_eq!(c.ui.prompt(), "first");
+        c.click(SEND);
+        let retry = rx.try_recv()?;
+        assert_eq!(retry.body["request_id"], key);
+        c.reply((retry, Some(json!({"status":"accepted","id":"created"}))));
+        assert_eq!(c.target.1, "created");
+        assert!(c.ui.prompt().is_empty());
+        Ok(())
+    }
+    #[test]
+    fn normalizes_windows_newlines() {
+        assert_eq!(
+            chat(&json!({"prompt":"a\nb","answer":"c\r\nd"})),
+            "You\r\na\r\nb\r\n\r\nc\r\nd"
+        );
+    }
+}

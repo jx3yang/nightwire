@@ -12,7 +12,7 @@ fn line(label: &str) -> Result<String> {
     ensure!(!s.trim().is_empty());
     Ok(s.trim().to_owned())
 }
-fn token() -> Result<String> {
+pub(crate) fn hidden(label: &str) -> Result<String> {
     use windows_sys::Win32::System::Console::*;
     let mut mode = 0;
     // Restore terminal echo even when reading fails.
@@ -20,7 +20,7 @@ fn token() -> Result<String> {
         let handle = GetStdHandle(STD_INPUT_HANDLE);
         ensure!(GetConsoleMode(handle, &mut mode) != 0);
         ensure!(SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT) != 0);
-        let result = line("Discord bot token (hidden)");
+        let result = line(label);
         SetConsoleMode(handle, mode);
         println!();
         result
@@ -68,7 +68,7 @@ pub async fn run(path: &Path, setup: bool) -> Result<()> {
         }
         let secret = dir.join("token");
         if !secret.exists() {
-            create(&secret, &token()?)?;
+            create(&secret, &hidden("Discord bot token (hidden)")?)?;
         }
     }
     let s = Store::load(path)?;

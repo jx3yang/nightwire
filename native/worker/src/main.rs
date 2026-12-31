@@ -7,7 +7,9 @@ mod dashboard;
 mod delivery;
 mod handover;
 mod koji;
+mod machine;
 mod maintenance;
+mod node;
 mod output;
 mod phone;
 mod providers;
@@ -1156,6 +1158,7 @@ async fn serve(config: PathBuf) -> Result<()> {
                 handover::restore(&app, saved)?;
                 sample.reset_immediately();
                 ready = true;
+                node::attach(&app);
                 tokio::spawn(recovery::watch(app.clone()));
                 tokio::spawn(schedule::watch(app.clone()));
                 tokio::spawn(transcript::watch(app.clone()));
@@ -1218,6 +1221,17 @@ async fn serve(config: PathBuf) -> Result<()> {
 async fn main() {
     std::hint::black_box("nightwire-runner-protocol-v1");
     let args: Vec<_> = env::args_os().collect();
+    if args
+        .get(1)
+        .is_some_and(|arg| matches!(arg.to_str(), Some("mesh" | "pair" | "forget")))
+    {
+        let words: Vec<_> = args[1..].iter().map(|s| s.to_string_lossy()).collect();
+        if let Err(error) = node::cli(&words.iter().map(|s| s.as_ref()).collect::<Vec<_>>()).await {
+            eprintln!("Nightwire: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.len() == 3 && args[1] == "runner" {
         if runner::run(std::path::Path::new(&args[2])).await.is_err() {
             std::process::exit(1)

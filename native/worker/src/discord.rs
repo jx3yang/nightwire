@@ -23,6 +23,7 @@ const MAX_CHANNELS: usize = 1024;
 struct Verified {
     guild: String,
     parent: String,
+    name: Option<String>,
     until: Instant,
 }
 type Entry = Arc<tokio::sync::Mutex<Option<Verified>>>;
@@ -101,6 +102,7 @@ impl Channels {
         *slot = Some(Verified {
             guild: guild.into(),
             parent: parent.into(),
+            name: data["name"].as_str().map(str::to_owned),
             until,
         });
         Ok((entry.clone(), until))
@@ -209,6 +211,12 @@ pub fn chunks(input: &str) -> Vec<String> {
     parts
 }
 impl Discord {
+    // A display hint only. Authorization still goes through check().
+    pub fn cached_name(&self, id: &str) -> Option<String> {
+        let entry = self.channels.0.lock().unwrap().get(id)?.clone();
+        entry.try_lock().ok()?.as_ref()?.name.clone()
+    }
+
     pub async fn api(&self, method: Method, path: &str, data: Value) -> Result<Value> {
         if method == Method::POST && path.starts_with("channels/") && path.ends_with("/messages") {
             return delivery::timed(Stage::Post, self.request(method, path, data)).await;
