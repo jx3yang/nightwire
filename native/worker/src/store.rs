@@ -221,6 +221,7 @@ impl Store {
 
     pub fn init(&self) -> Result<()> {
         self.db()?.execute_batch("
+            CREATE TABLE IF NOT EXISTS transcript_cursor(tid TEXT PRIMARY KEY,owner TEXT NOT NULL,sid TEXT NOT NULL,pos INTEGER);
             CREATE TABLE IF NOT EXISTS quota_resume(tid TEXT PRIMARY KEY,owner TEXT NOT NULL,session TEXT,agent TEXT,due INTEGER);
             CREATE TABLE IF NOT EXISTS native_answers(tid TEXT PRIMARY KEY,owner TEXT,answer TEXT);
             CREATE TABLE IF NOT EXISTS native_queue(seq INTEGER PRIMARY KEY,tid TEXT,owner TEXT,prompt TEXT);

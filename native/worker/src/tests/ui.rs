@@ -1761,3 +1761,62 @@ async fn claude_progress_only_edits_the_card() -> Result<()> {
     assert!(messages[2].contains("Done."));
     Ok(())
 }
+
+#[tokio::test]
+async fn external_transcripts_only_mirror_new_visible_messages_once() -> Result<()> {
+    for agent in ["codex", "claude"] {
+        let ui = Ui::new(agent, "read", None)?;
+        let app = &ui.app;
+        let sid = "11111111-1111-4111-8111-111111111111";
+        app.store.session("100", sid)?;
+        let file = ui._dir.path().join("fixture.jsonl");
+        let poll = || async {
+            let link = transcript::links(&app.store)?.pop().unwrap();
+            let batch = transcript::read(&file, &link)?;
+            transcript::deliver(app, link, batch).await
+        };
+        let line = |user: bool, text: &str| {
+            let v = if agent == "codex" {
+                json!({"type":"event_msg","payload":{"thread_id":sid,"type":"item_completed","item":{"type":if user{"UserMessage"}else{"AgentMessage"},"content":[{"type":if user{"text"}else{"Text"},"text":text}]}}})
+            } else {
+                let role = if user { "user" } else { "assistant" };
+                json!({"type":role,"sessionId":sid,"isSidechain":false,"message":{"role":role,"content":[{"type":"text","text":text}]}})
+            };
+            format!("{v}\n")
+        };
+        let mut data = line(true, "old");
+        fs::write(&file, &data)?;
+        poll().await?;
+        assert!(ui.posts().is_empty());
+        data.push_str(&line(true, "question"));
+        data.push_str(&format!("{}\n",json!({"type":"user","isSidechain":false,"sessionId":sid,"message":{"role":"user","content":[{"type":"tool_result","content":"private"}]}})));
+        data.push_str(&format!(
+            "{}\n",
+            json!({"type":"response_item","payload":{"role":"assistant","content":"duplicate"}})
+        ));
+        data.push_str(&line(false, "answer"));
+        fs::write(&file, data.trim_end())?;
+        poll().await?;
+        assert_eq!(ui.posts().len(), 1);
+        fs::write(&file, &data)?;
+        poll().await?;
+        poll().await?;
+        let posts = ui.posts();
+        assert_eq!(posts.len(), 2);
+        assert!(
+            posts[0].1["content"]
+                .as_str()
+                .unwrap()
+                .ends_with("question")
+        );
+        assert!(posts[1].1["content"].as_str().unwrap().ends_with("answer"));
+        assert_eq!(posts[1].1["flags"], 4100);
+        assert!(app.live.lock().unwrap().is_empty());
+        recovery::starting(&app.store, "100")?;
+        data.push_str(&line(false, "already delivered"));
+        fs::write(&file, &data)?;
+        poll().await?;
+        assert_eq!(ui.posts().len(), 2);
+    }
+    Ok(())
+}

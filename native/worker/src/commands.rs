@@ -247,6 +247,7 @@ fn release_session(
         }
     }
     for table in [
+        "transcript_cursor",
         "quota_resume",
         "schedules",
         "undelivered",
@@ -292,7 +293,7 @@ fn release_session(
     })
 }
 use crate::providers::other;
-fn files() -> Result<Vec<(std::time::SystemTime, String, PathBuf)>> {
+pub(crate) fn files() -> Result<Vec<(std::time::SystemTime, String, PathBuf)>> {
     let mut dirs = vec![history::home()?.join("sessions")];
     for length in [4, 2, 2] {
         let mut next = vec![];

@@ -80,6 +80,7 @@ pub async fn close(app: &App, tid: &str) -> Result<String> {
     );
     for table in [
         "backlog",
+        "transcript_cursor",
         "quota_resume",
         "schedules",
         "peers",

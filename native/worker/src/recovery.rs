@@ -202,6 +202,11 @@ pub fn held(s: &Store, tid: &str) -> Result<String> {
 }
 
 pub fn starting(s: &Store, tid: &str) -> Result<()> {
+    // The runner delivers this turn. Rebaseline after it finishes, including across restarts.
+    s.db()?.execute(
+        "UPDATE transcript_cursor SET pos=NULL WHERE tid=? AND owner=?",
+        params![tid, s.owner],
+    )?;
     // A gateway claim normally committed this exact row already. Preserve
     // the fallback for scheduled turns and for a turn that just went idle.
     s.db()?.execute(

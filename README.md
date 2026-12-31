@@ -80,6 +80,12 @@ Use the parent channel to start or find sessions. Use the task thread for follow
 
 Use `/usage hourly:True` in the private channel to get hourly usage and system health. The same `/usage` report shows live Codex limits and the latest local Claude Code quota snapshot. Claude Code controls when the snapshot refreshes. Nightwire shows its age, marks snapshots at least an hour old as stale, and omits expired windows. Weekly pace is calculated at the time of the snapshot. No Claude prompt or extra credentials are required.
 
+### Continue a linked session outside Discord
+
+When you continue the same Codex or Claude session in another local client, Nightwire checks its transcript about every five seconds while the thread is idle. It posts new prompts as **You / External session** and visible assistant text as **Codex / External session** or **Claude / External session**. These are silent Discord messages. Nightwire never submits them to the agent. Anyone with access to the thread can see that text.
+
+Sync starts at the end of an existing log and stores a read position across restarts. It skips prior history, tool events, private reasoning and attachment data. During a Nightwire turn the runner owns delivery. The next idle check establishes a fresh position to avoid echoes. Changes made before that check can be skipped. Unavailable logs are checked again after five minutes. An interrupted Discord send is not replayed automatically.
+
 ### Claude subscription limits
 
 Nightwire watches %LOCALAPPDATA%\RealityMarble\claude-limits.json for changes and polls every 30 seconds. The status line supplies the five-hour and weekly windows. Discord shows local reset times and the age of the file. Expired or missing windows are omitted. If you already use Reality Marble's exporter, no setup is needed.

@@ -28,6 +28,7 @@ mod power;
 mod store;
 #[cfg(test)]
 mod tests;
+mod transcript;
 mod uploads;
 mod usage;
 use anyhow::{Context, Result, ensure};
@@ -1147,6 +1148,7 @@ async fn serve(config: PathBuf) -> Result<()> {
                 ready = true;
                 tokio::spawn(recovery::watch(app.clone()));
                 tokio::spawn(schedule::watch(app.clone()));
+                tokio::spawn(transcript::watch(app.clone()));
                 let a = app.clone();
                 tokio::spawn(async move {
                     while a.online().await.is_err() {
