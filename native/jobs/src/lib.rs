@@ -2,6 +2,9 @@
 //! Keep the Job alive through all child I/O. Dropping it ends all descendants.
 #![cfg(windows)]
 
+mod search;
+pub use search::paths;
+
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;

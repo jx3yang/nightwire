@@ -962,6 +962,7 @@ async fn connect(config: &std::path::Path, s: &Store) -> Result<Discord> {
 async fn preflight(config: &std::path::Path) -> Result<()> {
     let s = Store::load(config)?;
     let n = s.check()?;
+    println!("Claude Code executable found: {}", claude::installed());
     let api = connect(config, &s).await?;
     let user = api.api(Method::GET, "users/@me", Value::Null).await?;
     let id = user["id"].as_str().context("bot id")?;

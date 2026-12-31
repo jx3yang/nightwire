@@ -32,11 +32,7 @@ fn valid(s: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
-pub(super) fn paths() -> Vec<PathBuf> {
-    env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .filter(|p| p.is_absolute())
-        .collect()
-}
+pub(super) use nightwire_jobs::paths;
 pub(crate) fn clean(cmd: &mut std::process::Command) -> Result<()> {
     cmd.env_clear().env("PATH", env::join_paths(paths())?);
     let keys = "HOME LANG LC_ALL SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC PATHEXT

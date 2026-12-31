@@ -61,6 +61,8 @@ fn config_key(cwd: &Path) -> Option<u64> {
         "HOME"
     })?);
     let mut hash = DefaultHasher::new();
+    #[cfg(windows)]
+    nightwire_jobs::paths().hash(&mut hash);
     for dir in std::iter::once(home.as_path()).chain(cwd.ancestors()) {
         let path = dir.join(".codex/config.toml");
         match fs::read(&path) {

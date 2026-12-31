@@ -182,6 +182,9 @@ pub fn program(dir: &Path) -> Option<PathBuf> {
 
 fn command(cwd: &Path, access: Option<Access>) -> Result<tokio::process::Command> {
     // Don't search the working directory or pass through Discord credentials.
+    #[cfg(windows)]
+    let path = nightwire_jobs::paths();
+    #[cfg(not(windows))]
     let path: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
         .filter(|p| p.is_absolute())
         .collect();

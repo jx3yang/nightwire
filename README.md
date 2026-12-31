@@ -145,6 +145,8 @@ Open [dashboard.cmd](dashboard.cmd) after building to compare warm and cold star
 
 ## Troubleshooting
 
+**Installed Claude Code while Nightwire was running?** Start a new turn. Nightwire checks the PATH it inherited, then the current Windows machine and user PATH entries, then `%USERPROFILE%\.local\bin` for `claude.exe`. Run `doctor` below to check discovery. Existing agent processes keep their environment. If you replaced a CLI and an older executable still comes first on the inherited PATH, restart the supervisor when idle.
+
 If Discord is silent, run these read-only checks from the checkout.
 
 ~~~powershell
