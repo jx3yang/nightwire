@@ -128,16 +128,82 @@ fn uuid() -> Result<String> {
     ))
 }
 
+/// Lives in the Discord process so legacy runners can also report activity.
+/// Count signals, never infer a completed task or expose tool inputs.
+#[derive(Default)]
+pub struct Activity {
+    last_post: std::time::Duration,
+    signals: u64,
+    legacy_announced: bool,
+}
+impl Activity {
+    pub fn observe(&mut self, event: &Event, elapsed: std::time::Duration) -> Option<String> {
+        match event {
+            Event::Commentary(_) | Event::PeerCommentary(..) => {
+                self.last_post = elapsed;
+                self.signals = 0;
+            }
+            Event::Progress(text) => {
+                self.signals += 1;
+                let legacy = text == "Claude is working.";
+                if legacy && !self.legacy_announced {
+                    self.legacy_announced = true;
+                    self.last_post = elapsed;
+                    self.signals = 0;
+                    return Some("Activity report: this turn is still on an older runner. Claude reported activity, but this runner cannot forward its progress text. New turns use the updated integration.".into());
+                }
+                let secs = elapsed.saturating_sub(self.last_post).as_secs();
+                if secs >= 180 {
+                    let n = std::mem::take(&mut self.signals);
+                    self.last_post = elapsed;
+                    let label = match text.as_str() {
+                        "Reading files..."
+                        | "Running a command..."
+                        | "Editing files..."
+                        | "Searching files..."
+                        | "Running a subagent..."
+                        | "Checking the web..."
+                        | "Updating the plan..."
+                        | "Using a tool..."
+                        | "Subagent working..."
+                        | "Subagent reported back."
+                        | "Compacting context..."
+                        | "Writing a response..." => text.as_str(),
+                        _ => "Waiting for the next response.",
+                    };
+                    return Some(format!(
+                        "Activity report: {n} signals in the last {}m. Latest: {label}",
+                        secs / 60
+                    ));
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
 #[derive(Default)]
 struct Display {
     pending: Vec<String>,
     model: Option<String>,
     effort: Option<String>,
     started: bool,
+    last_child_update: Option<Instant>,
+    streamed_tool: Option<String>,
 }
 impl Display {
     fn activity(&mut self, v: &Value, mut emit: impl FnMut(Event) -> Result<()>) -> Result<()> {
         if !v["parent_tool_use_id"].is_null() {
+            // Child text and settings belong to a different conversation.
+            if matches!(v["type"].as_str(), Some("assistant" | "tool_progress"))
+                && self
+                    .last_child_update
+                    .is_none_or(|t| t.elapsed().as_secs() >= 15)
+            {
+                self.last_child_update = Some(Instant::now());
+                emit(Event::Progress("Subagent working...".into()))?;
+            }
             return Ok(());
         }
         let msg = &v["message"];
@@ -170,6 +236,9 @@ impl Display {
             "stream_event" => {
                 let ev = &v["event"];
                 if ev["type"] == "message_start" {
+                    // Another lead response means any earlier text was intermediate.
+                    self.flush(&mut emit)?;
+                    self.streamed_tool = None;
                     self.started = false
                 }
                 if ev["delta"]["type"] == "text_delta" && !self.started {
@@ -179,6 +248,7 @@ impl Display {
                 }
                 if ev["type"] == "content_block_start" && ev["content_block"]["type"] == "tool_use"
                 {
+                    self.streamed_tool = ev["content_block"]["id"].as_str().map(str::to_owned);
                     self.tool(&ev["content_block"]["name"], &mut emit)?;
                 }
             }
@@ -192,7 +262,12 @@ impl Display {
                     {
                         self.pending.push(t.into());
                     }
-                    if block["type"] == "tool_use" {
+                    if block["type"] == "tool_use"
+                        && !self
+                            .streamed_tool
+                            .take()
+                            .is_some_and(|id| block["id"] == id)
+                    {
                         self.tool(&block["name"], &mut emit)?
                     }
                 }
@@ -244,6 +319,9 @@ impl Display {
 async fn stream(pipe: &mut Pipe, mut current: Option<String>) -> Result<()> {
     let mut display = Display::default();
     let mut pending = HashMap::<String, Receipt>::new();
+    // Claude may return a result before it starts a follow-up received
+    // during final text. Keep stdin available for the queued continuation.
+    let mut queued = std::collections::HashSet::<String>::new();
     let mut answer: Option<String> = None;
     loop {
         tokio::select! {
@@ -272,25 +350,42 @@ async fn stream(pipe: &mut Pipe, mut current: Option<String>) -> Result<()> {
                     return pipe.finish(&answer.context("missing Claude result")?)
                 };
                 let v:Value=serde_json::from_str(&line)?;
-                if !v["parent_tool_use_id"].is_null(){continue}
+                if !v["parent_tool_use_id"].is_null(){
+                    display.activity(&v,|event|pipe.emit(event))?;
+                    continue
+                }
                 if (v["type"]=="system" && v["subtype"]=="init") || v["type"]=="result"{
                     let id=v["session_id"].as_str().context("missing session")?;
                     ensure!(valid(id) && current.as_deref().is_none_or(|s|s==id));
                     current=Some(id.into());
                     pipe.emit(Event::Session(id.into()))?;
                 }
+                if v["type"]=="command_lifecycle" && current.is_some() && v["session_id"].as_str()==current.as_deref()
+                    && let Some(id)=v["command_uuid"].as_str() {
+                    match v["state"].as_str(){
+                        Some("queued") if pending.contains_key(id)=>{queued.insert(id.to_owned());}
+                        Some("started"|"completed"|"cancelled"|"failed")=>{queued.remove(id);}
+                        _=>{}
+                    }
+                }
                 if v["type"]=="user" && v["session_id"].as_str()==current.as_deref() && current.is_some()
                     && let Some(id)=v["uuid"].as_str() && let Some(mut r)=pending.remove(id){
+                    queued.remove(id);
                     r.recorded=Some(crate::epoch() as u64);
                     pipe.emit(Event::Steered(r))?;
                 }
                 if v["type"]=="result"{
                     ensure!(v["subtype"]=="success" && v["is_error"]!=true);
                     let text=v["result"].as_str().context("missing result")?;
-                    // Close input once and drain any subsequent result for a late follow-up.
+                    display.pending.clear();
+                    if !queued.is_empty() && answer.is_none(){
+                        pipe.emit(Event::Commentary(text.into()))?;
+                        pipe.emit(Event::Progress("Claude queued your follow-up. Waiting for it to start...".into()))?;
+                        continue
+                    }
+                    // Older CLIs without command events can still emit another result after EOF.
                     if let Some(first)=answer.replace(text.into()){pipe.emit(Event::Commentary(first))?}
                     else{pipe.shutdown_input().await?}
-                    display.pending.clear();
                 }else{display.activity(&v,|event|pipe.emit(event))?}
             }
         }
@@ -322,6 +417,26 @@ mod tests {
         }
     }
     #[test]
+    fn activity_reports_are_bounded_and_reset_after_commentary() {
+        let mut state = Activity::default();
+        let mut observe = |t, evt| state.observe(&evt, std::time::Duration::from_secs(t));
+        let legacy = || Event::Progress("Claude is working.".into());
+        assert!(observe(1, legacy()).unwrap().contains("older runner"));
+        assert!(observe(2, legacy()).is_none());
+        assert!(observe(180, Event::Commentary("update".into())).is_none());
+        assert!(observe(181, legacy()).is_none());
+        let report = observe(360, Event::Progress("private".into())).unwrap();
+        assert!(!report.contains("private"));
+        assert!(report.contains("2 signals"));
+        assert!(observe(361, legacy()).is_none());
+        assert!(
+            observe(540, Event::Progress("Editing files...".into()))
+                .unwrap()
+                .contains("Editing files")
+        );
+    }
+
+    #[test]
     fn visible_text_and_tools_only() -> Result<()> {
         let mut display = Display::default();
         let mut events = vec![];
@@ -339,7 +454,30 @@ mod tests {
             })?;
         }
         assert!(
-            matches!(events.as_slice(),[Event::AgentSettings(Some(m),Some(e)),Event::Commentary(t),Event::Progress(p)] if m=="claude-example" && e=="medium" && t=="Checking tests." && p=="Running a command...")
+            matches!(events.as_slice(),[Event::AgentSettings(Some(m),Some(e)),Event::Progress(child),Event::Commentary(t),Event::Progress(p)] if child=="Subagent working..." && m=="claude-example" && e=="medium" && t=="Checking tests." && p=="Running a command...")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn stream_keeps_intermediate_text_and_reports_each_tool_once() -> Result<()> {
+        let mut d = Display::default();
+        let mut events = vec![];
+        for v in [
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"Earlier response"}]}}),
+            json!({"type":"stream_event","event":{"type":"message_start"}}),
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"Checking"}]}}),
+            json!({"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"a","name":"Read"}}}),
+            json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Read"}]}}),
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"Final"}]}}),
+        ] {
+            d.activity(&v, |e| {
+                events.push(e);
+                Ok(())
+            })?;
+        }
+        assert!(
+            matches!(events.as_slice(),[Event::Commentary(a),Event::Commentary(b),Event::Progress(c)] if a=="Earlier response" && b=="Checking" && c=="Reading files...")
         );
         Ok(())
     }
@@ -360,10 +498,14 @@ mod tests {
           $m=[Console]::ReadLine()|ConvertFrom-Json
           if ($m.message.content[0].type -ne 'image') {exit 1}
           @{type='user';uuid='other';session_id=$id}|ConvertTo-Json -Compress
-          @{type='user';uuid=$m.uuid;session_id=$id}|ConvertTo-Json -Compress
+          @{type='command_lifecycle';state='queued';command_uuid=$m.uuid;session_id=$id}|ConvertTo-Json -Compress
           @{type='result';session_id=$id;subtype='success';result='first'}|ConvertTo-Json -Compress
-          [void][Console]::In.ReadToEnd()
+          @{type='user';uuid=$m.uuid;session_id=$id}|ConvertTo-Json -Compress
+          $next=[Console]::ReadLine()|ConvertFrom-Json
+          if ($null -eq $next.uuid) {exit 2}
+          @{type='user';uuid=$next.uuid;session_id=$id}|ConvertTo-Json -Compress
           @{type='result';session_id=$id;subtype='success';result='second'}|ConvertTo-Json -Compress
+          [void][Console]::In.ReadToEnd()
         "#,
         ]);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -373,10 +515,29 @@ mod tests {
         std::fs::write(&image, b"synthetic")?;
         tx.send(Command::Images("question".into(), vec![image], Some(123)))
             .unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(20), stream(&mut pipe, None)).await??;
+        let (copy, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        let drive = async {
+            while let Some(e) = events.recv().await {
+                if matches!(e, Event::Commentary(_)) {
+                    tx.send(Command::Steer("change".into(), Some(124))).unwrap();
+                }
+                let done = matches!(e, Event::Answer(_));
+                copy.send(e).unwrap();
+                if done {
+                    break;
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            tokio::try_join!(stream(&mut pipe, None), async {
+                drive.await;
+                Ok(())
+            })
+        })
+        .await??;
         let mut receipts = vec![];
         let mut text = vec![];
-        while let Ok(e) = events.try_recv() {
+        while let Ok(e) = observed.try_recv() {
             match e {
                 Event::Steered(r) => receipts.push(r),
                 Event::Commentary(s) => text.push(format!("update {s}")),
@@ -385,10 +546,21 @@ mod tests {
             }
         }
         assert_eq!(text, ["update first", "second"]);
-        assert_eq!(receipts.len(), 2);
-        assert_eq!(receipts[0].message, Some(123));
-        assert_eq!(receipts[0].client_id, receipts[1].client_id);
-        assert!(receipts[0].recorded.is_none() && receipts[1].recorded.is_some());
+        assert_eq!(receipts.len(), 4);
+        // Both sends can precede either replay. Match the original Discord message.
+        for mid in [123, 124] {
+            let pair = receipts
+                .iter()
+                .filter(|r| r.message == Some(mid))
+                .collect::<Vec<_>>();
+            assert_eq!(pair.len(), 2);
+            assert_eq!(pair[0].client_id, pair[1].client_id);
+            assert!(pair[0].recorded.is_none() && pair[1].recorded.is_some());
+        }
+        assert_ne!(
+            receipts.first().unwrap().client_id,
+            receipts.last().unwrap().client_id
+        );
         Ok(())
     }
 
