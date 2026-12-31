@@ -28,7 +28,10 @@ pub(super) fn allowed(agent: &str, levels: &[&str], e: &str) -> bool {
 pub(crate) async fn load(agent: &str) -> Catalog {
     if agent == "claude" {
         if cfg!(test) {
-            return Catalog::default();
+            return Catalog::claude(
+                &json!({"state":{"model":"claude-fixture","thinking":{"effort":"medium"}}}),
+                &Value::Null,
+            );
         }
         return tokio::task::spawn_blocking(|| {
             let root = PathBuf::from(env::var_os("USERPROFILE")?).join(".claude");

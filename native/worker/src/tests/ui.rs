@@ -154,18 +154,23 @@ struct Ui {
 
 #[tokio::test]
 async fn runner_rejoins_original_card_and_buffers_across_update() -> Result<()> {
-    let ui = Ui::new("codex", "read", None)?;
+    check_card_handoff("codex").await?;
+    check_card_handoff("claude").await
+}
+
+async fn check_card_handoff(agent: &str) -> Result<()> {
+    let ui = Ui::new(agent, "read", None)?;
     let app = &ui.app;
     let root = ui._dir.path().join("runners");
     let dir = root.join("a".repeat(32));
     fs::create_dir_all(&dir)?;
     let s = &app.store;
     let req = s.turn("100", "original".into())?.request;
-    runner::prepare(&dir, "codex", "solo", &req, "100", &s.file)?;
-    let meta = json!({"thread":"100","agent":"codex","strategy":"solo","card":"1","began":epoch()-30,"identity":[s.owner,s.guild,s.parent]});
+    runner::prepare(&dir, agent, "solo", &req, "100", &s.file)?;
+    let meta = json!({"thread":"100","agent":agent,"strategy":"solo","card":"1","began":epoch()-30,"identity":[s.owner,s.guild,s.parent]});
     fs::write(dir.join("turn.json"), serde_json::to_vec(&meta)?)?;
     fs::write(dir.join("started"), [])?;
-    let old = Ui::new("codex", "read", None)?;
+    let old = Ui::new(agent, "read", None)?;
     let (sender, _rx) = mpsc::unbounded_channel();
     old.app.live.lock().unwrap().insert("100".into(), sender);
     assert!(!old.app.begin_handoff(true)); // No runner yet, e.g. approval.
@@ -207,6 +212,14 @@ async fn runner_rejoins_original_card_and_buffers_across_update() -> Result<()> 
     );
     assert!(handover::scan(s, &root)?.is_empty());
     assert!(!dir.join("launch").exists());
+    if agent == "claude" {
+        assert!(ui.posts().iter().any(|(route, data)| {
+            route == EDIT
+                && data["content"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("claude-fixture") && s.contains("medium effort"))
+        }));
+    }
     Ok(())
 }
 impl Ui {

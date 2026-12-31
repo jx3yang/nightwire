@@ -261,12 +261,8 @@ impl App {
             let mut rx = rx;
             let result = async {
                 let dispatch = Instant::now();
-                if let Some(saved) = resume {
-                    card.restore(&app, &tid, &saved.data).await;
-                    return app
-                        .execute(&tid, settings, rx, &mut card, Some(saved), ship)
-                        .await;
-                }
+                // A runner started before settings telemetry may have an empty
+                // snapshot. Resolve defaults first, then let saved values win.
                 if settings.agent == "codex" {
                     #[cfg(test)]
                     let config = Some(app.store.file.with_file_name("codex-test.toml"));
@@ -280,6 +276,12 @@ impl App {
                     let r = &settings.request;
                     let (m, e) = cat.effective(r.model.as_deref(), r.effort.as_deref());
                     card.settings(m, e);
+                }
+                if let Some(saved) = resume {
+                    card.restore(&app, &tid, &saved.data).await;
+                    return app
+                        .execute(&tid, settings, rx, &mut card, Some(saved), ship)
+                        .await;
                 }
                 card.render(
                     &app,
