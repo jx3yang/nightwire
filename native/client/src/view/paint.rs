@@ -1,8 +1,9 @@
 use super::*;
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_FOCUS, ODS_SELECTED};
-pub(super) const BG: u32 = 0x101318;
-pub(super) const SIDE: u32 = 0x171b22;
-pub(super) const PANEL: u32 = 0x20262f;
+pub(super) const BG: u32 = 0x0d141e;
+pub(super) const SIDE: u32 = 0x141f2c;
+pub(super) const PANEL: u32 = 0x1c2d3c;
+pub(super) const POPUP: u32 = 0x203344;
 pub(super) const WHITE: u32 = 0xeff3fa;
 pub(super) const MUTED: u32 = 0x9aa9bd;
 const GREEN: u32 = 0x74e5c2;
@@ -33,6 +34,48 @@ fn card(dc: HDC, r: RECT, c: u32, radius: i32) {
         );
         SelectObject(dc, pen);
         SelectObject(dc, brush);
+    }
+}
+// Cool rim light and a translucent-looking tint, drawn only on invalidation.
+fn glass(dc: HDC, mut r: RECT, c: u32, radius: i32) {
+    let tint = |amount: u32| {
+        let mix =
+            |shift: u32| ((((c >> shift) & 255) * (256 - amount) + 255 * amount) >> 8) << shift;
+        mix(16) | mix(8) | mix(0)
+    };
+    card(dc, r, tint(40), radius);
+    unsafe {
+        InflateRect(&mut r, -1, -1);
+        let old = SaveDC(dc);
+        let d = px(radius * 2) - 2;
+        let clip = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, d, d);
+        ExtSelectClipRgn(dc, clip, RGN_AND);
+        DeleteObject(clip);
+        let vertex = |x, y, color: u32| TRIVERTEX {
+            x,
+            y,
+            Red: (color >> 8) as u16 & 0xff00,
+            Green: color as u16 & 0xff00,
+            Blue: (color << 8) as u16,
+            Alpha: 0xffff,
+        };
+        let vertices = [
+            vertex(r.left, r.top, tint(16)),
+            vertex(r.right, r.bottom, c),
+        ];
+        let mesh = GRADIENT_RECT {
+            UpperLeft: 0,
+            LowerRight: 1,
+        };
+        GdiGradientFill(
+            dc,
+            vertices.as_ptr(),
+            2,
+            (&mesh as *const GRADIENT_RECT).cast(),
+            1,
+            GRADIENT_FILL_RECT_V,
+        );
+        RestoreDC(dc, old);
     }
 }
 fn rect(x: i32, y: i32, w: i32, h: i32) -> RECT {
@@ -155,19 +198,22 @@ pub(super) fn background(hwnd: HWND) {
         fill(dc, rect(side, px(83), w - side, 1), LINE);
         let (x, width) = column(w);
         let box_y = h - px(146);
-        let focused = GetFocus() == GetDlgItem(hwnd, INPUT as i32);
-        card(
-            dc,
-            rect(x, box_y, width, px(122)),
-            if focused { 0x47756e } else { 0x394453 },
-            17,
-        );
-        card(
-            dc,
-            rect(x + 1, box_y + 1, width - 2, px(122) - 2),
-            PANEL,
-            16,
-        );
+        let mode = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        if mode != 2 {
+            let focused = GetFocus() == GetDlgItem(hwnd, INPUT as i32);
+            card(
+                dc,
+                rect(x, box_y, width, px(122)),
+                if focused { 0x5fbcaf } else { 0x42596c },
+                17,
+            );
+            card(
+                dc,
+                rect(x + 1, box_y + 1, width - 2, px(122) - 2),
+                PANEL,
+                16,
+            );
+        }
         // Geometric Nightwire mark.
         let mark = |x, y, w, h| fill(dc, rect(px(x), px(y), px(w), px(h)), GREEN);
         mark(22, 24, 5, 23);
@@ -181,16 +227,16 @@ pub(super) fn background(hwnd: HWND) {
             dc,
             SendMessageW(GetDlgItem(hwnd, LABEL as i32), WM_GETFONT, 0, 0) as HGDIOBJ,
         );
-        if width >= px(680) {
+        if mode != 2 && width >= px(700) {
             text(
                 dc,
-                rect(x + width - px(194), h - px(72), px(76), px(36)),
-                "Ctrl + ↵",
+                rect(x + width - px(236), h - px(72), px(120), px(36)),
+                "Shift + ↵  newline",
                 MUTED,
                 true,
             );
         }
-        if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0 {
+        if mode == 1 {
             let mid = (px(84) + box_y) / 2;
             let cx = x + width / 2;
             if box_y > px(284) {
@@ -248,36 +294,6 @@ pub(super) fn draw(item: &DRAWITEMSTRUCT) {
         let dc = item.hDC;
         let mut r = item.rcItem;
         let old = SaveDC(dc);
-        if item.CtlType == windows_sys::Win32::UI::Controls::ODT_MENU {
-            // The popup owns a stable entry array for its entire modal lifetime.
-            let entry = &*(item.itemData as *const MenuEntry);
-            SelectObject(dc, entry.font);
-            fill(dc, r, PANEL);
-            if item.itemState & ODS_SELECTED != 0 {
-                InflateRect(&mut r, -3, -1);
-                card(dc, r, 0x354454, 6);
-            }
-            if entry.checked {
-                text(
-                    dc,
-                    rect(r.left + px(6), r.top, px(24), r.bottom - r.top),
-                    "✓",
-                    GREEN,
-                    true,
-                );
-            }
-            r.left += px(36);
-            r.right -= px(8);
-            text(
-                dc,
-                r,
-                entry.label,
-                if entry.checked { GREEN } else { WHITE },
-                false,
-            );
-            RestoreDC(dc, old);
-            return;
-        }
         SelectObject(dc, SendMessageW(item.hwndItem, WM_GETFONT, 0, 0) as HGDIOBJ);
         let selected = item.itemState & ODS_SELECTED != 0;
         let focus = item.itemState & ODS_FOCUS != 0;
@@ -286,19 +302,46 @@ pub(super) fn draw(item: &DRAWITEMSTRUCT) {
             r,
             if matches!(id, SEND | AGENT | MODEL | EFFORT) {
                 PANEL
+            } else if id == PICKER {
+                POPUP
             } else if id == STOP {
                 BG
             } else {
                 SIDE
             },
         );
-        if id == SESSIONS && item.itemID != u32::MAX {
+        if matches!(id, SESSIONS | PICKER) && item.itemID != u32::MAX {
             let index = item.itemID as usize;
             let n = SendMessageW(item.hwndItem, LB_GETTEXTLEN, index, 0);
             if n >= 0 {
                 let mut buf = vec![0; n as usize + 1];
                 SendMessageW(item.hwndItem, LB_GETTEXT, index, buf.as_mut_ptr() as isize);
                 let line = String::from_utf16_lossy(&buf[..n as usize]);
+                if id == PICKER {
+                    let checked = (GetWindowLongPtrW(item.hwndItem, GWLP_USERDATA) as usize
+                        & 0xffff)
+                        == index;
+                    InflateRect(&mut r, -px(4), -px(2));
+                    let base = if selected { 0x304b5b } else { POPUP };
+                    let color = hover::blend(item.hwndItem, Some(index), base, 0x415d70);
+                    if color != POPUP {
+                        glass(dc, r, color, 8);
+                    }
+                    if checked {
+                        text(
+                            dc,
+                            rect(r.left + px(4), r.top, px(24), r.bottom - r.top),
+                            "✓",
+                            GREEN,
+                            true,
+                        );
+                    }
+                    r.left += px(32);
+                    r.right -= px(8);
+                    text(dc, r, &line, if checked { GREEN } else { WHITE }, false);
+                    RestoreDC(dc, old);
+                    return;
+                }
                 let (agent, name) = line.split_once("   ·   ").unwrap_or(("", &line));
                 let color = match agent {
                     "codex" => 0x83baff,
@@ -357,21 +400,23 @@ pub(super) fn draw(item: &DRAWITEMSTRUCT) {
                 r.right -= px(12);
                 text(dc, r, name, if selected { WHITE } else { 0xc3cdda }, false);
             }
-        } else if id != SESSIONS {
+        } else if !matches!(id, SESSIONS | PICKER) {
             let c = if id == SEND {
                 if selected || item.itemState & ODS_DISABLED != 0 {
                     0x55b69e
+                } else if focus {
+                    0xb8ffed
                 } else {
                     GREEN
                 }
             } else if selected || focus {
-                0x334150
+                0x36566b
             } else {
                 PANEL
             };
             let setting = matches!(id, AGENT | MODEL | EFFORT);
             let c = if setting && !selected && !focus {
-                0x2b333f
+                0x253a4b
             } else {
                 c
             };
@@ -381,7 +426,7 @@ pub(super) fn draw(item: &DRAWITEMSTRUCT) {
                 _ => 0x3d4a5c,
             };
             let enabled = item.itemState & ODS_DISABLED == 0;
-            card(
+            glass(
                 dc,
                 r,
                 if selected || !enabled {
@@ -438,10 +483,6 @@ pub(super) fn draw(item: &DRAWITEMSTRUCT) {
                 },
                 id != MACHINE,
             );
-            if focus {
-                InflateRect(&mut r, -4, -4);
-                DrawFocusRect(dc, &r);
-            }
         }
         RestoreDC(dc, old);
     }

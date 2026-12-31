@@ -86,7 +86,7 @@ fn hit(hwnd: HWND, id: usize) -> Option<usize> {
         {
             return None;
         }
-        if id != SESSIONS {
+        if !matches!(id, SESSIONS | PICKER) {
             return Some(BUTTON);
         }
         let xy = ((pt.y as u16 as usize) << 16) | pt.x as u16 as usize;
@@ -165,8 +165,8 @@ unsafe extern "system" fn events(
             WM_MOUSEMOVE => target(hwnd, hit(hwnd, id), false),
             WM_MOUSELEAVE => target(hwnd, None, false),
             WM_ENABLE | WM_SHOWWINDOW if w == 0 => target(hwnd, None, true),
-            LB_RESETCONTENT if id == SESSIONS => target(hwnd, None, true),
-            WM_MOUSEWHEEL | WM_VSCROLL | WM_KEYDOWN if id == SESSIONS => {
+            LB_RESETCONTENT if matches!(id, SESSIONS | PICKER) => target(hwnd, None, true),
+            WM_MOUSEWHEEL | WM_VSCROLL | WM_KEYDOWN if matches!(id, SESSIONS | PICKER) => {
                 let result = DefSubclassProc(hwnd, msg, w, l);
                 target(hwnd, hit(hwnd, id), false);
                 return result;
@@ -180,7 +180,7 @@ unsafe extern "system" fn events(
 pub(super) fn install(ctrl: HWND, id: usize) {
     if matches!(
         id,
-        MACHINE | SESSIONS | REFRESH | SEND | STOP | AGENT | MODEL | EFFORT
+        MACHINE | SESSIONS | PICKER | REFRESH | SEND | STOP | AGENT | MODEL | EFFORT
     ) {
         // SAFETY: called by View::new on the creating thread.
         unsafe {

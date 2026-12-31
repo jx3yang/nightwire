@@ -39,13 +39,12 @@ fn px(n: i32) -> i32 {
     unsafe { n * GetDpiForSystem() as i32 / 96 }
 }
 
+mod conversation;
 mod hover;
 mod paint;
-struct MenuEntry<'a> {
-    label: &'a str,
-    checked: bool,
-    font: HFONT,
-}
+mod picker;
+pub(crate) use conversation::Conversation;
+const PICKER: usize = 17;
 
 fn column(w: i32) -> (i32, i32) {
     let width = (w - px(248 + 56)).min(px(840));
@@ -75,7 +74,9 @@ fn layout(hwnd: HWND) {
         place(LABEL, px(24), px(150), px(190), px(24));
         place(SESSIONS, p, px(181), left, h - px(265));
         place(REFRESH, p, h - px(62), left, px(38));
-        let stop = GetWindowLongPtrW(hwnd, GWLP_USERDATA) == 0;
+        let mode = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+        let stop = mode == 0;
+        ShowWindow(GetDlgItem(hwnd, PICKER as i32), SW_HIDE);
         place(STOP, x + right - px(154), px(21), px(154), px(38));
         place(
             TITLE,
@@ -91,9 +92,21 @@ fn layout(hwnd: HWND) {
             right - if stop { px(162) } else { 0 },
             px(24),
         );
-        place(CHAT, x, px(108), right, h - px(300));
+        place(
+            CHAT,
+            x,
+            px(108),
+            right,
+            h - px(if mode == 2 { 168 } else { 300 }),
+        );
         place(INPUT, x + px(18), h - px(129), right - px(36), px(50));
-        place(STATUS, x, h - px(173), right, px(23));
+        place(
+            STATUS,
+            x,
+            h - px(if mode == 2 { 43 } else { 173 }),
+            right,
+            px(23),
+        );
         let compact = right < px(560);
         let y = h - px(72);
         let a = if compact { px(84) } else { px(112) };
@@ -129,6 +142,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             WM_COMMAND => {
                 let id = w & 0xffff;
                 let code = (w >> 16) as u32;
+                if id == PICKER && code == LBN_KILLFOCUS {
+                    ShowWindow(l as HWND, SW_HIDE);
+                }
                 if id == INPUT && (code == EN_SETFOCUS || code == EN_KILLFOCUS) {
                     InvalidateRect(hwnd, null(), 0);
                 }
@@ -151,9 +167,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             }
             WM_MEASUREITEM => {
                 let item = &mut *(l as *mut windows_sys::Win32::UI::Controls::MEASUREITEMSTRUCT);
-                if item.CtlType == windows_sys::Win32::UI::Controls::ODT_MENU {
+                if item.CtlID as usize == PICKER {
                     item.itemHeight = px(36) as u32;
-                    item.itemWidth = px(236) as u32;
                 } else {
                     item.itemHeight = px(44) as u32;
                 }
@@ -169,6 +184,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 let bg = paint::rgb(match id {
                     BRAND | LABEL | SESSIONS => paint::SIDE,
                     INPUT => paint::PANEL,
+                    PICKER => paint::POPUP,
                     _ => paint::BG,
                 });
                 SetBkColor(dc, bg);
@@ -201,6 +217,7 @@ pub struct View {
 #[derive(Debug, PartialEq)]
 pub enum Event {
     Click(usize),
+    Chosen(usize, usize),
     Ready,
     Tick,
     Quit,
@@ -289,6 +306,7 @@ impl View {
                 (&dark as *const i32).cast(),
                 4,
             );
+            let rich = conversation::load();
             let button = WS_TABSTOP | BS_OWNERDRAW as u32;
             let edit = WS_TABSTOP | (ES_MULTILINE | ES_AUTOVSCROLL) as u32;
             for (id, kind, label, style) in [
@@ -308,7 +326,19 @@ impl View {
                 (REFRESH, "BUTTON", "Refresh sessions", button),
                 (TITLE, "STATIC", "Connecting…", 0),
                 (HEALTH, "STATIC", "", 0),
-                (CHAT, "EDIT", "", edit | ES_READONLY as u32),
+                (
+                    CHAT,
+                    if rich { "RICHEDIT50W" } else { "EDIT" },
+                    "",
+                    edit | ES_READONLY as u32,
+                ),
+                (
+                    PICKER,
+                    "LISTBOX",
+                    "",
+                    (LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT)
+                        as u32,
+                ),
                 (INPUT, "EDIT", "", edit | ES_WANTRETURN as u32),
                 (STATUS, "STATIC", "", 0),
                 (AGENT, "BUTTON", "Agent", button),
@@ -322,7 +352,8 @@ impl View {
                     wide(label).as_ptr(),
                     style
                         | WS_CHILD
-                        | WS_VISIBLE
+                        | WS_CLIPSIBLINGS
+                        | if id == PICKER { 0 } else { WS_VISIBLE }
                         | if matches!(id, TITLE | HEALTH | STATUS) {
                             0x4080
                         } else {
@@ -350,17 +381,29 @@ impl View {
                     0,
                 );
             }
+            if rich {
+                conversation::init(view.ctrl(CHAT));
+            }
             SendMessageW(view.ctrl(INPUT), EM_SETLIMITTEXT, 1_000_000, 0);
-            view.empty(true);
+            view.mode(true, false);
             layout(hwnd);
             Ok(view)
         }
     }
-    pub fn empty(&self, empty: bool) {
+    pub fn mode(&self, empty: bool, linked: bool) {
         unsafe {
-            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, empty as isize);
-            for id in [CHAT, STOP] {
-                ShowWindow(self.ctrl(id), if empty { SW_HIDE } else { SW_SHOWNA });
+            SetWindowLongPtrW(
+                self.hwnd,
+                GWLP_USERDATA,
+                if linked { 2 } else { empty as isize },
+            );
+            for id in [CHAT, STOP, INPUT, AGENT, MODEL, EFFORT, SEND] {
+                let show = match id {
+                    CHAT => !empty,
+                    STOP => !empty && !linked,
+                    _ => !linked,
+                };
+                ShowWindow(self.ctrl(id), if show { SW_SHOWNA } else { SW_HIDE });
             }
             layout(self.hwnd);
         }
@@ -374,59 +417,6 @@ impl View {
         unsafe {
             SendMessageW(self.ctrl(SESSIONS), LB_SETCURSEL, 0, 0);
         }
-        self.focus_input();
-    }
-    pub fn menu(&self, id: usize, options: &[String], current: usize) -> Option<usize> {
-        // Owner-drawn records live until TrackPopupMenu returns and the menu is destroyed.
-        unsafe {
-            let menu = CreatePopupMenu();
-            if menu.is_null() {
-                return None;
-            }
-            let entries: Vec<_> = options
-                .iter()
-                .enumerate()
-                .map(|(i, name)| MenuEntry {
-                    label: name,
-                    checked: i == current,
-                    font: self.fonts[0],
-                })
-                .collect();
-            for (i, entry) in entries.iter().enumerate() {
-                AppendMenuW(
-                    menu,
-                    MF_OWNERDRAW,
-                    i + 1,
-                    (entry as *const MenuEntry).cast(),
-                );
-            }
-            let mut r = RECT::default();
-            GetWindowRect(self.ctrl(id), &mut r);
-            let (y, flags) = if id == MACHINE {
-                (r.bottom + px(4), 0)
-            } else {
-                (r.top - px(4), TPM_BOTTOMALIGN)
-            };
-            let idx = TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD | TPM_NONOTIFY | flags,
-                r.left,
-                y,
-                0,
-                self.hwnd,
-                null(),
-            );
-            DestroyMenu(menu);
-            (idx as usize).checked_sub(1).filter(|i| *i < options.len())
-        }
-    }
-    pub fn choose_machine(&self) -> usize {
-        let names = self.machines.borrow();
-        if let Some(i) = self.menu(MACHINE, &names, self.machine.get()) {
-            self.machine.set(i);
-            self.text(MACHINE, &names[i]);
-        }
-        self.machine.get()
     }
     pub fn show(&self) {
         unsafe {
@@ -491,6 +481,12 @@ impl View {
         unsafe {
             let mut m = MSG::default();
             while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+                if let Some(event) = self.picker_event(&m) {
+                    if let Some(e) = event {
+                        return e;
+                    }
+                    continue;
+                }
                 match m.message {
                     ACTION => return Event::Click(m.wParam),
                     WM_KEYDOWN
@@ -507,7 +503,7 @@ impl View {
                     WM_KEYDOWN
                         if m.wParam == VK_RETURN as usize
                             && m.hwnd == self.ctrl(INPUT)
-                            && GetKeyState(VK_CONTROL as i32) < 0 =>
+                            && GetKeyState(VK_SHIFT as i32) >= 0 =>
                     {
                         if m.lParam & (1 << 30) == 0 {
                             return Event::Click(SEND);
@@ -545,13 +541,25 @@ impl Drop for View {
 mod tests {
     use super::*;
     #[test]
+    fn composer_sends_on_enter_and_ignores_key_repeat() -> Result<()> {
+        let ui = View::new()?;
+        unsafe {
+            PostMessageW(ui.ctrl(INPUT), WM_KEYDOWN, VK_RETURN as usize, 1 << 30);
+            PostMessageW(ui.ctrl(INPUT), WM_KEYDOWN, VK_RETURN as usize, 0);
+            wake(ui.handle());
+            assert_eq!(ui.next(), Event::Click(SEND));
+            assert_eq!(ui.next(), Event::Ready);
+        }
+        Ok(())
+    }
+    #[test]
     fn stop_is_hidden_on_start_and_posts_a_real_action() -> Result<()> {
         let ui = View::new()?;
         // SAFETY: hidden controls are owned by this test on its GUI thread.
         unsafe {
             let stop = ui.ctrl(STOP);
             assert_eq!(GetWindowLongW(stop, GWL_STYLE) as u32 & WS_VISIBLE, 0);
-            ui.empty(false);
+            ui.mode(false, false);
             assert_ne!(GetWindowLongW(stop, GWL_STYLE) as u32 & WS_VISIBLE, 0);
             SendMessageW(stop, BM_CLICK, 0, 0);
             let mut msg = MSG::default();

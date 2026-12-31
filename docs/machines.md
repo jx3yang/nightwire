@@ -23,11 +23,17 @@ Set-Location C:\Projects
 & "$bin\nightwire.exe" mesh serve
 ~~~
 
-Leave that terminal running. In another PowerShell window, run `C:\Projects\nightwire\native\target\release\nightwire-client.exe`. Select **This PC**, then **New session** (Ctrl+N). Choose the agent, model and effort in the composer. Press Ctrl+Enter to send. Your machine supplies the catalog. Existing sessions keep their agent. Model and effort selections are saved when you send and apply to the next turn. Steering a running turn doesn't switch its model.
+Leave that terminal running. In another PowerShell window, run `C:\Projects\nightwire\native\target\release\nightwire-client.exe`. Select **This PC**, then **New session** (Ctrl+N). Choose the agent, model and effort in the composer. Press Enter to send or Shift+Enter to insert a line break. Your machine supplies the catalog. Existing sessions keep their agent. Model and effort selections are saved when you send and apply to the next turn. Steering a running turn doesn't switch its model.
 
 Restart the standalone host from the same directory to continue its saved sessions. Wait for work to finish before closing it. After an interruption, check local changes before sending another instruction.
 
 Standalone uses workspace write mode by default, subject to the provider's actual enforcement. To explicitly allow full host operations, use `mesh serve --full-host`. Treat every paired machine as trusted to run commands as the host user.
+
+### Preview Discord chats without restarting the service
+
+Run `mesh serve --linked` in place of `mesh serve` on the Discord machine. Paired clients can view the owner's linked threads alongside standalone sessions. Selecting a linked thread reads the latest 100 Discord messages, showing your messages and Nightwire replies in chronological order. The client refreshes the open thread every 12 seconds. Attachments appear as filenames. Archived thread names may appear after the first read.
+
+This mode uses the local Nightwire configuration and bot credentials for read-only Discord requests. It leaves the service running, starts no second gateway and saves no copy of the conversation. Linked chats have no composer or stop controls. Use **New session** for a writable standalone conversation. To send into existing Discord sessions, use the service endpoint below.
 
 ### Existing Discord host
 

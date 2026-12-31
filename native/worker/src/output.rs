@@ -289,7 +289,7 @@ pub async fn component(app: &App, v: &Value, tid: &str) -> Result<()> {
 
 // For migrated threads without a native_answers row, reconstruct prior messages
 // only from this bot's own Discord history.
-fn answer_header(head: &str) -> bool {
+pub(crate) fn answer_header(head: &str) -> bool {
     ["codex", "koji", "claude"].iter().any(|agent| {
         let label = card::label(agent);
         head == format!("**{label}**")

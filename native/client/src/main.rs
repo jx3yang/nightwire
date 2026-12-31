@@ -34,14 +34,27 @@ struct Client {
 fn field<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
-fn chat(v: &Value) -> String {
-    let prompt = field(v, "prompt");
-    let mut out = String::new();
-    if !prompt.is_empty() {
-        out.push_str(&format!("You\r\n{prompt}\r\n\r\n"));
+fn chat(v: &Value, agent: &str) -> Conversation {
+    let mut out = Conversation::default();
+    if let Some(rows) = v["messages"].as_array() {
+        for row in rows {
+            out.push(field(row, "role"), field(row, "text"));
+        }
+        if out.text.is_empty() {
+            out.push("Nightwire", "No recent messages in this thread.");
+        }
+    } else {
+        out.push("You", field(v, "prompt"));
+        out.push(
+            match agent {
+                "claude" => "Claude",
+                "koji" => "Koji",
+                _ => "Codex",
+            },
+            field(v, "answer"),
+        );
     }
-    out.push_str(field(v, "answer"));
-    out.replace("\r\n", "\n").replace('\n', "\r\n")
+    out
 }
 fn controls(ui: &View, locked: bool) {
     for id in [
@@ -77,11 +90,20 @@ impl Client {
                 draft.retry = None;
             }
         }
-        self.ui.empty(new.1.starts_with("new:") || new.1.is_empty());
+        let linked = new.1.starts_with("linked:");
+        self.ui
+            .mode(new.1.starts_with("new:") || new.1.is_empty(), linked);
         self.target = new;
         self.ui
             .text(INPUT, self.drafts.get(&self.target).map_or("", |d| &d.text));
-        self.ui.text(STATUS, "");
+        self.ui.text(
+            STATUS,
+            if linked {
+                "Discord   ·   Read-only   ·   Recent messages"
+            } else {
+                ""
+            },
+        );
         self.ui.text(CHAT, "");
         self.ui.text(TITLE, "Loading…");
         self.answer.clear();
@@ -105,6 +127,27 @@ impl Client {
             self.render_settings();
         }
     }
+    fn chosen(&mut self, id: usize, idx: usize) {
+        if self.writing {
+            return;
+        }
+        if id == MACHINE {
+            if idx == self.target.0 {
+                return;
+            }
+            self.ui.machine_selected(idx);
+            self.select((idx, String::new()));
+            self.sessions.clear();
+            self.ui.options(SESSIONS, &[], 0);
+            self.ui.text(HEALTH, "");
+            self.refresh();
+        } else if !self.target.1.starts_with("linked:") && idx < self.settings.options(id).len() {
+            self.settings.choose(id, idx);
+            self.render_settings();
+            self.ui.text(STATUS, "Selections apply on the next turn.");
+            self.ui.focus_input();
+        }
+    }
     fn click(&mut self, id: usize) {
         if self.writing {
             return;
@@ -118,27 +161,13 @@ impl Client {
             {
                 self.ui.first_session();
                 self.click(SESSIONS);
+                self.ui.focus_input();
             }
             AGENT | MODEL | EFFORT => {
                 let options = self.settings.options(id);
-                if let Some(i) = self.ui.menu(id, &options, self.settings.selected(id)) {
-                    self.settings.choose(id, i);
-                    self.render_settings();
-                    self.ui.text(STATUS, "Selections apply on the next turn.");
-                    self.ui.focus_input();
-                }
+                self.ui.menu(id, &options, self.settings.selected(id));
             }
-            MACHINE => {
-                let idx = self.ui.choose_machine();
-                if idx == usize::MAX || idx == self.target.0 {
-                    return;
-                }
-                self.select((idx, String::new()));
-                self.sessions.clear();
-                self.ui.options(SESSIONS, &[], 0);
-                self.ui.text(HEALTH, "");
-                self.refresh();
-            }
+            MACHINE => self.ui.machine_menu(),
             SESSIONS => {
                 if let Some(s) = self.sessions.get(self.ui.selected(SESSIONS)) {
                     self.select((self.target.0, field(s, "id").to_owned()));
@@ -147,7 +176,7 @@ impl Client {
                 }
             }
             REFRESH => self.refresh(),
-            SEND | STOP if !self.target.1.is_empty() => {
+            SEND | STOP if !self.target.1.is_empty() && !self.target.1.starts_with("linked:") => {
                 if self.ui.selected(MACHINE) != self.target.0
                     || self
                         .sessions
@@ -297,16 +326,21 @@ impl Client {
                 .find(|s| field(s, "id") == self.target.1)
                 .map_or("", |s| field(s, "name"));
             self.ui.text(TITLE, &format!("{title}   ·   {state}"));
-            self.ui
-                .timer(if matches!(state, "Running" | "Queued" | "Working") {
-                    1500
-                } else {
-                    12000
-                });
-            let next = chat(&v);
-            if next != self.answer {
-                self.ui.text(CHAT, &next);
-                self.answer = next;
+            self.ui.timer(if self.target.1.starts_with("linked:") {
+                12000
+            } else if matches!(state, "Running" | "Queued" | "Working") {
+                1500
+            } else {
+                12000
+            });
+            let agent = self
+                .sessions
+                .get(self.ui.selected(SESSIONS))
+                .map_or("", |s| field(s, "agent"));
+            let next = chat(&v, agent);
+            if next.text != self.answer {
+                self.ui.conversation(&next, self.answer.is_empty());
+                self.answer = next.text;
             }
         }
     }
@@ -359,6 +393,7 @@ fn run() -> Result<()> {
     loop {
         match client.ui.next() {
             Event::Click(id) => client.click(id),
+            Event::Chosen(id, idx) => client.chosen(id, idx),
             Event::Ready => {
                 while let Ok(reply) = replies.try_recv() {
                     client.reply(reply);
@@ -410,7 +445,7 @@ mod tests {
         let key = first.body["request_id"].clone();
         assert_eq!(key.as_str().unwrap().len(), 32);
         c.reply((first, None));
-        let _refresh = rx.try_recv()?;
+        c.reply((rx.try_recv()?, None));
         c.select((1, "new:codex".into()));
         assert_eq!(c.ui.prompt(), "");
         c.ui.text(INPUT, "second");
@@ -422,13 +457,36 @@ mod tests {
         c.reply((retry, Some(json!({"status":"accepted","id":"created"}))));
         assert_eq!(c.target.1, "created");
         assert!(c.ui.prompt().is_empty());
+        c.reply((
+            rx.try_recv()?,
+            Some(json!({"sessions":[{"id":"linked:1","agent":"codex"}]})),
+        ));
+        let read = rx.try_recv()?;
+        assert_eq!(read.body, json!({"op":"read","id":"linked:1"}));
+        c.reply((
+            read,
+            Some(json!({"messages":[{"role":"You","text":"Hello"}]})),
+        ));
+        assert_eq!(c.answer, "You\r\nHello");
+        c.ui.text(INPUT, "hidden");
+        c.click(SEND);
+        c.click(STOP);
+        assert!(rx.try_recv().is_err());
         Ok(())
+    }
+    #[test]
+    fn linked_conversation_preserves_speaker_order_and_unicode() {
+        let v = json!({"messages":[{"role":"You","text":"Test 🦀\nline two"},{"role":"Claude","text":"yes"}]});
+        assert_eq!(
+            chat(&v, "claude").text,
+            "You\r\nTest 🦀\r\nline two\r\n\r\nClaude\r\nyes"
+        );
     }
     #[test]
     fn normalizes_windows_newlines() {
         assert_eq!(
-            chat(&json!({"prompt":"a\nb","answer":"c\r\nd"})),
-            "You\r\na\r\nb\r\n\r\nc\r\nd"
+            chat(&json!({"prompt":"a\nb","answer":"c\r\nd"}), "codex").text,
+            "You\r\na\r\nb\r\n\r\nCodex\r\nc\r\nd"
         );
     }
 }

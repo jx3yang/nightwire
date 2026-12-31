@@ -5,6 +5,7 @@ use nightwire_mesh::config;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::io::IsTerminal;
 
+mod linked;
 const ADDR: &str = "127.0.0.1:8420";
 
 pub fn attach(app: &Arc<App>) {
@@ -75,7 +76,7 @@ pub async fn cli(args: &[&str]) -> Result<()> {
             println!("Machine saved. Reopen Nightwire Client.");
         }
         ["forget", name] => config::forget(name)?,
-        ["mesh", "serve"] | ["mesh", "serve", "--full-host"] => {
+        ["mesh", "serve"] | ["mesh", "serve", "--full-host" | "--linked"] => {
             let secret = config::host()?;
             let lock = fs::OpenOptions::new()
                 .create(true)
@@ -84,12 +85,16 @@ pub async fn cli(args: &[&str]) -> Result<()> {
                 .open(root.join("node.lock"))?;
             lock.try_lock()
                 .context("A standalone host is already running")?;
-            let full = args.len() == 3;
-            let host = Arc::new(Node::open(
+            let full = args.contains(&"--full-host");
+            let mut host = Node::open(
                 Connection::open(root.join("node.sqlite"))?,
                 env::current_dir()?,
                 full,
-            )?);
+            )?;
+            if args.contains(&"--linked") {
+                host.linked = Some(linked::Linked::open().await?);
+            }
+            let host = Arc::new(host);
             println!(
                 "Nightwire standalone on {ADDR} in {} ({})",
                 host.cwd.display(),
@@ -102,13 +107,14 @@ pub async fn cli(args: &[&str]) -> Result<()> {
             .await?;
         }
         _ => anyhow::bail!(
-            "Use mesh init|key|rotate|enable|disable|serve [--full-host], pair NAME URL or forget NAME"
+            "Use mesh init|key|rotate|enable|disable|serve [--full-host|--linked], pair NAME URL or forget NAME"
         ),
     }
     Ok(())
 }
 
 struct Node {
+    linked: Option<linked::Linked>,
     cwd: PathBuf,
     full: bool,
     db: Mutex<Connection>,
@@ -139,6 +145,7 @@ impl Node {
             CREATE TABLE IF NOT EXISTS preferences(id TEXT PRIMARY KEY,model TEXT,effort TEXT);
             UPDATE sessions SET state='Interrupted' WHERE state='Running';")?;
         Ok(Self {
+            linked: None,
             cwd,
             full,
             db: Mutex::new(db),
@@ -146,8 +153,21 @@ impl Node {
         })
     }
     async fn handle(self: &Arc<Self>, v: Value) -> Result<Value> {
-        let profiles = commands::catalog::profiles().await;
         let op = field(&v, "op")?;
+        if let Some(id) = v["id"].as_str().and_then(|id| id.strip_prefix("linked:")) {
+            ensure!(op == "read", "Linked sessions are read-only");
+            return self
+                .linked
+                .as_ref()
+                .context("Mirror disabled")?
+                .read(id)
+                .await;
+        }
+        let linked = match &self.linked {
+            Some(l) if op == "list" => l.list().await?,
+            _ => vec![],
+        };
+        let profiles = commands::catalog::profiles().await;
         let cwd = self.cwd.to_str().context("Workspace path unavailable")?;
         let mut db = self.db.lock().unwrap();
         if op == "list" {
@@ -156,6 +176,7 @@ impl Node {
                 "SELECT id,name,agent,state,model,effort FROM sessions LEFT JOIN preferences USING(id) WHERE cwd=? ORDER BY updated DESC",
             )?;
             for row in q.query_map([cwd],|r|Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"agent":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?,"model":r.get::<_,Option<String>>(4)?,"effort":r.get::<_,Option<String>>(5)?})))?{sessions.push(row?);}
+            sessions.extend(linked);
             return Ok(
                 json!({"sessions":sessions,"health":health(self.turns.lock().unwrap().len()),"catalog":profiles.menu}),
             );
@@ -348,6 +369,17 @@ mod tests {
             false,
         )?);
         let send = json!({"op":"send","id":"new:codex","prompt":"check","request_id":"a".repeat(32),"model":"test-model","effort":"high"});
+        for op in ["send", "stop"] {
+            let attempt =
+                json!({"id":"linked:123","op":op,"request_id":"a".repeat(32),"prompt":"test"});
+            assert!(
+                a.handle(attempt)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("read-only")
+            );
+        }
         let mut invalid = send.clone();
         invalid["effort"] = json!("not valid!");
         assert!(a.handle(invalid).await.is_err());

@@ -42,6 +42,22 @@ fn health(db: &Connection, active: usize) -> Result<String> {
 fn list(app: &App) -> Result<Value> {
     let s = &app.store;
     let db = s.db()?;
+    let sessions = rows(
+        s,
+        &db,
+        |id| app.api.cached_name(id),
+        |id, saved| state(app, id, saved),
+    )?;
+    let active = app.live.lock().unwrap().len();
+    Ok(json!({"health":health(&db,active)?,"sessions":sessions}))
+}
+
+pub(super) fn rows(
+    s: &Store,
+    db: &Connection,
+    name: impl Fn(&str) -> Option<String>,
+    state: impl Fn(&str, String) -> String,
+) -> Result<Vec<Value>> {
     let mut rows = db.prepare(
         "SELECT t.id,t.agent,coalesce(t.project,''),coalesce(a.state,'Idle'),p.model,p.effort
          FROM threads t JOIN discord_cursor c ON c.tid=t.id LEFT JOIN activity a ON a.tid=t.id
@@ -66,16 +82,15 @@ fn list(app: &App) -> Result<Value> {
     let sessions = items
         .into_iter()
         .map(|(id, agent, folder, saved, model, effort)| {
-            let name = app.api.cached_name(&id).unwrap_or_else(|| {
+            let name = name(&id).unwrap_or_else(|| {
                 let suffix = id.get(id.len().saturating_sub(6)..).unwrap_or(&id);
                 format!("{folder} #{suffix}")
             });
-            let state = state(app, &id, saved);
+            let state = state(&id, saved);
             json!({"id":id,"agent":agent,"name":name,"state":state,"model":model,"effort":effort})
         })
         .collect::<Vec<_>>();
-    let active = app.live.lock().unwrap().len();
-    Ok(json!({"health":health(&db,active)?,"sessions":sessions}))
+    Ok(sessions)
 }
 
 fn scoped(s: &Store, id: &str) -> Result<()> {
