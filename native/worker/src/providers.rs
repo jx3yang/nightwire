@@ -65,6 +65,7 @@ fn claude(path: &Path, id: &str, detail: bool) -> Result<(PathBuf, Option<String
     }
     let cwd = cwd.context("No session metadata")?;
     let mut usage = None;
+    let mut last = None;
     if detail {
         let mut file = file;
         file.seek(SeekFrom::Start(
@@ -74,7 +75,10 @@ fn claude(path: &Path, id: &str, detail: bool) -> Result<(PathBuf, Option<String
             let Ok(event) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
-            if event["type"] != "assistant" || event["sessionId"] != id {
+            if event["type"] != "assistant"
+                || event["sessionId"] != id
+                || event["isSidechain"] == true
+            {
                 continue;
             }
             let msg = &event["message"];
@@ -100,7 +104,19 @@ fn claude(path: &Path, id: &str, detail: bool) -> Result<(PathBuf, Option<String
                             .all(|c| c.is_ascii_alphanumeric() || b"._:-+".contains(&c))
                 })
                 .unwrap_or("Claude");
-            usage = Some(format!("{model} · {used} tokens · window unknown"));
+            let effort = event["perTurnEffort"]
+                .as_str()
+                .or_else(|| event["effort"].as_str())
+                .filter(|s| crate::claude::level(s))
+                .map(|v| format!(" / {v} effort"))
+                .unwrap_or_default();
+            last = Some((model.to_string(), effort, used));
+        }
+        if let Some((model, effort, used)) = last {
+            let context = crate::commands::catalog::Catalog::window(&model)
+                .map(|max| format!("~{:.1}% of {max} context", 100.0 * used as f64 / max as f64))
+                .unwrap_or_else(|| "window unknown".to_owned());
+            usage = Some(format!("{model}{effort} / {used} tokens / {context}"));
         }
     }
     Ok((cwd, usage))
@@ -167,7 +183,11 @@ pub fn other(args: &[&str]) -> Result<Value> {
                 .map(|r| {
                     json!([
                         r.id,
-                        r.cwd.file_name().unwrap_or_default().to_string_lossy()
+                        r.cwd.file_name().unwrap_or_default().to_string_lossy(),
+                        r.modified
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .ok()
+                            .map(|t| t.as_secs())
                     ])
                 })
                 .collect(),

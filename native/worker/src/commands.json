@@ -576,7 +576,7 @@
       {
         "type": 5,
         "name": "flush",
-        "description": "Steer the live Codex turn in order, or combine all queued replies into one turn if idle.",
+        "description": "Steer the live Codex or Claude turn in order, or combine all queued replies into one turn if idle.",
         "required": false
       }
     ],
@@ -658,7 +658,7 @@
   },
   {
     "name": "usage",
-    "description": "Check Codex limits and API grant, or configure hourly reports.",
+    "description": "Check Codex and Claude Code usage, API grant, or configure hourly reports.",
     "type": 1,
     "options": [
       {

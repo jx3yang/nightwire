@@ -417,12 +417,15 @@ async fn slash_verifies_during_ack_without_running_the_command_early() -> Result
 }
 
 #[tokio::test]
-async fn only_idle_solo_codex_typing_starts_a_server() -> Result<()> {
+async fn only_idle_solo_supported_agents_prewarm() -> Result<()> {
     for (agent, mode, active, expected) in [
         ("codex", "read", false, 1),
         ("codex", "read", true, 0),
         ("codex", "ask", false, 0),
         ("koji", "read", false, 0),
+        ("claude", "read", false, 1),
+        ("claude", "read", true, 0),
+        ("claude", "ask", false, 0),
     ] {
         let ui = Ui::new(agent, mode, None)?;
         if active {
@@ -902,6 +905,58 @@ async fn agent_failure_alerts_only_when_requested() -> Result<()> {
 }
 
 #[tokio::test]
+async fn claude_card_updates_and_edits_receipt() -> Result<()> {
+    let ui = Ui::new("claude", "read", None)?;
+    ui.app.store.db()?.execute(
+        "UPDATE prefs SET model='claude-test',effort='medium' WHERE tid='100'",
+        [],
+    )?;
+    ui.script(|mut rx, tx| async move {
+        assert!(matches!(
+            rx.recv().await,
+            Some(Command::Steer(_, Some(131)))
+        ));
+        tx.send(Event::AgentSettings(
+            Some("claude-actual".into()),
+            Some("high".into()),
+        ))
+        .unwrap();
+        for recorded in [None, Some(110)] {
+            tx.send(Event::Steered(nightwire_agent::Receipt {
+                client_id: "claude:synthetic".into(),
+                message: Some(131),
+                accepted: Some(100),
+                recorded,
+                sent: Instant::now(),
+            }))
+            .unwrap();
+        }
+        tx.send(Event::Commentary("Checking.".into())).unwrap();
+        tx.send(Event::Answer("done".into())).unwrap();
+        Ok(())
+    });
+    ui.start()?;
+    ui.message("100", "131", "follow-up").await?;
+    ui.idle().await;
+    let posts = ui.posts();
+    let has = |p: &Value, s: &str| p["content"].as_str().is_some_and(|v| v.contains(s));
+    assert!(has(&posts[0].1, "claude-test") && has(&posts[0].1, "medium effort"));
+    assert!(has(&posts[1].1, "Sent to Claude") && has(&posts[1].1, "unconfirmed"));
+    assert_eq!(posts[2].0, "PATCH channels/100/messages/2");
+    assert!(has(&posts[2].1, "Acknowledged") && has(&posts[2].1, "Action unverified"));
+    assert!(
+        posts
+            .iter()
+            .any(|(_, p)| has(p, "Claude") && has(p, "Update") && has(p, "Checking."))
+    );
+    assert!(
+        posts
+            .iter()
+            .any(|(_, p)| has(p, "Complete") && has(p, "claude-actual") && has(p, "high effort"))
+    );
+    Ok(())
+}
+#[tokio::test]
 async fn followups_edit_only_their_own_silent_reply() -> Result<()> {
     let ui = Ui::new("codex", "read", None)?;
     ui.script(|mut rx, tx| async move {
@@ -1212,7 +1267,14 @@ async fn scheduled_notices_are_silent_and_not_duplicated() -> Result<()> {
     assert_eq!(posts.len(), 3);
     assert!(posts.iter().all(|(_, p)| p["flags"] == 4100));
     let hourly = posts[0].1["content"].as_str().unwrap();
-    for expected in ["Codex · account usage", "43% left", "Pace", "System health"] {
+    for expected in [
+        "Codex · account usage",
+        "43% left",
+        "Pace",
+        "Claude Code",
+        "88% left",
+        "System health",
+    ] {
         assert!(hourly.contains(expected), "{hourly}");
     }
     assert_eq!(posts[0].0, format!("POST channels/{}/messages", s.parent));

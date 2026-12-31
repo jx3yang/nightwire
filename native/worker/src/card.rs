@@ -173,7 +173,7 @@ impl Card {
             _ => lead.to_owned(),
         };
         let started = Instant::now();
-        let (settings, current) = watch::channel(if agent == "codex" {
+        let (settings, current) = watch::channel(if matches!(agent, "codex" | "claude") {
             model_line(req.model.as_deref(), req.effort.as_deref())
         } else {
             String::new()
@@ -347,7 +347,20 @@ pub async fn receipt(
         Some(t) => format!("Recorded in this turn <t:{t}:T> · Action unverified"),
         None => "Turn entry unconfirmed".into(),
     };
-    let mut data = json!({"content":format!("↪ Codex accepted <t:{accepted}:T> · {status}"),"allowed_mentions":{"parse":[],"replied_user":false}});
+    let who = if r.client_id.starts_with("claude:") {
+        "Sent to Claude"
+    } else {
+        "Codex accepted"
+    };
+    let status = if r.client_id.starts_with("claude:") {
+        r.recorded.map_or_else(
+            || "Acknowledgement unconfirmed".to_string(),
+            |t| format!("Acknowledged <t:{t}:T> / Action unverified"),
+        )
+    } else {
+        status
+    };
+    let mut data = json!({"content":format!("↪ {who} <t:{accepted}:T> · {status}"),"allowed_mentions":{"parse":[],"replied_user":false}});
     let path = format!("channels/{tid}/messages");
     if let Some(id) = posts.remove(&r.client_id) {
         match app

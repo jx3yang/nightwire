@@ -1,4 +1,4 @@
-//! One speculative Codex runner per Discord application. Only the process
+//! One speculative agent runner per Discord application. Only the process
 //! owning the hint may adopt it. The supervisor retires unassigned hints
 //! when that application exits, even on an abrupt gateway process crash.
 use super::*;
@@ -6,6 +6,7 @@ use nightwire_agent::{Access, Request, Warmup};
 use std::path::Path;
 
 struct Slot {
+    agent: String,
     dir: PathBuf,
     db: PathBuf,
     cwd: PathBuf,
@@ -14,8 +15,9 @@ struct Slot {
 }
 
 impl Slot {
-    fn matches(&self, root: &Path, cwd: &Path, access: Access) -> bool {
-        self.dir.parent() == Some(root)
+    fn matches(&self, agent: &str, root: &Path, cwd: &Path, access: Access) -> bool {
+        self.agent == agent
+            && self.dir.parent() == Some(root)
             && self.cwd == cwd
             && self.access == access
             && Instant::now() < self.expires
@@ -60,19 +62,29 @@ fn signal(control: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn warm(app: &App, cwd: &Path, access: Access) -> bool {
+pub fn warm(app: &App, agent: &str, cwd: &Path, access: Access) -> bool {
     let Some(root) = env::var_os("NIGHTWIRE_RUNNERS").map(PathBuf::from) else {
         return false;
     };
-    if reserve(&app.control, &root, &app.store.file, cwd, access).is_err() {
-        log_event("Codex runner prewarm unavailable");
+    if reserve(agent, &app.control, &root, &app.store.file, cwd, access).is_err() {
+        log_event("Agent runner prewarm unavailable");
     }
     true
 }
 
-fn reserve(control: &Path, root: &Path, db: &Path, cwd: &Path, access: Access) -> Result<()> {
+fn reserve(
+    agent: &str,
+    control: &Path,
+    root: &Path,
+    db: &Path,
+    cwd: &Path,
+    access: Access,
+) -> Result<()> {
     let mut slot = SLOT.lock().unwrap();
-    if slot.as_ref().is_some_and(|s| s.matches(root, cwd, access)) {
+    if slot
+        .as_ref()
+        .is_some_and(|s| s.matches(agent, root, cwd, access))
+    {
         return Ok(());
     }
     if let Some(old) = slot.take() {
@@ -80,6 +92,7 @@ fn reserve(control: &Path, root: &Path, db: &Path, cwd: &Path, access: Access) -
     }
     let dir = fresh(root)?;
     let next = Slot {
+        agent: agent.into(),
         dir: dir.clone(),
         db: db.to_owned(),
         cwd: cwd.to_owned(),
@@ -90,7 +103,7 @@ fn reserve(control: &Path, root: &Path, db: &Path, cwd: &Path, access: Access) -
         // No draft, session or model settings are stored during speculation.
         fs::write(
             dir.join("warm.json"),
-            serde_json::to_vec(&(db, cwd, access))?,
+            serde_json::to_vec(&(db, cwd, access, agent))?,
         )?;
         signal(control, &dir)
     };
@@ -114,11 +127,11 @@ fn reserve(control: &Path, root: &Path, db: &Path, cwd: &Path, access: Access) -
 }
 
 fn checkout(root: &Path, agent: &str, strategy: &str, req: &Request) -> Result<(PathBuf, bool)> {
-    if agent == "codex" && strategy == "solo" {
+    if matches!(agent, "codex" | "claude") && strategy == "solo" {
         let mut slot = SLOT.lock().unwrap();
         if slot
             .as_ref()
-            .is_some_and(|s| s.matches(root, &req.cwd, req.access))
+            .is_some_and(|s| s.matches(agent, root, &req.cwd, req.access))
             && let Some(old) = slot.take()
         {
             return Ok((old.dir, true));
@@ -144,15 +157,23 @@ pub async fn preboot(dir: &Path) -> Result<Option<Warmup>> {
     if !dir.join("warm.json").try_exists()? {
         return Ok(None);
     }
-    let (db, cwd, access): (PathBuf, PathBuf, Access) =
+    let (db, cwd, access, agent): (PathBuf, PathBuf, Access, String) =
         serde_json::from_slice(&fs::read(dir.join("warm.json"))?)?;
-    let warm = health::monitor(db);
-    warm.start(cwd, access);
+    let warm = if agent == "codex" {
+        let w = health::monitor(db);
+        w.start(cwd, access);
+        Some(w)
+    } else {
+        // The Claude CLI can run session hooks on startup. Warm only the
+        // independent runner until a submitted request supplies final settings.
+        ensure!(agent == "claude");
+        None
+    };
     while !dir.join("request.json").try_exists()? {
         ensure!(!dir.join("kill").exists(), "Prewarm cancelled");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    Ok(Some(warm))
+    Ok(warm)
 }
 
 #[cfg(test)]
@@ -164,6 +185,7 @@ mod tests {
         let root = tmp.path();
         let hint = || {
             reserve(
+                "codex",
                 Path::new("boot-test"),
                 root,
                 &root.join("db"),
@@ -176,6 +198,7 @@ mod tests {
         assert_eq!(fs::read_dir(root)?.count(), 1);
         let replaced = fs::read_dir(root)?.next().unwrap()?.path();
         reserve(
+            "codex",
             Path::new("boot-test"),
             root,
             &root.join("db"),
@@ -202,6 +225,19 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("launch"))?, "boot-test");
         assert!(!fs::read_to_string(dir.join("warm.json"))?.contains("private request"));
         assert!(!checkout(root, "codex", "solo", &request)?.1);
+        reserve(
+            "claude",
+            Path::new("boot-test"),
+            root,
+            &root.join("db"),
+            root,
+            Access::ReadOnly,
+        )?;
+        assert!(!checkout(root, "codex", "solo", &request)?.1);
+        let (dir, hit) = checkout(root, "claude", "solo", &request)?;
+        assert!(hit);
+        fs::write(dir.join("request.json"), "{}")?;
+        assert!(preboot(&dir).await?.is_none());
         Ok(())
     }
 }

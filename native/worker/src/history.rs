@@ -144,6 +144,68 @@ fn find(root: &Path, sid: &str) -> Result<PathBuf> {
 }
 
 // Best effort. Codex is authoritative if the lock is absent or unsupported.
+pub fn occupied(agent: &str, sid: &str) -> bool {
+    match agent {
+        "codex" => busy(sid),
+        "claude" if valid(sid) => env::var_os("USERPROFILE")
+            .is_some_and(|root| claude_open(&PathBuf::from(root).join(".claude/sessions"), sid)),
+        _ => false,
+    }
+}
+
+fn claude_open(root: &Path, sid: &str) -> bool {
+    fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let path = entry.path();
+            if path.extension().is_none_or(|s| s != "json") || !regular(&path, false) {
+                return false;
+            }
+            let Some(record) = fs::read(path)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            else {
+                return false;
+            };
+            record["sessionId"] == sid
+                && record["pid"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .and_then(process_start)
+                    .is_some_and(|start| {
+                        record["procStart"]
+                            .as_str()
+                            .and_then(|s| s.parse::<u64>().ok())
+                            == Some(start)
+                    })
+        })
+}
+
+fn process_start(pid: u32) -> Option<u64> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, FILETIME},
+        System::Threading::{
+            GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        },
+    };
+    let [mut born, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: the handle is query-only and closed once, all four output buffers are valid.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let ok = GetProcessTimes(h, &mut born, &mut exit, &mut kernel, &mut user);
+        let mut code = 0;
+        let active = GetExitCodeProcess(h, &mut code) != 0 && code == 259; // STILL_ACTIVE
+        CloseHandle(h);
+        (ok != 0 && active)
+            .then_some((u64::from(born.dwHighDateTime) << 32) | u64::from(born.dwLowDateTime))
+    }
+}
+
 pub fn busy(sid: &str) -> bool {
     valid(sid)
         && home()
@@ -161,6 +223,21 @@ mod tests {
     use super::*;
     use serde_json::json;
     const ID: &str = "00000000-0000-0000-0000-000000000001";
+    #[test]
+    fn claude_registry_ignores_stale_pids() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let pid = std::process::id();
+        let start = process_start(pid).unwrap();
+        for (stamp, expected) in [(start, true), (start - 1, false)] {
+            fs::write(
+                root.path().join("entry.json"),
+                json!({"sessionId":ID,"pid":pid,"procStart":stamp.to_string()}).to_string(),
+            )?;
+            assert_eq!(claude_open(root.path(), ID), expected);
+            assert!(!claude_open(root.path(), "another"));
+        }
+        Ok(())
+    }
     #[test]
     fn synthetic_session() -> Result<()> {
         let tmp = env::temp_dir().join(format!(

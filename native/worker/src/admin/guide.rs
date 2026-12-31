@@ -10,9 +10,9 @@ const TOPICS: &[(&str, &str, &str, &str, &str)] = &[
 
 Final answers mention you once by default. Use `/tune notify:False` to mute this thread or `/tune notify:True` to enable mentions.
 
-In an idle thread, choose the model first in `/tune`. Codex suggests efforts from its local model list, including `persistent` when supported. Try `/tune model:gpt-6.3-astra effort:persistent`. Use `effort:default` or `model:default` to clear an override. Switching models clears an incompatible effort.
+In an idle thread, choose the model first in `/tune`. Claude suggests models and efforts from its local catalog. Codex suggests efforts from its local model list, including `persistent` when supported. Try `/tune model:gpt-6.3-astra effort:persistent`. Use `effort:default` or `model:default` to clear an override. Switching models clears an incompatible effort.
 
-`/usage` shows Codex limits, reset times and weekly pace against a 14.3% daily target. `/usage hourly:True` posts usage and system health in the private parent. Use `hourly:False` to turn them off.
+`/usage` shows live Codex limits and the latest Claude Code quota snapshot, with reset times and weekly pacing. Check the snapshot age for Claude. `/usage hourly:True` posts usage and system health in the private parent. Use `hourly:False` to turn them off.
 
 For API credits, check [Credit grants](https://platform.openai.com/settings/organization/billing/credit-grants) and enter the **remaining** USD amount and renewal date with `/usage api_balance:42.50 renews:2027-01-15` (example). The hourly report shows the timestamped snapshot or an estimate if a local Costs credential is configured. Refresh after renewal. `/usage clear_api:True` removes it. Never paste keys here."#,
     ),
@@ -32,11 +32,12 @@ For API credits, check [Credit grants](https://platform.openai.com/settings/orga
         r#"Steer, queue or stop"#,
         r#"queue redirect stop diff"#,
         r#"follow-up cancel progress steering pending"#,
-        r#"In a **task thread**, send text or up to 10 files together to steer a live solo Codex turn. During a decision, your reply waits and joins the turn once you answer with the buttons and approve any required edits. Text cannot grant approval.
+        r#"In a **task thread**, send text or up to 10 files together to steer a live solo Codex or Claude turn. During a decision, your reply waits and joins the turn once you answer with the buttons and approve any required edits. Text cannot grant approval.
+**Sent to Claude** means written to stdin. **Acknowledged** means Claude echoed the matching message ID. Neither proves action.
 **Codex accepted** confirms receipt. **Recorded in this turn** means Codex reported a matching turn entry. Check the answer or edits to verify what the agent did.
 If the agent cannot take a text follow-up mid-turn and confirms it was never accepted, Nightwire runs it after a successful turn. This includes Koji follow-ups. A clean update preserves that order.
 `/queue prompt:Run the full suite` requests a separate turn. `/queue` lists pending replies. `/queue page:2` shows more. `/queue drop:7` removes the seventh pending reply.
-`/queue flush:True` sends all waiting replies into the active solo Codex turn in order. Decisions still need an answer. If idle, it combines all waiting replies into one turn. Use `/queue resume:True` to keep separate turns.
+`/queue flush:True` sends all waiting replies into the active solo Codex or Claude turn in order. Decisions still need an answer. If idle, it combines all waiting replies into one turn. Use `/queue resume:True` to keep separate turns.
 `/diff` shows a short Git status. Check this and the queue before using `/queue resume:True` after an interruption.
 **Both stop and redirect clear queued replies.** `/stop` cancels current work. `/redirect prompt:Inspect the logs` also starts a replacement. Existing edits, unsent `!add` files and future schedules remain."#,
     ),

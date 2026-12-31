@@ -88,13 +88,12 @@ fn payload(req: &Request) -> Result<Value> {
     )
 }
 
-// Shared stdio transport for CLIs without live steering. Normal follow-ups go
-// back to the queue. Only explicit responses while waiting answer questions.
+// Shared subprocess transport. Koji queues follow-ups, Claude multiplexes stdin.
 pub(super) struct Pipe {
     child: Child,
-    lines: tokio::io::Lines<BufReader<ChildStdout>>,
+    pub(super) lines: tokio::io::Lines<BufReader<ChildStdout>>,
     _job: Job,
-    commands: UnboundedReceiver<Command>,
+    pub(super) commands: UnboundedReceiver<Command>,
     events: UnboundedSender<Event>,
 }
 impl Pipe {

@@ -89,13 +89,13 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 impl App {
-    fn prepare_codex(&self, cwd: PathBuf, access: nightwire_agent::Access) {
+    fn prepare_agent(&self, agent: &str, cwd: PathBuf, access: nightwire_agent::Access) {
         #[cfg(test)]
         if let Some(mock) = &self.api.mock {
             mock.warmups.lock().unwrap().push((cwd, access));
             return;
         }
-        if !runner_pool::warm(self, &cwd, access) {
+        if !runner_pool::warm(self, agent, &cwd, access) && agent == "codex" {
             self.warmup.start(cwd, access);
         }
     }
@@ -114,11 +114,15 @@ impl App {
                 && !app.draining.load(Ordering::Acquire)
                 && !app.live.lock().unwrap().contains_key(&tid)
                 && let Ok(settings) = app.store.turn(&tid, String::new())
-                && settings.agent == "codex"
+                && matches!(settings.agent.as_str(), "codex" | "claude")
                 && settings.strategy == "solo"
                 && !settings.approval
             {
-                app.prepare_codex(settings.request.cwd, settings.request.access);
+                app.prepare_agent(
+                    &settings.agent,
+                    settings.request.cwd,
+                    settings.request.access,
+                );
             }
         });
     }
@@ -190,7 +194,10 @@ impl App {
         if let Some(active) = live.get(&tid) {
             ensure!(!self.runners.frozen.load(Ordering::Acquire));
             let command = if let Some(mut dir) = images {
-                ensure!(self.store.agent(&tid)? == "codex");
+                ensure!(matches!(
+                    self.store.agent(&tid)?.as_str(),
+                    "codex" | "claude"
+                ));
                 let mut files = self.images.lock().unwrap();
                 self.runners.pin(&tid, &mut dir)?;
                 files.entry(tid.clone()).or_default().push(dir);
@@ -213,10 +220,11 @@ impl App {
         if ship {
             ensure!(req.access != nightwire_agent::Access::ReadOnly);
         }
-        if settings.agent == "codex"
-            && let Some(id) = &req.session
-        {
-            ensure!(!history::busy(id), "Codex session busy");
+        if let Some(id) = &req.session {
+            ensure!(
+                !history::occupied(&settings.agent, id),
+                "Agent session busy"
+            );
         }
         req.images = paths;
         let (tx, rx) = mpsc::unbounded_channel();
@@ -267,6 +275,11 @@ impl App {
                     if let Some(path) = config {
                         card.inherit(&path).await;
                     }
+                } else if settings.agent == "claude" {
+                    let cat = commands::catalog::load("claude").await;
+                    let r = &settings.request;
+                    let (m, e) = cat.effective(r.model.as_deref(), r.effort.as_deref());
+                    card.settings(m, e);
                 }
                 card.render(
                     &app,
@@ -723,11 +736,11 @@ impl App {
             return Ok(WAIT.into());
         }
         if cmd == "ask"
-            && agent == "codex"
+            && matches!(agent.as_str(), "codex" | "claude")
             && mode != "ask"
             && let Ok(access) = s.db().and_then(|db| s.access(&db, "", &mode))
         {
-            self.prepare_codex(cwd.clone(), access);
+            self.prepare_agent(&agent, cwd.clone(), access);
         }
         let thread = self
             .api

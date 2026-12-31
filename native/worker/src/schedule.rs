@@ -279,7 +279,9 @@ async fn thread(app: &Arc<App>, tid: &str, scheduled: bool, now: i64) -> Result<
             return Ok(());
         }
         let (req, _) = s.request(tid, String::new())?;
-        if s.agent(tid)? == "codex" && req.session.as_ref().is_some_and(|id| history::busy(id)) {
+        if let Some(id) = &req.session
+            && history::occupied(&s.agent(tid)?, id)
+        {
             return Ok(());
         }
         if let Some(prompt) = claim(&s.db()?, tid, &s.owner, now)?

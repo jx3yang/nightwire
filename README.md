@@ -69,7 +69,7 @@ Use the parent channel to start or find sessions. Use the task thread for follow
 | Start a conversation | `/ask` with a prompt, optional agent and thread name |
 | Pick up a local CLI session | `/sessions` to search, then `/resume` with the session ID |
 | Return to the terminal | `/handback` |
-| Steer a running Codex turn | Send text, an image, or both in the thread. Watch the follow-up receipt for its delivery state. |
+| Steer a running Codex or Claude turn | Send text, an image, or both in the thread. Watch the follow-up receipt for its delivery state. |
 | Save work for later | `/queue prompt:Run the tests` for the next turn or `/schedule` for a specific delay |
 | Change model, effort, or access | `/tune` and `/permissions` |
 | Compare approaches or request a review | `/swarm` |
@@ -77,6 +77,18 @@ Use the parent channel to start or find sessions. Use the task thread for follow
 | Stop work or close a thread | `/stop` or `/close` |
 | Check quota and performance | `/usage` and `/health` |
 | Keep a thread visible | `/keepalive` |
+
+Use `/usage hourly:True` in the private channel to get hourly usage and system health. The same `/usage` report shows live Codex limits and the latest local Claude Code quota snapshot. Claude Code controls when the snapshot refreshes. Nightwire shows its age, marks snapshots at least an hour old as stale, and omits expired windows. Weekly pace is calculated at the time of the snapshot. No Claude prompt or extra credentials are required.
+
+### Claude Code in Discord
+
+Start with `/ask agent:claude`. In an idle thread, /tune suggests Claude models and their supported effort levels from the local Claude Code catalog. The card starts with the selected settings or cached defaults and updates when Claude reports settings. /context shows the most recent saved token count, estimated percentage of the catalog input limit, and reported effort when available.
+
+Use /sessions agent:claude to find saved sessions. Close a terminal session before continuing it in Discord. Nightwire checks Claude's local session registry against the Windows process start time, so stale entries with reused process IDs do not block a resume.
+
+On supervised installations, typing in an idle solo Claude thread or submitting a Claude /ask can prepare the independent Nightwire runner. Claude itself starts after submission so session hooks only run for real requests. Approval-required turns skip warmup.
+
+Claude posts visible progress before tool calls and shows tool activity on the working card. During solo turns you can send follow-ups, including images, or use /queue flush:True. **Sent to Claude** confirms a write to the CLI. **Acknowledged** means the CLI echoed that message ID. Claude may handle it at a subsequent turn boundary. Check the response for what actually changed. Nightwire never automatically retries unconfirmed delivery.
 
 ### Choose a Codex effort
 

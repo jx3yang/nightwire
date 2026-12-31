@@ -166,7 +166,7 @@ pub(super) async fn advance_locked(app: &Arc<App>, tid: &str) -> Result<bool> {
 fn flush(app: &App, tid: &str, tx: UnboundedSender<Command>) -> Result<String> {
     let s = &app.store;
     let mut count = 0;
-    if s.agent(tid)? != "codex"
+    if !matches!(s.agent(tid)?.as_str(), "codex" | "claude")
         || s.mode(tid, None)? == "ask"
         || !s.db()?.query_row(
             "SELECT strategy='solo' FROM prefs WHERE tid=?",
@@ -175,7 +175,7 @@ fn flush(app: &App, tid: &str, tx: UnboundedSender<Command>) -> Result<String> {
         )?
     {
         return Ok(
-            "Live flush requires a solo Codex turn without a pending approval. Queue unchanged."
+            "Live flush requires a solo Codex or Claude turn without a pending approval. Queue unchanged."
                 .into(),
         );
     }
@@ -208,7 +208,7 @@ fn flush(app: &App, tid: &str, tx: UnboundedSender<Command>) -> Result<String> {
         count += 1;
     }
     Ok(format!(
-        "{count} follow-up(s) sent to the live turn for steering. Watch for Codex receipts."
+        "{count} follow-up(s) sent to the live turn for steering. Watch for receipts."
     ))
 }
 

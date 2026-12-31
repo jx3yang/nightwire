@@ -1,5 +1,5 @@
 use super::*;
-mod catalog;
+pub(crate) mod catalog;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
@@ -56,7 +56,9 @@ fn tune(
     let name = option(v, "persona").as_str();
     let notify = option(v, "notify").as_bool();
     if let Some(m) = model
-        && !valid_model(m)
+        && (!valid_model(m)
+            || (agent == "claude" && m.starts_with("gpt-"))
+            || (agent == "codex" && m.starts_with("claude-")))
     {
         return Ok("Enter a model ID or default.".into());
     }
@@ -84,7 +86,32 @@ fn tune(
         role(n)?;
     }
     ensure!(db.execute("UPDATE prefs SET model=nullif(coalesce(?1,model),'default'),effort=nullif(coalesce(?2,effort),'default'),persona=coalesce(?3,persona),notify=CASE WHEN ?4 IS NULL THEN notify WHEN ?4 THEN 1 ELSE NULL END WHERE tid=?5",params![model,effort,name,notify,tid])?==1);
-    settings(db, tid)
+    display_settings(db, tid, agent, catalog)
+}
+fn display_settings(
+    db: &Connection,
+    tid: &str,
+    agent: &str,
+    cat: &catalog::Catalog,
+) -> Result<String> {
+    let text = settings(db, tid)?;
+    if agent != "claude" {
+        return Ok(text);
+    }
+    let (model, effort): (Option<String>, Option<String>) =
+        db.query_row("SELECT model,effort FROM prefs WHERE tid=?", [tid], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    let (m, e) = cat.effective(model.as_deref(), effort.as_deref());
+    Ok(text
+        .replace(
+            "model default",
+            &format!("model {}", m.unwrap_or("pending CLI")),
+        )
+        .replace(
+            "effort default",
+            &format!("effort {}", e.unwrap_or("unspecified")),
+        ))
 }
 fn board(app: &App, v: &Value) -> Result<String> {
     let s = &app.store;
@@ -396,7 +423,11 @@ fn inspect(s: &Store, tid: &str, page: usize) -> Result<String> {
             },
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let paths = files()?;
+    let paths = if rows.iter().any(|r| r.1 == "codex") {
+        files()?
+    } else {
+        vec![]
+    };
     let mut lines = vec![];
     for (id, agent, sid, cwd) in rows {
         let body = match sid {
@@ -446,6 +477,12 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str, cmd: &str) -> Result<S
             } else {
                 s.mode(tid, None)?
             };
+            let agent = s.agent(tid)?;
+            let cat = if agent == "claude" {
+                catalog::load(&agent).await
+            } else {
+                Default::default()
+            };
             let db = s.db()?;
             let (state, age): (String, u64) = db
                 .query_row(
@@ -470,13 +507,17 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str, cmd: &str) -> Result<S
                 "**{}** · {scope} · {status} · {} queued\n{}\n{context}",
                 card::label(&s.agent(tid)?),
                 s.pending(tid)?,
-                settings(&db, tid)?
+                display_settings(&db, tid, &agent, &cat)?
             ));
         }
         _ => {}
     }
     let agent = s.agent(tid)?;
-    let catalog = catalog::load(cmd == "tune" && agent == "codex").await;
+    let catalog = if cmd == "tune" {
+        catalog::load(&agent).await
+    } else {
+        Default::default()
+    };
     let live = app.live.lock().unwrap();
     if live.contains_key(tid)
         || s.queued(tid)? > 0
@@ -550,7 +591,7 @@ fn discover(s: &Store, agent: &str, query: &str, max: usize) -> Result<Rows> {
                     id: id.into(),
                     folder: folder.into(),
                     title: String::new(),
-                    updated: None,
+                    updated: row[2].as_u64(),
                 });
             }
         }
@@ -630,8 +671,13 @@ impl Picker {
             let thread = self.linked.get(sid);
             let status = if let Some(t) = thread {
                 format!(" · <#{t}>")
-            } else if self.agent == "codex" && history::busy(sid) {
-                " · Open in Codex".into()
+            } else if history::occupied(&self.agent, sid) {
+                let provider = if self.agent == "claude" {
+                    "Claude"
+                } else {
+                    "Codex"
+                };
+                format!(" \u{b7} Open in {provider}")
             } else {
                 String::new()
             };
@@ -767,7 +813,7 @@ pub async fn autocomplete(app: &Arc<App>, v: &Value, tid: &str) -> Result<()> {
                 app.store
                     .db()?
                     .query_row("SELECT model FROM prefs WHERE tid=?", [tid], |r| r.get(0))?;
-            let catalog = catalog::load(agent == "codex").await;
+            let catalog = catalog::load(&agent).await;
             choices = catalog.choices(&agent, v, saved.as_deref());
         }
         return callback(app, v, json!({"type":8,"data":{"choices":choices}})).await;

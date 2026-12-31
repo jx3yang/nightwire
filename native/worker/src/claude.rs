@@ -1,10 +1,16 @@
-//! One non-interactive Claude Code stream-json turn. Follow-ups stay in the queue.
+//! One non-interactive Claude Code stream-json turn.
 use crate::koji::{Pipe, paths};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use nightwire_agent::Receipt;
 use nightwire_agent::{Access, Command, Event, Request};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf, time::Instant};
+
+pub const LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+pub fn level(s: &str) -> bool {
+    LEVELS.contains(&s)
+}
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 fn program() -> Option<PathBuf> {
@@ -17,16 +23,7 @@ pub fn installed() -> bool {
     program().is_some()
 }
 
-fn valid(sid: &str) -> bool {
-    sid.len() == 36
-        && sid.bytes().enumerate().all(|(i, c)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                c == b'-'
-            } else {
-                c.is_ascii_hexdigit() && !c.is_ascii_uppercase()
-            }
-        })
-}
+use crate::history::valid;
 pub fn locate(sid: &str) -> Result<PathBuf> {
     ensure!(valid(sid));
     crate::providers::locate(sid, "claude")
@@ -36,6 +33,8 @@ fn args(req: &Request) -> Result<Vec<String>> {
     let mut args: Vec<String> = [
         "-p",
         "--verbose",
+        "--include-partial-messages",
+        "--replay-user-messages",
         "--output-format",
         "stream-json",
         "--input-format",
@@ -76,10 +75,7 @@ fn args(req: &Request) -> Result<Vec<String>> {
         args.extend(["--model".into(), m.clone()]);
     }
     if let Some(e) = &req.effort {
-        ensure!(matches!(
-            e.as_str(),
-            "low" | "medium" | "high" | "xhigh" | "max" | "ultracode"
-        ));
+        ensure!(level(e));
         args.extend(["--effort".into(), e.clone()]);
     }
     if let Some(sid) = &req.session {
@@ -89,9 +85,9 @@ fn args(req: &Request) -> Result<Vec<String>> {
     Ok(args)
 }
 
-async fn input(req: &Request) -> Result<Value> {
+async fn input(prompt: &str, images: &[PathBuf]) -> Result<Value> {
     let mut items = Vec::new();
-    for path in &req.images {
+    for path in images {
         let ext = path
             .extension()
             .and_then(|s| s.to_str())
@@ -99,7 +95,7 @@ async fn input(req: &Request) -> Result<Value> {
         let data = STANDARD.encode(tokio::fs::read(path).await?);
         items.push(json!({"type":"image","source":{"type":"base64","media_type":format!("image/{ext}"),"data":data}}));
     }
-    items.push(json!({"type":"text","text":req.prompt}));
+    items.push(json!({"type":"text","text":prompt}));
     Ok(json!({"type":"user","message":{"role":"user","content":items}}))
 }
 
@@ -110,32 +106,195 @@ async fn converse(
 ) -> Result<()> {
     let mut cmd = tokio::process::Command::new(program().context("Claude CLI unavailable")?);
     cmd.args(args(&req)?);
-    let data = input(&req).await?;
+    let data = input(&req.prompt, &req.images).await?;
     let mut pipe = Pipe::spawn(cmd, &req, commands, events)?;
     pipe.send(data).await?;
-    pipe.shutdown_input().await?;
-    let mut current = req.session.clone();
-    while let Some(v) = pipe.next().await? {
-        match v["type"].as_str() {
-            Some("system") if v["subtype"] == "init" => {
-                let id = v["session_id"].as_str().context("missing session")?;
-                ensure!(valid(id) && current.as_deref().is_none_or(|s| s == id));
-                current = Some(id.to_owned());
-                pipe.emit(Event::Session(id.into()))?;
+    stream(&mut pipe, req.session).await
+}
+
+fn uuid() -> Result<String> {
+    let mut b = [0; 16];
+    getrandom::fill(&mut b).map_err(|_| anyhow::anyhow!("random ID unavailable"))?;
+    b[6] = (b[6] & 15) | 64;
+    b[8] = (b[8] & 63) | 128;
+    let hex = format!("{:032x}", u128::from_be_bytes(b));
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
+}
+
+#[derive(Default)]
+struct Display {
+    pending: Vec<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    started: bool,
+}
+impl Display {
+    fn activity(&mut self, v: &Value, mut emit: impl FnMut(Event) -> Result<()>) -> Result<()> {
+        if !v["parent_tool_use_id"].is_null() {
+            return Ok(());
+        }
+        let msg = &v["message"];
+        let kind = v["type"].as_str().unwrap_or("");
+        if kind == "assistant" || (kind == "system" && v["subtype"] == "init") {
+            let m = msg["model"]
+                .as_str()
+                .or_else(|| v["model"].as_str())
+                .filter(|s| crate::commands::valid_model(s));
+            let e = v["perTurnEffort"]
+                .as_str()
+                .or_else(|| v["effort"].as_str())
+                .filter(|e| level(e));
+            if m.is_some_and(|s| Some(s) != self.model.as_deref())
+                || e.is_some_and(|s| Some(s) != self.effort.as_deref())
+            {
+                if let Some(m) = m {
+                    self.model = Some(m.into())
+                }
+                if let Some(e) = e {
+                    self.effort = Some(e.into())
+                }
+                emit(Event::AgentSettings(
+                    self.model.clone(),
+                    self.effort.clone(),
+                ))?;
             }
-            Some("assistant") => pipe.emit(Event::Progress("Claude is working.".into()))?,
-            Some("result") => {
-                ensure!(v["subtype"] == "success" && v["is_error"] != true);
-                let id = v["session_id"].as_str().context("missing session")?;
-                ensure!(valid(id) && current.as_deref().is_none_or(|s| s == id));
-                let answer = v["result"].as_str().context("missing result")?;
-                pipe.emit(Event::Session(id.into()))?;
-                return pipe.finish(answer);
+        }
+        match kind {
+            "stream_event" => {
+                let ev = &v["event"];
+                if ev["type"] == "message_start" {
+                    self.started = false
+                }
+                if ev["delta"]["type"] == "text_delta" && !self.started {
+                    self.started = true;
+                    emit(Event::TextStarted)?;
+                    emit(Event::Progress("Writing a response...".into()))?;
+                }
+                if ev["type"] == "content_block_start" && ev["content_block"]["type"] == "tool_use"
+                {
+                    self.tool(&ev["content_block"]["name"], &mut emit)?;
+                }
             }
+            "assistant" if v["is_error"] != true && v["error"].is_null() => {
+                for block in msg["content"].as_array().into_iter().flatten() {
+                    if block["type"] == "text"
+                        && let Some(t) = block["text"]
+                            .as_str()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    {
+                        self.pending.push(t.into());
+                    }
+                    if block["type"] == "tool_use" {
+                        self.tool(&block["name"], &mut emit)?
+                    }
+                }
+                if msg["stop_reason"] == "tool_use" {
+                    self.flush(&mut emit)?
+                }
+            }
+            "tool_progress" => self.tool(&v["tool_name"], &mut emit)?,
+            "system" => match v["subtype"].as_str() {
+                Some("status") if v["status"] == "compacting" => {
+                    emit(Event::Progress("Compacting context...".into()))?
+                }
+                Some("task_started" | "task_progress") => {
+                    emit(Event::Progress("Subagent working...".into()))?
+                }
+                Some("task_notification") => {
+                    emit(Event::Progress("Subagent reported back.".into()))?
+                }
+                _ => {}
+            },
             _ => {}
         }
+        Ok(())
     }
-    Ok(())
+    fn flush(&mut self, emit: &mut impl FnMut(Event) -> Result<()>) -> Result<()> {
+        if !self.pending.is_empty() {
+            emit(Event::Commentary(
+                std::mem::take(&mut self.pending).join("\n\n"),
+            ))?
+        }
+        Ok(())
+    }
+    fn tool(&mut self, name: &Value, emit: &mut impl FnMut(Event) -> Result<()>) -> Result<()> {
+        self.flush(emit)?;
+        let label = match name.as_str() {
+            Some("Read") => "Reading files",
+            Some("Bash" | "PowerShell") => "Running a command",
+            Some("Edit" | "Write" | "NotebookEdit") => "Editing files",
+            Some("Glob" | "Grep") => "Searching files",
+            Some("Agent" | "Task") => "Running a subagent",
+            Some("WebSearch" | "WebFetch") => "Checking the web",
+            Some("TodoWrite" | "TaskUpdate" | "TaskCreate") => "Updating the plan",
+            _ => "Using a tool",
+        };
+        emit(Event::Progress(format!("{label}...")))
+    }
+}
+
+async fn stream(pipe: &mut Pipe, mut current: Option<String>) -> Result<()> {
+    let mut display = Display::default();
+    let mut pending = HashMap::<String, Receipt>::new();
+    let mut answer: Option<String> = None;
+    loop {
+        tokio::select! {
+            cmd=pipe.commands.recv()=>{
+                let (prompt,images,message)=match cmd{
+                    Some(Command::Steer(p,m))=>(p,vec![],m),
+                    Some(Command::Images(p,i,m))=>(p,i,m),
+                    _=>return pipe.emit(Event::Stopped),
+                };
+                if answer.is_some(){
+                    if images.is_empty(){pipe.emit(Event::SteerFailed(prompt))?}
+                    else{pipe.emit(Event::Commentary("Claude finished before the files arrived. Please resend.".into()))?}
+                    continue
+                }
+                let sent=Instant::now();
+                let id=uuid()?;
+                let mut data=input(&prompt,&images).await?;
+                data["uuid"]=json!(id);
+                pipe.send(data).await?;
+                let receipt=Receipt{client_id:format!("claude:{id}"),message,accepted:Some(crate::epoch() as u64),recorded:None,sent};
+                pipe.emit(Event::Steered(receipt.clone()))?;
+                pending.insert(id,receipt);
+            }
+            line=pipe.lines.next_line()=>{
+                let Some(line)=line? else{
+                    return pipe.finish(&answer.context("missing Claude result")?)
+                };
+                let v:Value=serde_json::from_str(&line)?;
+                if !v["parent_tool_use_id"].is_null(){continue}
+                if (v["type"]=="system" && v["subtype"]=="init") || v["type"]=="result"{
+                    let id=v["session_id"].as_str().context("missing session")?;
+                    ensure!(valid(id) && current.as_deref().is_none_or(|s|s==id));
+                    current=Some(id.into());
+                    pipe.emit(Event::Session(id.into()))?;
+                }
+                if v["type"]=="user" && v["session_id"].as_str()==current.as_deref() && current.is_some()
+                    && let Some(id)=v["uuid"].as_str() && let Some(mut r)=pending.remove(id){
+                    r.recorded=Some(crate::epoch() as u64);
+                    pipe.emit(Event::Steered(r))?;
+                }
+                if v["type"]=="result"{
+                    ensure!(v["subtype"]=="success" && v["is_error"]!=true);
+                    let text=v["result"].as_str().context("missing result")?;
+                    // Close input once and drain any subsequent result for a late follow-up.
+                    if let Some(first)=answer.replace(text.into()){pipe.emit(Event::Commentary(first))?}
+                    else{pipe.shutdown_input().await?}
+                    display.pending.clear();
+                }else{display.activity(&v,|event|pipe.emit(event))?}
+            }
+        }
+    }
 }
 
 pub async fn run(
@@ -163,6 +322,77 @@ mod tests {
         }
     }
     #[test]
+    fn visible_text_and_tools_only() -> Result<()> {
+        let mut display = Display::default();
+        let mut events = vec![];
+        for v in [
+            json!({"type":"system","subtype":"init","model":"claude-example","effort":"medium"}),
+            json!({"type":"assistant","parent_tool_use_id":"hidden","message":{"content":[{"type":"text","text":"private"}]}}),
+            json!({"type":"stream_event","event":{"delta":{"type":"thinking_delta","thinking":"private"}}}),
+            json!({"type":"assistant","message":{"content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"Checking tests."}]}}),
+            json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"private"}}]}}),
+            json!({"type":"assistant","message":{"content":[{"type":"text","text":"Final."}]}}),
+        ] {
+            display.activity(&v, |e| {
+                events.push(e);
+                Ok(())
+            })?;
+        }
+        assert!(
+            matches!(events.as_slice(),[Event::AgentSettings(Some(m),Some(e)),Event::Commentary(t),Event::Progress(p)] if m=="claude-example" && e=="medium" && t=="Checking tests." && p=="Running a command...")
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn live_pipe_correlates_replay_and_drains_late_results() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut r = req();
+        r.cwd = tmp.path().to_owned();
+        let mut cmd = tokio::process::Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"
+          $id='11111111-1111-4111-8111-111111111111'
+          @{type='system';subtype='init';session_id=$id}|ConvertTo-Json -Compress
+          $m=[Console]::ReadLine()|ConvertFrom-Json
+          if ($m.message.content[0].type -ne 'image') {exit 1}
+          @{type='user';uuid='other';session_id=$id}|ConvertTo-Json -Compress
+          @{type='user';uuid=$m.uuid;session_id=$id}|ConvertTo-Json -Compress
+          @{type='result';session_id=$id;subtype='success';result='first'}|ConvertTo-Json -Compress
+          [void][Console]::In.ReadToEnd()
+          @{type='result';session_id=$id;subtype='success';result='second'}|ConvertTo-Json -Compress
+        "#,
+        ]);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (out, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let mut pipe = Pipe::spawn(cmd, &r, rx, out)?;
+        let image = r.cwd.join("sample.png");
+        std::fs::write(&image, b"synthetic")?;
+        tx.send(Command::Images("question".into(), vec![image], Some(123)))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(20), stream(&mut pipe, None)).await??;
+        let mut receipts = vec![];
+        let mut text = vec![];
+        while let Ok(e) = events.try_recv() {
+            match e {
+                Event::Steered(r) => receipts.push(r),
+                Event::Commentary(s) => text.push(format!("update {s}")),
+                Event::Answer(s) => text.push(s),
+                _ => {}
+            }
+        }
+        assert_eq!(text, ["update first", "second"]);
+        assert_eq!(receipts.len(), 2);
+        assert_eq!(receipts[0].message, Some(123));
+        assert_eq!(receipts[0].client_id, receipts[1].client_id);
+        assert!(receipts[0].recorded.is_none() && receipts[1].recorded.is_some());
+        Ok(())
+    }
+
+    #[test]
     fn cli_policy() {
         let mut r = req();
         let read = args(&r).unwrap();
@@ -181,7 +411,7 @@ mod tests {
         std::fs::write(&path, b"hello").unwrap();
         let mut r = req();
         r.images.push(path);
-        let data = input(&r).await.unwrap();
+        let data = input(&r.prompt, &r.images).await.unwrap();
         assert_eq!(data["message"]["content"][0]["source"]["data"], "aGVsbG8=");
         assert_eq!(data["message"]["content"][1]["text"], r.prompt);
     }

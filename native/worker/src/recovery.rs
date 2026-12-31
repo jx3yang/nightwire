@@ -461,8 +461,12 @@ async fn accept(
         Some("Attach files with !add first.")
     } else if (send || files.is_some()) && !add && hold {
         Some("File input held after interruption. Review /queue and resend the files or !send.")
-    } else if (files.is_some() || send) && !add && live && s.agent(tid)? != "codex" {
-        Some("Only Codex can accept files mid-turn. Resend when idle.")
+    } else if (files.is_some() || send)
+        && !add
+        && live
+        && !matches!(s.agent(tid)?.as_str(), "codex" | "claude")
+    {
+        Some("Codex and Claude can accept files mid-turn. Resend when idle.")
     } else {
         None
     };
@@ -558,7 +562,7 @@ async fn accept(
         None
     };
     if !references.is_empty() {
-        if hold || (live && s.agent(tid)? != "codex") {
+        if hold || (live && !matches!(s.agent(tid)?.as_str(), "codex" | "claude")) {
             prompt.push_str("\n[Referenced files unavailable for this turn.]");
         } else if let Ok(dir) = uploads::download(&app.api.http, &references).await {
             app.api.check(s, tid).await?;
