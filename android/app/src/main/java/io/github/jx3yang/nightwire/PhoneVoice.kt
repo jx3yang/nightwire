@@ -35,20 +35,7 @@ internal class SpeechDraft(private val editor: EditText) {
 /** A single Android dictation belongs only to the current draft. */
 internal class PhoneVoice(private val k: Kit, private val editor: EditText) {
     companion object { const val REQUEST = 509 }
-    private var holding = false
-    fun hold() {
-        if (!listening && current == null && !pending) {
-            holding = true
-            toggle()
-        }
-    }
-    fun release(abort: Boolean) {
-        if (!holding) return
-        holding = false
-        if (abort) cancel() else if (listening) toggle()
-    }
     private var pending = false
-    private var permissionFromHold = false
     private var current: SpeechRecognizer? = null
     private val activity get() = k.context as? Activity
     val button = k.action("mic", "Dictate message") { toggle() }
@@ -70,7 +57,6 @@ internal class PhoneVoice(private val k: Kit, private val editor: EditText) {
 
     fun pause() { if (!pending) cancel() }
     fun cancel() {
-        holding = false
         pending = false
         listening = false
         retries = 0
@@ -88,11 +74,7 @@ internal class PhoneVoice(private val k: Kit, private val editor: EditText) {
         if (!pending) return
         pending = false
         val host = activity ?: return
-        if (granted && button.isShown) {
-            // Android's prompt interrupted the gesture. Never start after release.
-            if (permissionFromHold) notice("Microphone enabled. Hold the message field again to dictate.")
-            else start()
-        }
+        if (granted && button.isShown) start()
         else if (!granted) {
             android.app.AlertDialog.Builder(host).setTitle("Microphone access")
                 .setMessage("Allow Microphone under Nightwire → Permissions to dictate into this chat.")
@@ -108,15 +90,12 @@ internal class PhoneVoice(private val k: Kit, private val editor: EditText) {
         val host = activity ?: return
         if (listening) {
             listening = false
-            holding = false
             if (current == null) { cancel(); return }
             button.postDelayed(timeout, 5000)
             runCatching { current?.stopListening() }.onFailure { cancel() }
         } else if (current != null || pending) return
         else if (host.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             pending = true
-            permissionFromHold = holding
-            holding = false
             host.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST)
         } else start()
     }
@@ -183,6 +162,7 @@ internal class PhoneVoice(private val k: Kit, private val editor: EditText) {
             })
             engine.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                .putExtra(RecognizerIntent.EXTRA_MASK_OFFENSIVE_WORDS, false)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM))
         }.onFailure { cancel(); notice("Android couldn’t start speech recognition.") }
     }

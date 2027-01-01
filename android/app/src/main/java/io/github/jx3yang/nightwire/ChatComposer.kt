@@ -126,19 +126,6 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
         stop.setColorFilter(k.danger)
         stop.background = k.touch(k.alpha(k.danger, .11), 22)
         box.addView(stop, k.dp(48), k.dp(48))
-        editor.setOnLongClickListener {
-            if (editor.hasSelection() || busy) return@setOnLongClickListener false
-            editor.parent.requestDisallowInterceptTouchEvent(true)
-            voice.hold()
-            true
-        }
-        editor.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                android.view.MotionEvent.ACTION_UP -> voice.release(false)
-                android.view.MotionEvent.ACTION_CANCEL -> voice.release(true)
-            }
-            false
-        }
         send.setColorFilter(k.bg)
         // Preserve a generous tap target while matching the optical weight of the mic.
         send.background = android.graphics.drawable.InsetDrawable(k.touch(k.accent, 19), k.dp(6))
@@ -260,9 +247,15 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
             else -> "Message…"
         }
         if (editor.hint != hint) editor.hint = hint
-        stop.visibility = if (canStop) VISIBLE else GONE
-        stop.isEnabled = !busy
-        stop.alpha = if (busy) .4f else 1f
+        // Keep the mic under the same finger as turns start and finish.
+        val enableStop = canStop && !busy
+        if (stop.isEnabled != enableStop) {
+            stop.isEnabled = enableStop
+            val tint = if (enableStop) k.danger else k.muted
+            stop.setColorFilter(tint)
+            stop.background = k.touch(k.alpha(tint, .11), 22)
+            stop.alpha = if (enableStop) 1f else .5f
+        }
         bindChoices()
         updateAction()
     }

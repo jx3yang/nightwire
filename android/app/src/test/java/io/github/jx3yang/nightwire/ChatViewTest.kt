@@ -69,7 +69,7 @@ class ChatViewTest {
         override fun draftChanged(text: String) {}
     }
 
-    @Test fun tapAndHoldDictationSurvivePausesAndTemporaryServiceContention() {
+    @Test fun tapDictationSurvivesPausesAndTemporaryServiceContention() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         try {
             val host = controller.get()
@@ -78,30 +78,30 @@ class ChatViewTest {
             val editor = android.widget.EditText(host)
             val voice = PhoneVoice(Kit(host, false), editor)
             host.setContentView(voice.button)
-            fun engine() = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+            fun engine() = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer()).also {
+                assertFalse(it.lastRecognizerIntent.getBooleanExtra(
+                    android.speech.RecognizerIntent.EXTRA_MASK_OFFENSIVE_WORDS, true))
+            }
             fun words(value: String) = android.os.Bundle().apply {
                 putStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(value))
             }
             fun tick() = shadowOf(android.os.Looper.getMainLooper()).idleFor(200, TimeUnit.MILLISECONDS)
-            for (hold in listOf(false, true)) {
-                editor.setText("")
-                if (hold) voice.hold() else voice.button.performClick()
-                tick()
-                engine().triggerOnPartialResults(words("Testing spee"))
-                assertEquals("Testing spee", editor.text.toString())
-                engine().triggerOnResults(words("Testing speech"))
-                tick()
-                engine().triggerOnError(android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
-                tick()
-                engine().triggerOnError(android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
-                tick()
-                tick()
-                if (hold) voice.release(false) else voice.button.performClick()
-                engine().triggerOnResults(words("after a pause"))
-                tick()
-                assertEquals("Testing speech after a pause", editor.text.toString())
-                assertEquals("Dictate message", voice.button.contentDescription)
-            }
+            voice.button.performClick()
+            tick()
+            engine().triggerOnPartialResults(words("Testing spee"))
+            assertEquals("Testing spee", editor.text.toString())
+            engine().triggerOnResults(words("Testing speech"))
+            tick()
+            engine().triggerOnError(android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+            tick()
+            engine().triggerOnError(android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
+            tick()
+            tick()
+            voice.button.performClick()
+            engine().triggerOnResults(words("after a pause"))
+            tick()
+            assertEquals("Testing speech after a pause", editor.text.toString())
+            assertEquals("Dictate message", voice.button.contentDescription)
         } finally { controller.pause().stop().destroy() }
     }
 
@@ -119,21 +119,46 @@ class ChatViewTest {
         assertEquals("manual correction", editor.text.toString())
     }
 
-    @Test fun microphonePermissionDialogEndsTheHoldGesture() {
+    @Test fun micRequestsPermissionAndStaysOffOnDenial() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         try {
             val host = controller.get()
             val voice = PhoneVoice(Kit(host, false), android.widget.EditText(host))
             host.setContentView(voice.button)
-            voice.hold()
+            voice.button.performClick()
             val request = org.robolectric.Shadows.shadowOf(host).lastRequestedPermission
             assertEquals(PhoneVoice.REQUEST, request.requestCode)
             assertEquals(listOf(android.Manifest.permission.RECORD_AUDIO), request.requestedPermissions.toList())
-            voice.release(false)
-            voice.permission(true)
+            voice.permission(false)
             assertEquals("Dictate message", voice.button.contentDescription)
-            assertTrue(org.robolectric.shadows.ShadowToast.getTextOfLatestToast().toString().contains("Hold the message field again"))
         } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun micStopAndSendKeepTheirPlacesAcrossTurnChanges() {
+        for (width in listOf(320, 390)) {
+            val requests = Ledger()
+            val chat = ChatView(k, requests)
+            chat.reset("")
+            fun bounds(running: Boolean, busy: Boolean = false): List<Pair<Int, Int>> {
+                chat.render(catalog, session(), if (running) active() else JSONObject(), busy, "PC")
+                chat.layoutPhone(width, 740)
+                val stop = chat.control("Stop this turn")
+                assertEquals(running && !busy, stop.isEnabled)
+                if (!stop.isEnabled) {
+                    stop.performClick()
+                    assertEquals(0, requests.stops)
+                }
+                return listOf(chat.control("Dictate message"), stop,
+                    chat.control(if (running) "Steer this turn" else "Send message")).map {
+                    it.left to it.right
+                }
+            }
+            val idle = bounds(false)
+            assertTrue(idle[0].first < idle[1].first && idle[1].first < idle[2].first)
+            assertEquals(idle, bounds(true))
+            assertEquals(idle, bounds(true, true))
+            assertEquals(idle, bounds(false))
+        }
     }
 
     @Test fun composerCentersTheDraftAndControlsAtPhoneWidths() {
@@ -165,7 +190,6 @@ class ChatViewTest {
         val send = chat.control("Steer this turn")
         assertTrue(send.width >= k.dp(48) && send.height >= k.dp(48))
         assertFalse(send.isEnabled)
-        assertTrue(chat.descendants().filterIsInstance<ChatEditor>().first().performLongClick())
         chat.insertText("/re")
         chat.layoutPhone()
         assertTrue(chat.descendants().any { it.tag == "/resend" })
