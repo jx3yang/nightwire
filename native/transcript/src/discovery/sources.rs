@@ -7,7 +7,7 @@ pub(super) struct Scanner {
     checkpoints: HashMap<PathBuf, (u64, SystemTime, Entry)>,
 }
 
-pub(super) fn millis(value: &Value) -> Option<i64> {
+pub fn millis(value: &Value) -> Option<i64> {
     let stamp = time::OffsetDateTime::parse(
         value.as_str()?,
         &time::format_description::well_known::Rfc3339,

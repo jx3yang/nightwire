@@ -20,6 +20,22 @@ class Fake {
     static JavaScriptSerializer json=new JavaScriptSerializer();
     static dynamic Read() { return json.Deserialize<dynamic>(Console.ReadLine()); }
     static void Send(object o) { Console.WriteLine(json.Serialize(o)); }
+    static dynamic Agent(string args,string input) {
+        var path=Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"),"nightwire.exe");
+        var options=new System.Diagnostics.ProcessStartInfo(path,"agent "+args);
+        options.UseShellExecute=false;
+        options.CreateNoWindow=true;
+        options.RedirectStandardOutput=true;
+        options.RedirectStandardInput=true;
+        using(var child=System.Diagnostics.Process.Start(options)){
+            if(input!=null) child.StandardInput.WriteLine(input);
+            child.StandardInput.Close();
+            var body=child.StandardOutput.ReadToEnd();
+            child.WaitForExit();
+            if(child.ExitCode!=0) throw new Exception("Agent CLI failed");
+            return json.Deserialize<dynamic>(body);
+        }
+    }
     static void Main() {
         string sid=Guid.NewGuid().ToString();
         if(Read()["method"]!="initialize") return;
@@ -41,6 +57,19 @@ class Fake {
         if (start["params"]["input"][0]["text"]=="start"){
             Send(new{id="q",method="item/tool/requestUserInput",@params=new{threadId=sid,turnId="turn",questions=new[]{new{id="field",question="Which?"}}}});
             if (Read()["result"]["answers"]["field"]["answers"][0]!="blue") return;
+        }
+        string first=start["params"]["input"][0]["text"];
+        if(first.StartsWith("contact ")){
+            string destination=first.Substring(8);
+            var roster=Agent("list",null);
+            string key=Guid.NewGuid().ToString("N");
+            string cmd="send "+destination+" "+key;
+            var sent=Agent(cmd,"from another agent");
+            var retry=Agent(cmd,"from another agent");
+            if(sent["status"]!="steering" || retry["duplicate"]!=true)return;
+            Send(new{method="item/completed",@params=new{threadId=sid,turnId="turn",item=new{type="agentMessage",text="done-"+roster["self"],phase="final_answer"}}});
+            Send(new{method="turn/completed",@params=new{threadId=sid,turn=new{id="turn",status="completed"}}});
+            return;
         }
         var steer=Read();
         if(steer["method"]!="turn/steer" || steer["params"]["expectedTurnId"]!="turn") return;
@@ -113,6 +142,7 @@ $start.EnvironmentVariables['PATH']=$tmp+';'+$env:WINDIR+'\System32'
 $process=[Diagnostics.Process]::Start($start)
 try{
     $old=Wait-Online $first
+    Copy-Item -LiteralPath (Join-Path $bin 'nightwire.exe') -Destination (Join-Path $tmp 'nightwire.exe')
     $catalog=Invoke-DesktopApi @{op='list'}
     if(!$catalog.independent -or $catalog.release -ne $old){throw 'Wrong host'}
     if($catalog.home -ne 1){throw 'Missing Home support'}
@@ -231,6 +261,18 @@ try{
     $changes=Invoke-DesktopApi @{op='events';after=$evt.cursor}
     if (@($changes.events | Where-Object kind -eq 'seen').Count -ne 1) {throw 'Wrong read receipt count'}
     if (@($changes.events | Where-Object kind -eq 'finished').Count -ne 2) {throw 'Lost event'}
+    $dest=Invoke-DesktopApi @{op='send';id='new:codex';prompt='recipient';request_id=(New-RequestId)}
+    $null=Wait-Answer $dest.id 'working'
+    $sender=Invoke-DesktopApi @{op='send';id='new:codex';prompt=('contact '+$dest.id);request_id=(New-RequestId)}
+    $sent=Wait-Answer $sender.id 'done'
+    $received=Wait-Answer $dest.id 'done'
+    if ($sent.answer -ne ('done-'+$sender.id) -or !$received.answer.Contains('from another agent')) {throw 'Wrong agent route'}
+    $outbound=@($sent.messages | Where-Object mid -like 'mail:*')
+    $inbound=@($received.messages | Where-Object mid -like 'mail:*')
+    if ($inbound.Count -ne 1 -or $outbound.Count -ne 1 -or
+        $inbound[0].mid -ne $outbound[0].mid -or $inbound[0].sender -ne $outbound[0].sender -or
+        $inbound[0].sender -notlike ('*'+$sender.id.Substring(26))) {throw 'Agent message attribution or deduplication failed'}
+    Write-Host 'PASS. Two provider processes, real agent CLI, sender identification, live agent steering, retry and both histories verified.'
     Write-Host 'PASS. Home quotas, caching, filtering and Windows resource samples verified. Original provider PIDs survived API replacement, rollback and crash recovery. WebSocket, questions, ordered folders, terminal messages, unread state, activity order, cross-client steering, recorded receipt, deduplication and catch-up verified.'
 }finally{
     if(!$process.HasExited){$process.Kill();$null=$process.WaitForExit(5000)}

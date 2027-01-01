@@ -11,6 +11,7 @@ mod changes;
 pub use changes::{Source, Sources};
 mod lineage;
 mod sources;
+pub use sources::millis as timestamp_ms;
 #[cfg(test)]
 mod tests;
 

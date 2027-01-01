@@ -123,6 +123,11 @@ fn send(db: &Connection, input: Input) -> Result<()> {
 // The provider executes at most once. The supervisor never relaunches a
 // claimed runner; a lost process must not replay a mutating command.
 pub async fn run(dir: &Path) -> Result<()> {
+    // Publish identity before even a prewarmed CLI can start its shell.
+    atomic(
+        &dir.join("agent.pid"),
+        std::process::id().to_string().as_bytes(),
+    )?;
     let warm = crate::workflow::preboot(dir).await?;
     let h = header(dir)?;
     if h.strategy == "desktop" {

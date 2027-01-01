@@ -50,6 +50,13 @@ impl Runtime {
         let run = dir.file_name().unwrap().to_str().unwrap();
         let prepared = (|| -> Result<()> {
             runner::prepare(&dir, agent, "desktop", req, id, Path::new(""))?;
+            // The agent shell inherits no host settings. Remember a non-default
+            // loopback port on this runner for local CLI calls across updates.
+            if let Ok(addr) = env::var("NIGHTWIRE_DESKTOP_ADDR") {
+                let address: std::net::SocketAddr = addr.parse()?;
+                ensure!(address.ip().is_loopback());
+                fs::write(dir.join("agent.addr"), addr)?;
+            }
             tx.execute(
                 "INSERT INTO mesh_runs(id,public,run,token) VALUES(?,?,?,?)",
                 params![id, public, run, token],

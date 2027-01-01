@@ -8,6 +8,8 @@ Use **Codex, Claude Code, and Koji** from a [native Windows chat client](docs/ma
 
 From Discord, start a task on your phone, steer it while it runs and open the result in the same thread. Each thread has its own session.
 
+Ask one session to [message another on the same PC](docs/session-api.md#agent-messages). For example, “Send the Audio chat the timestamp of the glitch and ask it to check the mix.” Both chats show who sent the message and where it went. Contacting an idle chat starts a turn and can use quota.
+
 [Install](#install-on-windows) · [Use Discord](#working-in-discord) · [Update](#updates-and-recovery) · [Troubleshoot](#troubleshooting)
 
 ![Nightwire demo showing session selection and a follow-up in Discord](docs/nightwire-demo.gif)

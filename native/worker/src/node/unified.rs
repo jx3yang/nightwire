@@ -696,6 +696,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn linked_messages_reach_the_existing_runner_and_both_discord_threads() -> Result<()> {
+        let (dir, app, node) = fixture()?;
+        app.store.bind_agent(
+            "claude",
+            "200",
+            dir.path(),
+            Some("other-session"),
+            ("read", true),
+            None,
+        )?;
+        let run = "c".repeat(32);
+        app.runners.register("100", &dir.path().join(&run));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        app.live.lock().unwrap().insert("200".into(), tx);
+        app.runners.sessions.started("200", "claude", None);
+        let msg = json!({"op":"agent_message","runner":run,"id":"linked:200","message":"hello from Codex","request_id":"d".repeat(32)});
+        let response = node.handle(msg.clone()).await?;
+        assert_eq!(response["status"], "steering");
+        assert_eq!(response["discord_unconfirmed"], json!([]));
+        assert_eq!(node.handle(msg).await?["duplicate"], true);
+        let Command::Steer(prompt, Some(mid)) = rx.try_recv().unwrap() else {
+            panic!("missing steer")
+        };
+        assert!(mid < 0 && prompt.contains("hello from Codex") && prompt.contains("linked:100"));
+        assert!(rx.try_recv().is_err());
+        let posts = app.api.mock.as_ref().unwrap().messages.lock().unwrap();
+        for tid in ["100", "200"] {
+            assert_eq!(
+                posts
+                    .iter()
+                    .filter(
+                        |(path, body)| path == &format!("POST channels/{tid}/messages")
+                            && body["content"]
+                                .as_str()
+                                .unwrap()
+                                .contains("hello from Codex")
+                            && body["allowed_mentions"]["parse"] == json!([])
+                    )
+                    .count(),
+                1
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn lock_scope_and_replacement_fence() -> Result<()> {
         let (dir, app, node) = fixture()?;
         let path = dir.path().join("supervisor.lock");

@@ -210,6 +210,8 @@ pub(super) fn agent_color(agent: &str) -> Color32 {
         "claude" => Color32::from_rgb(255, 177, 140),
         "koji" => Color32::from_rgb(191, 169, 254),
         "lead" => Color32::from_rgb(241, 199, 115),
+        "agent · incoming" => Color32::from_rgb(142, 207, 209),
+        "agent · outgoing" => Color32::from_rgb(185, 176, 234),
         _ => Color32::from_rgb(150, 185, 229),
     }
 }

@@ -12,6 +12,7 @@ pub(crate) mod durable;
 mod inbox;
 pub(crate) mod lineage;
 pub(crate) mod linked;
+mod mail;
 mod shared;
 mod steering;
 pub(crate) mod unified;
@@ -40,6 +41,7 @@ pub fn attach(app: &Arc<App>) {
 pub async fn cli(args: &[&str]) -> Result<()> {
     let root = config::root()?;
     match args {
+        ["agent", rest @ ..] => return mail::cli(&root, rest).await,
         ["mesh", "init"] => {
             service::secure(&root)?;
             config::initialize()?;
@@ -273,6 +275,7 @@ impl Node {
             UPDATE sessions SET state='Interrupted' WHERE state='Running' AND id NOT IN (SELECT id FROM mesh_runs);")?;
         db.execute_batch(shared::SCHEMA)?;
         db.execute_batch(inbox::SCHEMA)?;
+        db.execute_batch(mail::SCHEMA)?;
         Ok(Self::from_db(db, cwd, full))
     }
     fn from_db(db: Connection, cwd: PathBuf, full: bool) -> Self {
@@ -290,6 +293,9 @@ impl Node {
     }
     async fn handle(self: &Arc<Self>, v: Value) -> Result<Value> {
         let op = field(&v, "op")?;
+        if matches!(op, "agent_list" | "agent_message") {
+            return mail::handle(self, v).await;
+        }
         if op == "backend" {
             let linked = self
                 .service
@@ -316,12 +322,18 @@ impl Node {
         } else {
             None
         };
-        let linked = (op == "read")
-            .then(|| v["id"].as_str()?.strip_prefix("linked:").map(str::to_owned))
-            .flatten();
+        let read = (op == "read").then(|| {
+            (
+                v["id"].as_str().unwrap_or_default().to_owned(),
+                v["before"].is_null(),
+            )
+        });
         let mut reply = self.process(v).await?;
-        if let (Some(app), Some(tid)) = (&self.service, linked) {
-            app.runners.sessions.decorate(&tid, &mut reply);
+        if let Some((id, latest)) = read {
+            if let (Some(app), Some(tid)) = (&self.service, id.strip_prefix("linked:")) {
+                app.runners.sessions.decorate(tid, &mut reply);
+            }
+            mail::overlay(&self.db.lock().unwrap(), &id, latest, &mut reply)?;
         }
         if let Some(version) = pending {
             reply["unread_version"] = version.into();

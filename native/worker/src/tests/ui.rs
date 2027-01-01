@@ -28,7 +28,7 @@ pub struct MockDiscord {
     parent_public: AtomicBool,
     guild: String,
     parent: String,
-    messages: Mutex<Vec<(String, Value)>>,
+    pub(crate) messages: Mutex<Vec<(String, Value)>>,
     pub script: Mutex<Option<Script>>,
     fail: Mutex<Option<(&'static str, u16)>>,
 }

@@ -105,6 +105,23 @@ The layout contains four maps and an optional `folder_order` array. Include each
 
 Subscribe with an authenticated WebSocket upgrade to `/v1/events?after=42` for an ongoing feed, or repeat the events request used by Windows. Start at the list cursor, advance to each returned cursor and reconnect with the last one after an update. Frames carry invalidations, never prompts or tool payloads. On `reset:true`, refetch list and the open conversation. Refresh list for library, started and finished events, and read the visible chat when its ID changes. Periodically refresh for terminal and Discord changes outside the journal. This API is per machine. It does not copy workspaces or sessions between PCs.
 
+## Agent messages
+
+From a newly started, supervised agent on this PC, ask to message a named chat. The [nightwire-message skill](../.agents/skills/nightwire-message/SKILL.md) describes how to use `nightwire.exe agent list` and pipe the agreed text to `nightwire.exe agent send <destination-id> <request-id>`. Run these in the agent's shell. A separate terminal has no sending session. Use a fresh 32-digit hexadecimal request ID and keep it for retries.
+
+The native helper identifies its ancestor runner and handles pairing locally. It calls the authenticated `POST /v1` endpoint with these operations.
+
+| Operation | Fields | Result |
+| --- | --- | --- |
+| `agent_list` | `runner` | `self` and a list of lead chats with `id`, `name`, `agent` and `state` |
+| `agent_message` | `runner`, destination `id`, `message`, `request_id` | Submission status, request ID and any `discord_unconfirmed` mirror failures |
+
+The server resolves the sender from the live runner. Never put the runner identifier or pairing key in a prompt. This is attribution within a trusted Windows account. Processes with full account access share that trust. Sessions on other PCs, self-addressed messages and direct delivery to child chats are unsupported.
+
+An idle recipient starts a normal turn (`accepted`) and may consume quota. A working Codex or Claude chat receives a follow-up for that exact turn (`steering`). A busy Koji session cannot receive steering. A stale follow-up never starts a new turn. A receipt can confirm recording without proving the agent acted. Replies require a separate send.
+
+Both chats receive a history item with the same `mid`, agent role, `sender`, `recipient` and `delivery`. The label uses the provider, a custom or linked name when available, and a short ID. Failed submissions appear only on the sending side. In unified mode Nightwire also mirrors the exchange to each linked Discord thread. Do not retry a submitted message to repair a missing Discord post.
+
 ## Mapping a Bullpen desk to a chat
 
 Give each desk a machine and a lead session ID. The game backend reads the list, maps folders to groups, and pins each subagent to its parent. On approach, fetch the conversation with `read`. When a player submits a line, keep the token from the turn they saw. A stale turn response should leave the draft available for review. Looking up a new turn at submission time could send an instruction to the wrong turn.

@@ -1248,7 +1248,7 @@ async fn main() {
     let args: Vec<_> = env::args_os().collect();
     if args
         .get(1)
-        .is_some_and(|arg| matches!(arg.to_str(), Some("mesh" | "pair" | "forget")))
+        .is_some_and(|arg| matches!(arg.to_str(), Some("mesh" | "pair" | "forget" | "agent")))
     {
         let words: Vec<_> = args[1..].iter().map(|s| s.to_string_lossy()).collect();
         if let Err(error) = node::cli(&words.iter().map(|s| s.as_ref()).collect::<Vec<_>>()).await {

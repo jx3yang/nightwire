@@ -39,14 +39,15 @@ const MIB: f64 = 1048576.0;
 
 // Classify runner processes as service memory and their CLI trees as agent
 // memory. Only include siblings directly owned by this app's supervisor.
-fn tree(root: u32, desktop: bool) -> HashMap<u32, usize> {
+type Processes = HashMap<u32, (u32, bool, bool)>;
+fn snapshot(desktop: bool) -> (Processes, Vec<u32>) {
     let mut entries = HashMap::new();
     let mut clients = Vec::new();
     // SAFETY: a valid process snapshot is closed once, and the entry declares its size.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap == INVALID_HANDLE_VALUE {
-            return HashMap::from([(root, 0)]);
+            return (entries, clients);
         }
         let mut e = PROCESSENTRY32W {
             dwSize: size_of::<PROCESSENTRY32W>() as u32,
@@ -82,6 +83,27 @@ fn tree(root: u32, desktop: bool) -> HashMap<u32, usize> {
         }
         CloseHandle(snap);
     }
+    (entries, clients)
+}
+
+pub(crate) fn runner_ancestors() -> Vec<u32> {
+    let (entries, _) = snapshot(false);
+    let mut current = std::process::id();
+    let mut seen = HashSet::new();
+    let mut runners = vec![];
+    while seen.insert(current)
+        && let Some(&(parent, _, _)) = entries.get(&current)
+    {
+        if entries.get(&parent).is_some_and(|p| p.2) {
+            runners.push(parent);
+        }
+        current = parent;
+    }
+    runners
+}
+
+fn tree(root: u32, desktop: bool) -> HashMap<u32, usize> {
+    let (entries, clients) = snapshot(desktop);
     let app = root == std::process::id();
     let mut ids = classify(
         root,

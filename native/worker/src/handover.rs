@@ -27,6 +27,18 @@ impl Registry {
             self.sessions.status()
         )
     }
+    pub(crate) fn sender(&self, run: &str) -> Option<String> {
+        self.turns
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, (path, done))| {
+                !*done
+                    && path.file_name().and_then(|s| s.to_str()) == Some(run)
+                    && !path.join("exited").exists()
+            })
+            .map(|(tid, _)| format!("linked:{tid}"))
+    }
     pub fn resumed(&self, tid: &str) -> bool {
         self.restored.lock().unwrap().contains(tid)
     }
