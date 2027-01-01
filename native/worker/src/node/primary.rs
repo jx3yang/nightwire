@@ -121,6 +121,13 @@ async fn receive(app: &Arc<App>, inbox: &Mutex<Inbox>, mut v: Value) -> Result<V
                         .is_some_and(|id| d["user"]["id"] == *id)
                 );
             }
+            if event == "THREAD_UPDATE"
+                && d["guild_id"] == app.store.guild
+                && d["parent_id"] == app.store.parent
+                && let (Some(id), Some(name)) = (d["id"].as_str(), d["name"].as_str())
+            {
+                app.store.remember_names([(id, name)])?;
+            }
             app.api.channels.observe(Some(event), &d);
             dispatch_gateway(app, &mut inbox.lock().unwrap(), Some(event), d);
         }

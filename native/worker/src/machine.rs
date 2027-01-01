@@ -63,8 +63,9 @@ pub(super) fn rows(
     state: impl Fn(&str, String) -> String,
 ) -> Result<Vec<Value>> {
     let mut rows = db.prepare(
-        "SELECT t.id,t.agent,coalesce(t.project,''),coalesce(a.state,'Idle'),p.model,p.effort
+        "SELECT t.id,t.agent,coalesce(t.project,''),coalesce(a.state,'Idle'),p.model,p.effort,n.name
          FROM threads t JOIN discord_cursor c ON c.tid=t.id LEFT JOIN activity a ON a.tid=t.id
+         LEFT JOIN linked_titles n ON n.tid=t.id
          LEFT JOIN prefs p ON p.tid=t.id
          WHERE t.owner=? AND c.guild=? AND c.channel=? AND t.agent IN ('codex','claude','koji')
          ORDER BY a.updated DESC,t.id DESC",
@@ -80,13 +81,14 @@ pub(super) fn rows(
                 r.get::<_, String>(3)?,
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, Option<String>>(5)?,
+                r.get::<_, Option<String>>(6)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let sessions = items
         .into_iter()
-        .map(|(id, agent, folder, saved, model, effort)| {
-            let name = name(&id).unwrap_or_else(|| {
+        .map(|(id, agent, folder, saved, model, effort, stored)| {
+            let name = stored.or_else(|| name(&id)).unwrap_or_else(|| {
                 let suffix = id.get(id.len().saturating_sub(6)..).unwrap_or(&id);
                 format!("{folder} #{suffix}")
             });
@@ -340,6 +342,29 @@ pub(crate) async fn handle(app: Arc<App>, request: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn linked_names_survive_cold_start_rename_and_empty_refresh() -> Result<()> {
+        let (dir, s) = crate::tests::fixture();
+        s.bind_named(
+            ("codex", "100", dir.path(), None),
+            Some("Original"),
+            ("read", true),
+            None,
+        )?;
+        let offline = || rows(&s, &s.db()?, |_| None, |_, state| state);
+        assert_eq!(offline()?[0]["name"], "Original");
+        s.remember_names([("100", "Renamed"), ("999", "Unknown")])?;
+        s.remember_names([("100", " ")])?;
+        s.init()?;
+        assert_eq!(offline()?[0]["name"], "Renamed");
+        assert_eq!(
+            s.db()?
+                .query_row("SELECT count(*) FROM linked_titles", [], |r| r
+                    .get::<_, i64>(0))?,
+            1
+        );
+        Ok(())
+    }
     #[tokio::test]
     async fn machine_preserves_image_only_steers_and_never_replays_them() -> Result<()> {
         use base64::{Engine, engine::general_purpose::STANDARD};

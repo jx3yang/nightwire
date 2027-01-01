@@ -12,6 +12,7 @@ impl Linked {
     pub(super) async fn open() -> Result<Self> {
         let path = config::root()?.with_file_name("config.toml");
         let store = Store::load(&path)?;
+        store.init()?;
         let api = connect(&path, &store).await?;
         let me = api.api(Method::GET, "users/@me", Value::Null).await?;
         Ok(Self {
@@ -48,6 +49,8 @@ impl Linked {
                     })
                     .filter_map(|t| Some((t["id"].as_str()?.into(), t["name"].as_str()?.into())))
                     .collect();
+                self.store
+                    .remember_names(names.1.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
             }
             names.0 = Instant::now() + Duration::from_secs(60);
         }

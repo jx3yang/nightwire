@@ -93,6 +93,7 @@ impl Store {
                 r.get(0)
             })?)
     }
+    #[cfg(test)]
     pub fn bind_agent(
         &self,
         agent: &str,
@@ -102,18 +103,18 @@ impl Store {
         access: (&str, bool),
         notify: impl Into<Option<bool>>,
     ) -> Result<()> {
-        let (mode, explicit) = access;
-        ensure!(matches!(agent, "codex" | "koji" | "claude"));
-        self.insert((agent, tid, cwd, session), mode, explicit, notify)
+        self.bind_named((agent, tid, cwd, session), None, access, notify)
     }
-    fn insert(
+    pub fn bind_named(
         &self,
         binding: (&str, &str, &Path, Option<&str>),
-        mode: &str,
-        explicit: bool,
+        name: Option<&str>,
+        access: (&str, bool),
         notify: impl Into<Option<bool>>,
     ) -> Result<()> {
         let (agent, tid, cwd, session) = binding;
+        let (mode, explicit) = access;
+        ensure!(matches!(agent, "codex" | "koji" | "claude"));
         let mut db = self.db()?;
         let tx = db.transaction()?;
         ensure!(matches!(mode, "ask" | "read" | "write"));
@@ -140,6 +141,12 @@ impl Store {
             "INSERT INTO discord_cursor VALUES(?,?,?,?)",
             params![tid, self.guild, self.parent, tid.parse::<i64>()?],
         )?;
+        if let Some(title) = name {
+            tx.execute(
+                "INSERT INTO linked_titles(tid,name) VALUES(?,?)",
+                params![tid, title],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -233,9 +240,36 @@ impl Store {
         )?)
     }
 
+    pub fn remember_names<'a>(
+        &self,
+        names: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<()> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        {
+            let mut save = tx.prepare(
+                "INSERT INTO linked_titles(tid,name)
+                SELECT t.id,?2 FROM threads t JOIN discord_cursor c ON c.tid=t.id
+                WHERE t.id=?1 AND t.owner=?3 AND c.guild=?4 AND c.channel=?5
+                ON CONFLICT(tid) DO UPDATE SET name=excluded.name WHERE name<>excluded.name",
+            )?;
+            for (id, name) in names {
+                if !name.trim().is_empty() && !name.chars().any(char::is_control) {
+                    save.execute(params![id, name, self.owner, self.guild, self.parent])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn init(&self) -> Result<()> {
         self.db()?.execute_batch(crate::node::clear::SCHEMA)?;
         self.db()?.execute_batch("
+            CREATE TABLE IF NOT EXISTS linked_titles(tid TEXT PRIMARY KEY,name TEXT NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS forget_linked_title AFTER DELETE ON threads BEGIN
+              DELETE FROM linked_titles WHERE tid=OLD.id;
+            END;
             CREATE TRIGGER IF NOT EXISTS finish_context_clear AFTER UPDATE OF session ON threads
             WHEN NEW.session IS NOT NULL BEGIN UPDATE context_clears SET fresh=0 WHERE chat=NEW.id AND fresh=1; END;
             CREATE TABLE IF NOT EXISTS transcript_cursor(tid TEXT PRIMARY KEY,owner TEXT NOT NULL,sid TEXT NOT NULL,pos INTEGER);

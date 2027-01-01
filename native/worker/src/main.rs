@@ -849,11 +849,9 @@ impl App {
                 Value::Null,
             )
             .await;
-        s.bind_agent(
-            &agent,
-            id,
-            &cwd,
-            session.as_deref(),
+        s.bind_named(
+            (&agent, id, &cwd, session.as_deref()),
+            Some(thread["name"].as_str().unwrap_or(&name)),
             (&mode, explicit.is_some()),
             option(v, "notify").as_bool(),
         )?;

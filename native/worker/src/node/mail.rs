@@ -146,7 +146,15 @@ async fn identify(host: &Node, id: &str, book: &Value) -> Result<(String, Route)
             .context("Linked sessions unavailable")?;
         dispatch::check(l, tid).await?;
         let b = dispatch::binding(&l.store, tid)?;
-        let name = name.or_else(|| l.api.cached_name(tid));
+        let name = name
+            .or(l
+                .store
+                .db()?
+                .query_row("SELECT name FROM linked_titles WHERE tid=?", [tid], |r| {
+                    r.get::<_, String>(0)
+                })
+                .optional()?)
+            .or_else(|| l.api.cached_name(tid));
         let key = if let Some(app) = &host.service {
             let active = app.live.lock().unwrap();
             if !active.contains_key(tid) {
