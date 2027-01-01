@@ -351,6 +351,9 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
     }
     if stop || (send && enabled) {
         s.write(stop);
+        // The timeline has already painted this frame. Show the local echo
+        // immediately, even when the host hasn't replied yet.
+        ui.ctx().request_repaint();
     }
     let note = Rect::from_min_max(
         rect.left_bottom() + vec2(8., 1.),

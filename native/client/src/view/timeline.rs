@@ -133,9 +133,17 @@ fn card(
         FontId::proportional(14.5),
         ink,
     );
+    let sending = message.key.starts_with("sending:")
+        && matches!(message.stamp.as_str(), "Sending…" | "Steering…");
+    if sending {
+        egui::Spinner::new().color(ink).paint_at(
+            ui,
+            Rect::from_center_size(name.right_center() + vec2(15., 0.), Vec2::splat(13.)),
+        );
+    }
     if header.right() - name.right() > 168. {
         p.text(
-            name.right_center() + vec2(9., 0.),
+            name.right_center() + vec2(if sending { 27. } else { 9. }, 0.),
             Align2::LEFT_CENTER,
             &message.stamp,
             FontId::proportional(11.5),
@@ -281,6 +289,7 @@ impl Timeline {
             .stick_to_bottom(!searching)
             .animated(false);
         if jump && !searching {
+            self.scroll_target = None;
             let scroll_id =
                 ui.make_persistent_id(Id::new(("reader", &s.target, s.discord, searching)));
             scroll_area::State::default().store(ui.ctx(), scroll_id);
