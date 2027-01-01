@@ -1,12 +1,14 @@
 # Nightwire
 
-Use **Codex, Claude Code, and Koji** from a [native Windows chat client](docs/machines.md) or a private Discord channel. Each computer runs its own signed-in agent CLIs. Switch machines from the sidebar to keep work running on both.
+Use **Codex, Claude Code, and Koji** from [Windows](docs/machines.md), [Android](docs/android.md) or a private Discord channel. Each computer runs its own signed-in agent CLIs. Switch machines to keep work running on both.
 
 ![Nightwire desktop showing a sample conversation, a session tree, and model controls](docs/desktop.png)
 
 *Example conversation with illustrative numbers.* [Start the desktop client](docs/machines.md#try-it-locally) to continue a session. [Paste screenshots](docs/machines.md#send-and-view-images), drag chats and folders into order, [see unread replies in Latest](docs/machines.md#folders-latest-and-unread-messages) and [inspect tool calls and context summaries](docs/machines.md#read-the-activity-timeline). You can [update the window](docs/machines.md#update-the-client-while-agents-work) and [replace the session API](docs/session-api.md) during a turn.
 
-From Discord, start a task on your phone, steer it while it runs and open the result in the same thread. Each thread has its own session.
+On [Android](docs/android.md), choose a PC, open the same folders and conversations, and steer a running turn with text or photos. The native Kotlin app can [build and install its next version](docs/android.md#develop-from-your-phone) from your PC. Your agents keep working when you close the app.
+
+From Discord, start a task, steer it while it runs and open the result in the same thread. Each thread has its own session.
 
 Ask one session to [message another on the same PC](docs/session-api.md#agent-messages). For example, “Send the Audio chat the timestamp of the glitch and ask it to check the mix.” Both chats show who sent the message and where it went. Contacting an idle chat starts a turn and can use quota.
 
@@ -14,7 +16,7 @@ Ask one session to [message another on the same PC](docs/session-api.md#agent-me
 
 ![Nightwire demo showing session selection and a follow-up in Discord](docs/nightwire-demo.gif)
 
-Nightwire runs in Rust and uses the agent CLIs already signed in on your PC. Codex is the default. You only need the agents you use. The PC must stay awake and connected for live replies.
+The Windows client and host run in Rust and use the agent CLIs already signed in on your PC. Codex is the default. You only need the agents you use. The PC must stay awake and connected for live replies.
 
 > **Full host is the default.** Paired clients can start agents that run commands as your Windows user without routine approvals. Only pair trusted devices. Check **Settings → Desktop default** on the selected machine. For a scoped standalone host, use `.\desktop.cmd Start -Mode workspace`. Linked Discord threads keep their own permissions. Keep the channel private and use `write:False` for a read-only Codex session.
 
@@ -121,9 +123,17 @@ The installer adds a small filter to your Claude status line. If a command alrea
 
 ### Continue after a five-hour limit
 
-In a solo Claude or Codex thread, send !autoresume on before you hit the limit. Send !autoresume to check the setting or !autoresume off to disable it and cancel pending work. The equivalent slash option is /tune autoresume:True or False after refreshing command registration. It defaults to off.
+Auto-resume is off by default. In a saved Codex or Claude lead, open **Session context → Five-hour auto-resume** on Windows, or the conversation menu on Android. In a solo Discord thread, use `!autoresume on` or `/tune autoresume:True`. Send `!autoresume` to check the setting or `!autoresume off` to cancel.
 
-Nightwire waits for a provider-reported five-hour rejection and reset time. An exhausted status line alone never starts work. The scheduler checks every 30 seconds while Nightwire is online and catches up after sleep. It claims the continuation once for the same saved session and asks the agent to check what finished before continuing. This uses normal subscription quota and the thread's current permissions, including any approval prompt. Starting another turn or using /stop cancels a pending continuation. Resetting or switching sessions clears the setting. Weekly limits, generic failures and missing reset times do not trigger automatic work.
+Already hit the limit in Claude Code? You can still opt in before the reset. Nightwire checks the latest provider error against the five-hour status line snapshot and the failed turn. A quota reading alone never starts work. To review and then enable only the affected Claude sessions on this PC, run these commands with the tested local binary.
+
+~~~powershell
+& .\native\target\nightwire-ready\nightwire.exe mesh autoresume check-claude
+& .\native\target\nightwire-ready\nightwire.exe mesh autoresume enable-claude
+& .\native\target\nightwire-ready\nightwire.exe mesh autoresume status
+~~~
+
+The linked scheduler checks every 30 seconds and the desktop API checks every five seconds while online. Both catch up after sleep. A continuation uses the same provider session and normal permissions, consumes quota and asks the agent to check completed work first. Starting another turn cancels that pending continuation. Clearing context or disabling the setting cancels it too. A weekly limit or unrelated failure does not qualify. An older desktop API needs the updated backend to dispatch desktop continuations automatically.
 
 ### Claude Code in Discord
 

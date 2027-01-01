@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Nightwire" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#090A0D</item>
+        <item name="android:colorAccent">#B4C2D8</item>
+        <item name="android:colorPrimary">#1A1C22</item>
+        <item name="android:colorPrimaryDark">#090A0D</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">#090A0D</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

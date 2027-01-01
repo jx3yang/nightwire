@@ -1,0 +1,4 @@
+-keep public class io.github.jx3yang.nightwire.MainActivity { public <init>(); }
+-keep public class io.github.jx3yang.nightwire.AppUpdates$InstallReceiver { public <init>(); }
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute Nightwire

@@ -1,0 +1,451 @@
+package io.github.jx3yang.nightwire
+
+import android.content.res.Configuration
+import android.text.Editable
+import android.text.TextWatcher
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Keep the composer editable during a request. A reply only clears its own draft. */
+internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.context) {
+    private val k = chat.k
+    private val actions = chat.actions
+    private val choices = ChatChoices()
+    val agent get() = choices.agent
+    private val card = k.column()
+    private val editor = ChatEditor(k, actions::pasteImage, ::submit)
+    private val attach = k.action("attach", "Attach images") {
+        if (compactTray && hasImages()) reviewPhotos() else actions.pickImages()
+    }
+    private val imageCount = k.text("", 11, k.bg)
+    private val compactMenu = k.action("more", "Agent, model and effort") { showSettings() }
+    private val stop = k.action("stop", "Stop this turn") { if (stoppable && !busy) actions.stop() }
+    private val send = k.action("send", "Send message") { submit() }
+    private val agentIcon = k.agent("codex")
+    private val agentArrow = k.icon("down", k.muted)
+    private val provider = k.row()
+    private val controls = k.row()
+    private val model = selector(::chooseModel)
+    private val effort = selector(::chooseEffort)
+    private val tray = k.row()
+    private val previews = HorizontalScrollView(context)
+    private val lead = k.button("Open lead session") { actions.lead() }
+    private val images = mutableListOf<JSONObject>()
+    private var sessionKey = ""
+    private var busy = false
+    private var fresh = false
+    private var running = false
+    private var steering = false
+    private var writable = false
+    private var stoppable = false
+    private var clearable = false
+    private var silent = false
+    private var compactTray = false
+    private data class Replies(val key: String, val offset: Int, val answers: Map<Int, String>)
+    private var replies: Replies? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            chat.refreshSuggestions()
+        }
+
+    private data class Submission(
+        val text: String, val images: List<JSONObject>, val settings: ChatChoices.Pending?
+    )
+
+    private var pending: Submission? = null
+
+    init {
+        orientation = VERTICAL
+        setPadding(k.dp(9), k.dp(4), k.dp(9), k.dp(8))
+        addView(lead, MATCH_PARENT, WRAP_CONTENT)
+        card.background = k.glass(21)
+        card.setPadding(k.dp(5), k.dp(3), k.dp(5), k.dp(5))
+        addView(card, MATCH_PARENT, WRAP_CONTENT)
+        previews.apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = GONE
+            addView(tray, WRAP_CONTENT, WRAP_CONTENT)
+        }
+        card.addView(previews, MATCH_PARENT, WRAP_CONTENT)
+        val box = k.row().apply { gravity = Gravity.BOTTOM }
+        val attachments = FrameLayout(context).apply {
+            addView(attach, MATCH_PARENT, MATCH_PARENT)
+            imageCount.apply {
+                background = k.round(k.accent, 10)
+                gravity = Gravity.CENTER
+                visibility = GONE
+            }
+            addView(imageCount, FrameLayout.LayoutParams(k.dp(18), k.dp(18), Gravity.END or Gravity.TOP))
+        }
+        box.addView(attachments, k.dp(42), k.dp(46))
+        compactMenu.visibility = GONE
+        box.addView(compactMenu, k.dp(38), k.dp(46))
+        editor.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(value: Editable?) {
+                if (!silent) actions.draftChanged(value?.toString().orEmpty())
+                // Editing a generated reply makes it ordinary user text. A later
+                // choice must not replace a matching phrase elsewhere in the draft.
+                replies = null
+                updateAction()
+            }
+            override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) {}
+        })
+        box.addView(editor, chatWeight())
+        stop.setColorFilter(k.danger)
+        stop.background = k.touch(k.alpha(k.danger, .11), 22)
+        box.addView(stop, circle())
+        send.setColorFilter(k.bg)
+        send.background = k.touch(k.accent, 22)
+        box.addView(send, circle())
+        card.addView(box, MATCH_PARENT, WRAP_CONTENT)
+        provider.apply {
+            setPadding(k.dp(2), 0, k.dp(2), 0)
+            gravity = Gravity.CENTER
+            addView(agentIcon, k.dp(24), k.dp(24))
+            addView(agentArrow, k.dp(12), k.dp(12))
+            background = k.touch(0, 12)
+            setOnClickListener { chooseAgent() }
+        }
+        controls.apply {
+            setPadding(k.dp(2), 0, k.dp(3), 0)
+            addView(provider, k.dp(41), k.dp(40))
+            addView(model, LayoutParams(0, k.dp(40), 1f).apply { marginEnd = k.dp(4) })
+            addView(effort, WRAP_CONTENT, k.dp(40))
+        }
+        card.addView(controls, MATCH_PARENT, WRAP_CONTENT)
+    }
+
+    /** Keep the editor, send and stop reachable above a landscape keyboard. */
+    fun fit(available: Int) {
+        val compact = available < k.dp(182)
+        val trayHidden = hasImages() && available < k.dp(260)
+        controls.visibility = if (compact) GONE else VISIBLE
+        compactMenu.visibility = if (compact) VISIBLE else GONE
+        if (compactTray != trayHidden) {
+            compactTray = trayHidden
+            updateTrayVisibility()
+        }
+        val lines = when {
+            compact -> 1
+            available < k.dp(275) -> 2
+            resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE -> 2
+            else -> 5
+        }
+        if (editor.maxLines != lines) editor.maxLines = lines
+    }
+
+    private fun showSettings() {
+        if (busy) return
+        chat.present(ChatSheet(k, "Session settings").apply {
+            if (fresh) choice("Agent · ${k.agentName(agent)}") { chooseAgent() }
+            choice("Model · ${model.text}") { chooseModel() }
+            choice("Effort · ${effort.text}") { chooseEffort() }
+            if (!fresh) choice("Session context") { chat.showContext() }
+        })
+    }
+
+    private fun reviewPhotos() {
+        chat.present(ChatSheet(k, "Attached images").apply {
+            choice("Attach more images") { actions.pickImages() }
+            for ((index, image) in images.withIndex()) {
+                val line = k.row()
+                val name = image.chatString("name").ifEmpty { "Image ${index + 1}" }
+                line.addView(ChatPictures.draft(chat, image), k.dp(50), k.dp(50))
+                line.addView(k.text(name, 13, k.text).apply { setPadding(k.dp(8), 0, 0, 0) }, chatWeight())
+                line.addView(k.action("close", "Remove $name") {
+                    if (images.remove(image)) {
+                        body.removeView(line)
+                        rebuildTray()
+                        actions.draftChanged(this@ChatComposer.text())
+                    }
+                })
+                body.addView(line, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = k.dp(7) })
+            }
+        })
+    }
+
+    private fun circle() = LayoutParams(k.dp(39), k.dp(39)).apply {
+        setMargins(k.dp(4), 0, k.dp(3), k.dp(4))
+    }
+
+    private fun selector(clicked: () -> Unit) = k.text("", 13, k.text).apply {
+        gravity = Gravity.CENTER
+        background = k.touch(k.alpha(k.accent, .07), 12)
+        setPadding(k.dp(11), 0, k.dp(11), 0)
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        setCompoundDrawablesWithIntrinsicBounds(null, null, Glyph("down", k.muted, k.dp(12)), null)
+        compoundDrawablePadding = k.dp(4)
+        setOnClickListener { clicked() }
+    }
+
+    fun bind(identity: String, listResponse: JSONObject, session: JSONObject,
+             agent: String, fresh: Boolean, child: Boolean, archive: Boolean, busy: Boolean,
+             running: Boolean, steer: Boolean, canSend: Boolean, canStop: Boolean, canClear: Boolean) {
+        if (sessionKey != identity) {
+            sessionKey = identity
+            replies = null
+        }
+        choices.bind(identity, listResponse.optJSONObject("catalog"), session, agent, fresh)
+        this.busy = busy
+        this.fresh = fresh
+        this.running = running
+        steering = steer
+        writable = canSend
+        stoppable = canStop
+        clearable = canClear
+        visibility = if (archive && !child) GONE else VISIBLE
+        lead.visibility = if (child) VISIBLE else GONE
+        card.visibility = if (child) GONE else VISIBLE
+        if (child || archive) return
+        val hint = when {
+            steering -> "Steer this turn…"
+            running && !writable -> "Draft for the next turn…"
+            else -> "Write a message…"
+        }
+        if (editor.hint != hint) editor.hint = hint
+        stop.visibility = if (canStop) VISIBLE else GONE
+        stop.isEnabled = !busy
+        stop.alpha = if (busy) .4f else 1f
+        bindChoices()
+        updateAction()
+    }
+
+    private fun bindChoices() {
+        val name = k.agentName(agent)
+        k.bindAgent(agentIcon, agent)
+        provider.contentDescription = if (fresh) "Agent · $name" else name
+        provider.tooltipText = provider.contentDescription
+        provider.isEnabled = fresh && !busy
+        agentArrow.visibility = if (fresh) VISIBLE else GONE
+        compactMenu.isEnabled = !busy
+        val label = choices.modelName.ifEmpty { "Model" }
+        val level = choices.effort.ifEmpty { choices.defaultEffort }.ifEmpty { "Effort" }
+        if (model.text != label) model.text = label
+        if (effort.text != level) effort.text = level
+        model.contentDescription = "Model · $label"
+        effort.contentDescription = "Effort · $level"
+        effort.maxWidth = maxOf(k.dp(90), (resources.displayMetrics.widthPixels * .45f).toInt())
+        for (control in listOf(model, effort)) {
+            control.tooltipText = control.contentDescription
+            control.isEnabled = !busy
+            control.setTextColor(if (control == model && choices.pending.model != null ||
+                control == effort && choices.pending.effort != null) k.live else k.text)
+        }
+        chat.updateWelcome()
+    }
+
+    private fun chooseAgent() {
+        if (!fresh || busy) return
+        val key = sessionKey
+        chat.present(ChatSheet(k, "New session").apply {
+            for (item in listOf("codex", "claude", "koji")) {
+                choice(k.agentName(item), item == agent) {
+                    if (key == sessionKey && fresh && !busy) {
+                        choices.pickAgent(item)
+                        bindChoices()
+                    }
+                }
+            }
+        })
+    }
+
+    private fun chooseModel() = choose("Model", choices.models, choices.model,
+        choices.defaultModel, choices::pickModel)
+
+    private fun chooseEffort() = choose("Reasoning effort", choices.efforts, choices.effort,
+        choices.defaultEffort, choices::pickEffort)
+
+    private fun choose(title: String, values: List<String>, selected: String, default: String,
+                       onSelect: (String) -> Unit) {
+        val key = sessionKey
+        chat.present(ChatSheet(k, title).apply {
+            if (running) text("Changes apply to the next turn. Steering keeps the current settings.")
+            for (value in values) {
+                val label = value.ifEmpty { if (default.isEmpty()) "Use host setting" else "$default · host setting" }
+                choice(label, value == selected) {
+                    if (sessionKey == key && !busy) {
+                        onSelect(value)
+                        bindChoices()
+                    }
+                }
+            }
+        })
+    }
+
+    private fun updateAction() {
+        val clear = editor.text?.toString()?.trim() == "/clear"
+        val label = when {
+            clear -> "Clear conversation context"
+            steering -> "Steer this turn"
+            else -> "Send message"
+        }
+        if (send.contentDescription != label) {
+            send.contentDescription = label
+            send.tooltipText = label
+        }
+        val enabled = !busy && (if (clear) clearable else writable) &&
+            (hasImages() || !editor.text.isNullOrBlank())
+        send.isEnabled = enabled
+        send.alpha = if (enabled) 1f else .38f
+    }
+
+    private fun submit() {
+        if (busy) return
+        val original = text()
+        if (original.trim() == "/clear") {
+            if (!clearable) {
+                Toast.makeText(context, "Clear is available after the turn finishes.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            if (!hasImages()) pending = Submission(original, emptyList(), null)
+            chat.clear()
+            return
+        }
+        if (!writable || original.isBlank() && !hasImages()) return
+        val settings = if (running) null else choices.pending
+        pending = Submission(original, images.toList(), settings)
+        actions.send(original, agent, settings?.model, settings?.effort, draftImages())
+    }
+
+    fun sent() {
+        val sent = pending ?: return
+        pending = null
+        sent.settings?.let(choices::sent)
+        // Users often type the next instruction while the first one is in flight.
+        val current = text()
+        if (sent.text.isNotEmpty() && current.startsWith(sent.text)) {
+            editor.editableText.delete(0, sent.text.length)
+        }
+        if (sent.images.isNotEmpty()) {
+            images.removeAll { picture -> sent.images.any { it === picture } }
+            rebuildTray()
+            actions.draftChanged(text())
+        }
+        replies = null
+        updateAction()
+    }
+
+    fun reset(draft: String) {
+        pending = null
+        silent = true
+        editor.setText(draft)
+        editor.setSelection(draft.length)
+        silent = false
+        images.clear()
+        rebuildTray()
+        replies = null
+    }
+
+    fun text() = editor.text?.toString().orEmpty()
+    fun hasImages() = images.isNotEmpty()
+    fun draftImages() = JSONArray().also { result -> images.forEach { result.put(it) } }
+
+    fun restoreImages(saved: JSONArray) {
+        images.clear()
+        saved.eachObject { if (it.chatString("data").isNotEmpty()) images += it }
+        rebuildTray()
+    }
+
+    fun addImage(image: JSONObject) {
+        if (image.chatString("data").isEmpty()) return
+        if (!ChatPictures.fits(images, image)) {
+            Toast.makeText(context,
+                "Photo skipped. The combined images exceed the host limit. Send this batch first.",
+                Toast.LENGTH_LONG).show()
+            return
+        }
+        images += image
+        rebuildTray()
+        actions.draftChanged(text())
+        previews.post { previews.fullScroll(View.FOCUS_RIGHT) }
+    }
+
+    private fun updateTrayVisibility() {
+        previews.visibility = if (hasImages() && !compactTray) VISIBLE else GONE
+        imageCount.visibility = if (hasImages() && compactTray) VISIBLE else GONE
+        imageCount.text = images.size.toString()
+        attach.contentDescription = if (hasImages() && compactTray)
+            "Review ${images.size} attached images" else "Attach images"
+    }
+
+    private fun rebuildTray() {
+        // Imports finish one by one. Reusing an existing tile avoids decoding the
+        // first photo ten times when a user shares a whole batch from the gallery.
+        val tiles = (0 until tray.childCount).map { tray.getChildAt(it) }.toMutableList()
+        tray.removeAllViews()
+        updateTrayVisibility()
+        for (image in images) {
+            val existing = tiles.indexOfFirst { it.tag === image }
+            if (existing >= 0) {
+                tray.addView(tiles.removeAt(existing))
+                continue
+            }
+            val name = image.chatString("name").ifEmpty { "image" }
+            val frame = FrameLayout(context).apply { tag = image }
+            val picture = ChatPictures.draft(chat, image)
+            frame.addView(picture, FrameLayout.LayoutParams(k.dp(66), k.dp(66)).apply {
+                setMargins(k.dp(4), k.dp(8), k.dp(6), k.dp(4))
+            })
+            val remove = k.action("close", "Remove $name") {
+                images.remove(image)
+                rebuildTray()
+                actions.draftChanged(text())
+            }
+            remove.background = k.touch(k.alpha(k.bg, .91), 17)
+            frame.addView(remove, FrameLayout.LayoutParams(k.dp(32), k.dp(32), Gravity.END or Gravity.TOP))
+            tray.addView(frame, WRAP_CONTENT, WRAP_CONTENT)
+        }
+        updateAction()
+    }
+
+    fun insertText(text: String) {
+        val data = editor.editableText
+        val start = editor.selectionStart.takeIf { it >= 0 } ?: data.length
+        val end = editor.selectionEnd.takeIf { it >= 0 } ?: start
+        data.replace(minOf(start, end), maxOf(start, end), text)
+        editor.setSelection(minOf(start, end) + text.length)
+    }
+
+    fun appendQuote(value: String) {
+        val draft = editor.editableText
+        editor.setSelection(draft.length)
+        insertText(if (draft.isEmpty() || draft.last() == '\n') value else "\n$value")
+    }
+
+    fun choicesFor(key: String): Map<Int, String>? = replies?.takeIf { it.key == key }?.answers
+
+    fun suggest(key: String, question: Int, text: String) {
+        val block = replies?.takeIf { it.key == key }
+        val draft = editor.editableText
+        val offset = block?.offset ?: draft.length
+        val prefix = if (block == null && draft.isNotEmpty() && draft.last() != '\n') "\n" else ""
+        val answers = sortedMapOf<Int, String>()
+        block?.let { answers.putAll(it.answers) }
+        answers[question] = text
+        editor.setSelection(offset, draft.length)
+        insertText(prefix + answers.values.joinToString("\n"))
+        replies = Replies(key, offset + prefix.length, answers)
+        focusDraft()
+    }
+
+    fun focusDraft() {
+        if (!editor.requestFocus()) return
+        editor.post {
+            context.getSystemService(InputMethodManager::class.java)
+                ?.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+}

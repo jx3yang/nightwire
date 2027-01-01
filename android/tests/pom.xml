@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Host test dependencies only. None of these ship in the APK. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>io.github.jx3yang.nightwire</groupId>
+  <artifactId>android-tests</artifactId>
+  <version>1</version>
+  <repositories>
+    <repository><id>central</id><url>https://repo.maven.apache.org/maven2</url></repository>
+    <repository><id>google</id><url>https://dl.google.com/dl/android/maven2</url></repository>
+  </repositories>
+  <dependencies>
+    <dependency><groupId>junit</groupId><artifactId>junit</artifactId><version>4.13.2</version></dependency>
+    <dependency><groupId>org.json</groupId><artifactId>json</artifactId><version>20250517</version></dependency>
+    <dependency><groupId>org.robolectric</groupId><artifactId>robolectric</artifactId><version>4.16.1</version></dependency>
+  </dependencies>
+</project>

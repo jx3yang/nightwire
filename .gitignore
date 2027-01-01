@@ -16,3 +16,13 @@ dist/
 # Local runtime diagnostics with a checkout-local config
 /logs/
 target/
+
+# Android build products and private signing material
+*.apk
+*.idsig
+*.keystore
+*.jks
+*.p12
+android/.gradle/
+android/local.properties
+android/.idea/

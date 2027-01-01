@@ -1,0 +1,115 @@
+package io.github.jx3yang.nightwire
+
+import android.os.Looper
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class LiveHostTest {
+    private val main get() = shadowOf(Looper.getMainLooper())
+    private val studio = Machine.create("Studio", "https://pc.test.ts.net", "1".repeat(64))
+
+    private fun waitFor(predicate: () -> Boolean) {
+        val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (System.nanoTime() < until) {
+            main.idle()
+            if (predicate()) return
+            Thread.sleep(2)
+        }
+        fail("Host did not settle")
+    }
+
+    @Test fun longPollDoesNotHoldUpAnInputOrMixChatsAfterRapidNavigation() {
+        val release = CountDownLatch(1)
+        val early = CountDownLatch(1)
+        val polling = CountDownLatch(1)
+        val reads = AtomicInteger()
+        val api = Transport { request ->
+            when (request.getString("op")) {
+                "list" -> JSONObject("""{"cursor":1,"sessions":[{"id":"a"},{"id":"b"}]}""")
+                "events" -> {
+                    polling.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    JSONObject().put("cursor", 1)
+                }
+                "read" -> {
+                    val n = reads.incrementAndGet()
+                    if (n == 1) {
+                        early.countDown()
+                        release.await(5, TimeUnit.SECONDS)
+                    }
+                    JSONObject().put("state", "Done").put("answer", "read-$n")
+                }
+                else -> JSONObject().put("status", "steering")
+            }
+        }
+        var renders = 0
+        val live = LiveHost(studio, api, { renders++ }, { fail(it) })
+        try {
+            live.select(Location("a"))
+            live.resume()
+            waitFor { polling.count == 0L && early.count == 0L }
+            live.select(Location("b"))
+            waitFor { live.page.chatString("answer") == "read-2" }
+            live.select(Location("a"))
+            waitFor { live.page.chatString("answer") == "read-3" }
+            var accepted = false
+            live.request(operation("steer", "a")) { reply, _ -> accepted = reply?.received() == true }
+            waitFor { accepted }
+            assertEquals(1L, release.count)
+            live.close()
+            val last = renders
+            release.countDown()
+            main.idleFor(Duration.ofMinutes(1))
+            assertEquals(last, renders)
+            assertEquals("read-3", live.page.chatString("answer"))
+        } finally {
+            release.countDown()
+            live.close()
+        }
+    }
+
+    @Test fun aContinuousBurstRefreshesTheVisiblePageBeforeTheBurstEndsAndPausesInBackground() {
+        val events = AtomicInteger()
+        val reads = AtomicInteger()
+        val host = LiveHost(studio, Transport { req ->
+            when (req.getString("op")) {
+                "list" -> JSONObject("""{"cursor":0,"sessions":[{"id":"a"}]}""")
+                "events" -> JSONObject("""{"cursor":${events.incrementAndGet()},"events":[{"kind":"activity","id":"a"}]}""")
+                "read" -> JSONObject().put("state","Running").put("answer", reads.incrementAndGet())
+                else -> throw AssertionError()
+            }
+        }, {}, { fail(it) })
+        try {
+            host.select(Location("a"))
+            host.resume()
+            waitFor { host.ready && host.changesAfter == 1L }
+            repeat(12) {
+                main.idleFor(Duration.ofMillis(40))
+                // Give the request thread the chance to complete without
+                // advancing the clock between responses.
+                val target = it + 2L
+                waitFor { host.changesAfter == target }
+            }
+            waitFor { host.page.optInt("answer") >= 2 }
+            assertTrue(reads.get() < events.get())
+            host.pause()
+            main.idle()
+            val n = reads.get()
+            main.idleFor(Duration.ofMinutes(1))
+            assertEquals(n, reads.get())
+        } finally {
+            host.close()
+        }
+    }
+}

@@ -1,0 +1,11 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background>
+        <shape android:shape="rectangle">
+            <gradient android:startColor="#242833" android:endColor="#090A0D"
+                android:angle="270" />
+        </shape>
+    </background>
+    <foreground>
+        <inset android:drawable="@drawable/nightwire_mark" android:inset="18%" />
+    </foreground>
+</adaptive-icon>

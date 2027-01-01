@@ -1,0 +1,111 @@
+package io.github.jx3yang.nightwire
+
+import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+internal data class Suggestion(val title: String, val options: List<String>)
+
+internal data class ChatMessage(
+    val key: String, val role: String, val text: String, val timestamp: String = "",
+    val unix: Long = -1, val delivery: String = "", val kind: String = "",
+    val shell: Boolean = false, val status: String = "", val duration: Long = -1,
+    val exit: Int? = null, val images: List<String> = emptyList(),
+    val questions: List<Suggestion> = emptyList()
+) {
+    private companion object {
+        val format = DateTimeFormatter.ofPattern("MMM d, HH:mm")
+    }
+
+    fun stamp(): String {
+        if (delivery.isNotEmpty()) return delivery
+        if (timestamp.isEmpty() && unix < 0) return ""
+        return runCatching {
+            val time = if (timestamp.isNotEmpty()) Instant.parse(timestamp) else Instant.ofEpochSecond(unix)
+            format.format(time.atZone(ZoneId.systemDefault()))
+        }.getOrDefault(timestamp)
+    }
+
+    fun result(): String = buildList {
+        when (status) {
+            "failed" -> add("Failed")
+            "done" -> add("Done")
+            "running" -> add("Running")
+            "pending" -> add("Pending")
+        }
+        exit?.let { add("Exit $it") }
+        if (duration >= 0) add(if (duration < 1000) "${duration}ms" else "${duration / 100 / 10.0}s")
+    }.joinToString(" · ")
+}
+
+/** The activity keeps earlier pages. This adapter only adds typed rows and named follow-up echoes. */
+internal class ChatHistory {
+    var messages: List<ChatMessage> = emptyList()
+        private set
+    var earlier = false
+        private set
+
+    fun reset() {
+        messages = emptyList()
+        earlier = false
+    }
+
+    fun update(page: JSONObject, id: String, agent: String): Boolean {
+        val before = page.chatString("before").isNotEmpty()
+        val entries = page.optJSONArray("messages")
+        val next = ArrayList<ChatMessage>(entries?.length() ?: 2)
+        val ids = mutableSetOf<String>()
+        fun append(row: JSONObject, delivery: String = "") {
+            val kind = row.chatString("kind")
+            val role = row.chatString("role")
+            val content = ChatPictures.parse(row, id)
+            if (content.caption.isEmpty() && content.keys.isEmpty() &&
+                kind !in listOf("clear", "compaction", "tool")) return
+            val key = row.chatString("mid").ifEmpty { "row-${next.size}" }
+            if (!ids.add(key)) return
+            val questions = if (role == "Codex") buildList {
+                row.optJSONArray("questions").eachObject { item ->
+                    val data = item.optJSONArray("options") ?: return@eachObject
+                    val options = (0 until data.length()).mapNotNull { index ->
+                        (data.opt(index) as? String)?.takeIf { it.isNotBlank() }
+                    }
+                    if (options.isNotEmpty()) add(Suggestion(item.chatString("title"), options))
+                }
+            } else emptyList()
+            next += ChatMessage(key, role, content.caption, row.chatString("timestamp"),
+                row.optLong("unix", -1), delivery, kind, row.optBoolean("shell"),
+                row.chatString("status"), row.optLong("duration_ms", -1),
+                (row.opt("exit") as? Number)?.toInt(), content.keys, questions)
+        }
+        if (entries != null) entries.eachObject { append(it) }
+        else {
+            for ((key, role) in listOf("prompt" to "You", "answer" to agent)) {
+                val text = page.chatString(key)
+                if (text.isNotEmpty()) append(JSONObject().put("role", role).put("text", text))
+            }
+        }
+        // Repeated identical steers have different IDs. One receipt must never retire another.
+        val receipts = page.optJSONArray("followups")
+        for (i in (receipts?.length() ?: 0) - 1 downTo 0) {
+            val receipt = receipts?.optJSONObject(i) ?: continue
+            val draft = receipt.optJSONObject("draft") ?: continue
+            if (!draft.chatString("mid").startsWith("sending:")) continue
+            when (receipt.chatString("transcript")) {
+                "visible", "earlier" -> continue
+            }
+            val delivery = when (receipt.chatString("state")) {
+                "recorded" -> "Recorded"
+                "rejected" -> "Not delivered"
+                "unconfirmed" -> "Unconfirmed"
+                "accepted" -> if (agent.equals("claude", true)) "Written to Claude" else "Accepted"
+                else -> "Sending…"
+            }
+            append(draft, delivery)
+        }
+        if (next == messages && before == earlier) return false
+        messages = next
+        earlier = before
+        return true
+    }
+}

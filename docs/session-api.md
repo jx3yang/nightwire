@@ -106,6 +106,7 @@ Pair with the selected machine as in [Connect a remote client](machines.md#conne
 | `{"op":"answer","id":"…","steer":"…","question":"…","prompt":"…","request_id":"…"}` | Answers one Codex question using its current key |
 | `{"op":"stop","id":"…","target_turn":"…","request_id":"…"}` | Requests stop using the current steering token |
 | `{"op":"seen","id":"…","version":7}` | Acknowledge the newest displayed page using its `unread_version`. A stale revision cannot clear a newer reply |
+| `{"op":"autoresume","id":"…","enabled":true}` | Set five-hour continuation on an eligible saved lead. Send false to disable and cancel any pending continuation |
 | `{"op":"organize","revision":3,"library":{…}}` | Replace the shared layout only if the revision matches. On conflict reload the returned layout |
 | `{"op":"events","after":42,"wait_ms":15000}` | Changes after the cursor, up to 128 per response. Wait is optional |
 
@@ -123,6 +124,8 @@ The layout contains four maps and an optional `folder_order` array. Include each
 
 Subscribe with an authenticated WebSocket upgrade to `/v1/events?after=42` for an ongoing feed, or repeat the events request used by Windows. Start at the list cursor, advance to each returned cursor and reconnect with the last one after an update. Frames carry invalidations, never prompts or tool payloads. On `reset:true`, refetch list and the open conversation. Refresh list for library, started and finished events, and read the visible chat when its ID changes. Periodically refresh for terminal and Discord changes outside the journal. This API is per machine. It does not copy workspaces or sessions between PCs.
 
+When `list.autoresume` is 1, a supported lead's latest page includes `autoresume.enabled` and an optional `autoresume.due` in Unix seconds. A missing due time means there is no continuation pending. The setting is shared across clients. Hide the control if the page has no setting. See [Continue after a five-hour limit](../README.md#continue-after-a-five-hour-limit) for recovery requirements.
+
 ### Replying to questions
 
 A provider timeline can include `questions` on a Codex message. Each entry contains a `title` and an array of string `options`. The original `text` remains readable for clients that do not render buttons. These are asynchronous suggestions. They can appear in scrollback after a turn ends. Put a selected option in the draft, let the user edit it and submit through the standard `steer` or `send` path. Do not turn ordinary Markdown lists into controls.
@@ -138,6 +141,21 @@ When `list.session_folders` is 1, a new `send` or `send_images` can include `"fo
 The newest page can include a `context` object with `agent`, `model`, `used`, `window` (usable tokens), `total_window`, `percent`, `compact_at` (tokens) and `compact_source`. The source is `reported`, `configured`, `estimated`, `disabled`, `replay` (Koji trims by size) or `unknown`. Treat missing and null counts as unavailable. Mark estimates and never substitute cumulative session totals. Ignore usage on older pages.
 
 Send `clear` as its own operation with a fresh request ID. It does not send a model prompt or interrupt a turn. Keep the public chat ID, discard the old steering token and re-read the newest page. A `cleared` event tells other clients to refresh. When `context.cleared` is true, the next ordinary send starts the fresh conversation. A `kind: "clear"` timeline row marks the boundary. Pass each `before` cursor back unchanged, including when it refers to previous provider history. A linked chat needs the shared host or the Discord command.
+
+## Android builds and updates
+
+The [Android client](android.md) uses the same authenticated endpoint as Windows. These operations transfer releases from the paired computer. None accepts a command line, checkout path, URL, signing material or caller-chosen build version.
+
+| Request | Behavior |
+| --- | --- |
+| `{"op":"android_update"}` | Returns the current `version_code`, `version_name`, `sha256`, `size` and optional release notes, or `unavailable` |
+| `{"op":"android_apk","sha256":"…","offset":0}` | Reads at most 512 KiB of that exact published APK. Check the returned digest and offset, decode `data` from Base64 and advance by bytes received |
+| `{"op":"android_build","request_id":"…"}` | Starts one build of the signing PC's current checkout. The ID is 32 lowercase hex characters. A duplicate returns the existing job |
+| `{"op":"android_build_status","request_id":"…"}` | Looks up the same job after a reconnect or lost response. Never starts a new job |
+
+Show the build action only for `list.android_build == 1`. It requires a supervised desktop host with full access and an existing published release and signing identity. A PC permits one active build at a time. Poll for `queued` or `building`. When `ready`, match the returned version code and digest to the feed before downloading. For `busy`, `interrupted`, `unknown`, `unavailable` or `failed`, leave the installed version in place. A refreshed feed can supersede an earlier build. Never install that replacement under the original approval.
+
+Verify size, SHA-256, package ID, signing certificate and an increasing version on the device. Ask the Android package installer to update the current app only after saving the draft. The Windows supervisor and ongoing sessions need no restart for a phone update.
 
 ## Agent messages
 
