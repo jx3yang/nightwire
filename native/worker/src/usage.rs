@@ -84,6 +84,21 @@ impl Snapshot {
 
 pub(crate) mod home;
 mod shared;
+
+pub(crate) fn exhausted_claude_window(now: i64) -> Option<i64> {
+    confirmed_window(shared::latest()?, now)
+}
+
+fn confirmed_window(snapshot: Snapshot, now: i64) -> Option<i64> {
+    let (used, reset) = snapshot.windows[0]?;
+    let now = u64::try_from(now).ok()?;
+    (snapshot.at <= now
+        && used >= 100.
+        && reset > now
+        && reset - now <= crate::quota::MAX_WINDOW
+        && !snapshot.windows[1].is_some_and(|(u, t)| u >= 100. && t > now))
+    .then_some(i64::try_from(reset).ok()?)
+}
 pub fn watch_claude() {
     shared::start();
 }
@@ -206,6 +221,27 @@ fn format_limits(result: &Value, now: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn continuation_requires_a_current_exhausted_five_hour_window() {
+        let window = |at, short, weekly| Snapshot {
+            at,
+            windows: [short, weekly],
+        };
+        let full = Some((100., 700));
+        let weekly = Some((31., 900));
+        assert_eq!(confirmed_window(window(100, full, weekly), 200), Some(700));
+        assert_eq!(confirmed_window(window(100, full, None), 200), Some(700));
+        for s in [
+            window(300, full, weekly),
+            window(100, Some((99.9, 700)), weekly),
+            window(100, None, weekly),
+            window(100, Some((100., 200)), weekly),
+            window(100, Some((100., 90000)), weekly),
+            window(100, full, Some((100., 800))),
+        ] {
+            assert_eq!(confirmed_window(s, 200), None);
+        }
+    }
     use serde_json::json;
     #[test]
     fn claude_uses_snapshot_time_and_ignores_expired_or_unrelated_limits() {

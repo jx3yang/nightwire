@@ -103,9 +103,18 @@ pub(super) fn start() {
     }
 }
 #[cfg(not(test))]
+pub(super) fn latest() -> Option<Snapshot> {
+    read(&directory()?)
+}
+#[cfg(test)]
+pub(super) fn latest() -> Option<Snapshot> {
+    // Synthetic runs must never pick up a real account's quota or transcript.
+    None
+}
+#[cfg(not(test))]
 pub(super) fn current() -> Option<Snapshot> {
     let cached = *CACHE.lock().unwrap();
-    cached.or_else(|| read(&directory()?))
+    cached.or_else(latest)
 }
 
 #[cfg(test)]

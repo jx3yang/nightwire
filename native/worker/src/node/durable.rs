@@ -97,6 +97,7 @@ impl Runtime {
 
     pub fn watch(&self, host: &Arc<Node>) -> Result<()> {
         self.sweep(host)?;
+        limits::watch(host);
         if host.service.is_none() {
             fs::write(self.control.join("ready"), b"mesh-v1")?;
         }
@@ -253,6 +254,16 @@ pub(super) fn input(
 }
 
 pub(super) fn finish(db: &Connection, id: &str, state: &str, answer: Option<&str>) -> Result<()> {
+    finish_limit(db, id, state, answer, None)
+}
+
+pub(super) fn finish_limit(
+    db: &Connection,
+    id: &str,
+    state: &str,
+    answer: Option<&str>,
+    reset: Option<u64>,
+) -> Result<()> {
     let tx = db.unchecked_transaction()?;
     tx.execute(
         "DELETE FROM mesh_inputs WHERE run=(SELECT run FROM mesh_runs WHERE id=?)",
@@ -267,6 +278,9 @@ pub(super) fn finish(db: &Connection, id: &str, state: &str, answer: Option<&str
             "UPDATE sessions SET state=?,answer=coalesce(?,answer),updated=unixepoch() WHERE id=?",
             params![state, answer, id],
         )?;
+        if let Some(at) = reset {
+            limits::arm(&tx, id, at, epoch())?;
+        }
     }
     tx.commit()?;
     Ok(())

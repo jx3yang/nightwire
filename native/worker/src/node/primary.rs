@@ -368,8 +368,12 @@ pub(crate) async fn component(dir: &Path) -> Result<()> {
     let base = root.join("runtime");
     ensure!(dir.parent() == Some(base.join("runners").as_path()) && dir.join("claimed").is_file());
     let role = fs::read_to_string(dir.join("component"))?;
-    if role == "maintenance" {
-        let result = apply_update(&root, dir).await;
+    if matches!(role.as_str(), "maintenance" | "android-build") {
+        let result = if role == "android-build" {
+            android::build::run(&root, dir).await
+        } else {
+            apply_update(&root, dir).await
+        };
         let _ = fs::File::create_new(dir.join("consumed"));
         return result;
     }

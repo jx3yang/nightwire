@@ -7,10 +7,12 @@ use nightwire_transcript::discovery::{Inventory, PREFIX};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::io::IsTerminal;
 
+mod android;
 pub(crate) mod clear;
 mod dispatch;
 pub(crate) mod durable;
 mod inbox;
+pub(crate) mod limits;
 pub(crate) mod lineage;
 pub(crate) mod linked;
 mod mail;
@@ -76,6 +78,7 @@ pub async fn cli(args: &[&str]) -> Result<()> {
             );
         }
         ["mesh", "prepare-primary"] => primary::configure(&root).await?,
+        ["mesh", "autoresume", action] => limits::cli(&root, action).await?,
         ["mesh", "status"] => {
             let view = nightwire_mesh::request(
                 &format!("http://{ADDR}"),
@@ -217,6 +220,8 @@ pub async fn cli(args: &[&str]) -> Result<()> {
             let listener = tokio::net::TcpListener::bind(addr).await?;
             if let Some(runtime) = &host.runtime {
                 runtime.watch(&host)?;
+            } else {
+                limits::watch(&host);
             }
             nightwire_mesh::listen(listener, secret, move |v| {
                 let host = host.clone();
@@ -300,6 +305,7 @@ impl Node {
     fn open(db: Connection, cwd: PathBuf, full: bool) -> Result<Self> {
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch(durable::SCHEMA)?;
+        db.execute_batch(android::build::SCHEMA)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,agent TEXT,cwd TEXT,sid TEXT,name TEXT,prompt TEXT,answer TEXT,state TEXT,updated INTEGER);
             CREATE TABLE IF NOT EXISTS sent(key TEXT PRIMARY KEY,id TEXT);
             CREATE TABLE IF NOT EXISTS desktop_followups(seq INTEGER PRIMARY KEY,id TEXT NOT NULL,key TEXT UNIQUE,prompt TEXT,state TEXT);
@@ -322,6 +328,7 @@ impl Node {
         db.execute_batch(inbox::SCHEMA)?;
         db.execute_batch(mail::SCHEMA)?;
         db.execute_batch(clear::SCHEMA)?;
+        db.execute_batch(limits::SCHEMA)?;
         db.execute_batch("CREATE TRIGGER IF NOT EXISTS finish_context_clear AFTER UPDATE OF sid ON sessions
             WHEN NEW.sid IS NOT NULL BEGIN UPDATE context_clears SET fresh=0 WHERE chat=NEW.id AND fresh=1; END;")?;
         Ok(Self::from_db(db, cwd, full))
@@ -356,6 +363,13 @@ impl Node {
         if matches!(op, "agent_list" | "agent_message") {
             return mail::handle(self, v).await;
         }
+        if matches!(op, "android_update" | "android_apk") {
+            return android::handle(v).await;
+        }
+        if matches!(op, "android_build" | "android_build_status") {
+            let node = self.clone();
+            return tokio::task::spawn_blocking(move || android::build::handle(&node, &v)).await?;
+        }
         if op == "backend" {
             let linked = self
                 .service
@@ -376,6 +390,9 @@ impl Node {
         if op == "clear" {
             return clear::handle(self, &v).await;
         }
+        if op == "autoresume" {
+            return limits::set(self, &v).await;
+        }
         // Capture before loading the page. A concurrent reply must remain unread.
         let pending = if op == "read" && v.get("before").is_none() {
             inbox::pending(self, field(&v, "id")?)?
@@ -392,6 +409,9 @@ impl Node {
         if let Some((id, latest)) = read {
             mail::overlay(&self.db.lock().unwrap(), &id, latest, &mut reply)?;
             if latest {
+                if let Some(setting) = limits::status(self, &id)? {
+                    reply["autoresume"] = setting;
+                }
                 if reply["context"].is_null()
                     && !id.starts_with("child:")
                     && !id.starts_with("new:")
@@ -662,9 +682,13 @@ impl Node {
                 )
             })
             .count();
-        Ok(
-            json!({"sessions":sessions,"health":health(active),"catalog":menu,"session_folders":1,"pictures":1,"discovery":1,"home":1,"desktop_access":self.desktop_access_label()?}),
-        )
+        let access = self.desktop_access_label()?;
+        let mut reply = json!({"sessions":sessions,"health":health(active),"catalog":menu,"session_folders":1,"pictures":1,"discovery":1,"home":1,"desktop_access":access});
+        reply["autoresume"] = 1.into();
+        if access == "full" && android::build::supported(self) {
+            reply["android_build"] = 1.into();
+        }
+        Ok(reply)
     }
     fn mutate(
         self: &Arc<Self>,
@@ -718,6 +742,11 @@ impl Node {
             .optional()?
         {
             return Ok(json!({"status":"duplicate","id":id}));
+        }
+        if v["resume_due"] == true
+            && (op != "send" || link.is_some() || !limits::due_now(&tx, target, key)?)
+        {
+            return Ok(json!({"status":"cancelled"}));
         }
         if durable::active(&tx, target)? {
             return durable::input(tx, v, target, images);
@@ -922,6 +951,7 @@ impl Node {
         });
         let mut state = "Failed";
         let mut answer = String::new();
+        let mut reset = None;
         while let Some(event) = events.recv().await {
             let db = self.db.lock().unwrap();
             let saved = match event {
@@ -974,6 +1004,11 @@ impl Node {
                     state = "Stopped";
                     continue;
                 }
+                Event::FiveHourLimit(at) => {
+                    reset = Some(at);
+                    state = "Failed";
+                    continue;
+                }
                 Event::Choice(text, options, answer) if codex => {
                     self.ask(&db, &id, text, options, Some(answer));
                     continue;
@@ -1001,7 +1036,7 @@ impl Node {
         let db = self.db.lock().unwrap();
         self.turns.lock().unwrap().remove(&id);
         if self.runtime.is_some() {
-            if durable::finish(&db, &id, state, Some(&answer)).is_err() {
+            if durable::finish_limit(&db, &id, state, Some(&answer), reset).is_err() {
                 log_event("Runner completion unavailable");
             }
             return;
@@ -1023,6 +1058,10 @@ impl Node {
             .is_err()
         {
             log_event("Standalone completion unavailable");
+        } else if let Some(reset) = reset
+            && limits::arm(&db, &id, reset, epoch()).is_err()
+        {
+            log_event("Desktop quota resume unavailable");
         }
     }
 }

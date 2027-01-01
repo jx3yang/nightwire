@@ -551,6 +551,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn linked_quota_preference_is_shared_across_clients() -> Result<()> {
+        let (_dir, app, host) = fixture()?;
+        let op = |enabled| json!({"op":"autoresume","id":"linked:100","enabled":enabled});
+        assert_eq!(page(&host).await?["autoresume"]["enabled"], false);
+        assert_eq!(host.handle(op(true)).await?["autoresume"]["enabled"], true);
+        assert!(quota::setting(&app.store, "100", None)?.contains("is on"));
+        let due = epoch() as u64 + 120;
+        assert!(quota::arm(&app.store, "100", due, epoch())?);
+        assert_eq!(page(&host).await?["autoresume"]["due"], due);
+        quota::setting(&app.store, "100", Some(false))?;
+        assert_eq!(page(&host).await?["autoresume"]["enabled"], false);
+        assert!(
+            host.handle(json!({"op":"autoresume","id":"child:100:foo","enabled":true}))
+                .await
+                .is_err()
+        );
+        assert!(
+            host.handle(json!({"op":"autoresume","id":"new:claude","enabled":true}))
+                .await
+                .is_err()
+        );
+        assert!(app.live.lock().unwrap().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn linked_host_uses_terminal_defaults_for_local_and_resumed_turns() -> Result<()> {
         use nightwire_agent::Access::*;
         let (dir, app, node) = fixture()?;

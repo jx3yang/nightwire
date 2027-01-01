@@ -654,6 +654,26 @@ impl State {
             }
             return;
         }
+        if op == "autoresume" {
+            if job.target == self.target {
+                if let Some(value) =
+                    result.and_then(|mut reply| reply.get_mut("autoresume").map(Value::take))
+                {
+                    self.history.autoresume = value;
+                    self.draft().notice = if job.body["enabled"] == true {
+                        "Five-hour auto-resume enabled."
+                    } else {
+                        "Five-hour auto-resume off. Any pending continuation was cancelled."
+                    }
+                    .into();
+                } else {
+                    self.draft().notice =
+                        "Couldn’t confirm auto-resume. Refresh the conversation.".into();
+                }
+                self.read(false);
+            }
+            return;
+        }
         if op == "seen" {
             if job.target.0 == self.target.0
                 && result.as_ref().is_some_and(|v| v["unread"] == false)

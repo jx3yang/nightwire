@@ -181,6 +181,7 @@ pub struct Question {
 #[derive(Default)]
 pub struct History {
     pub context: Value,
+    pub autoresume: Value,
     pub workspace: Option<std::path::PathBuf>,
     pub messages: Vec<Message>,
     pub action: Option<String>,
@@ -323,6 +324,7 @@ impl History {
             return;
         }
         self.context = v["context"].clone();
+        self.autoresume = v["autoresume"].clone();
         self.owned = v["owned"].as_bool().unwrap_or(false);
         self.steer = v["steer"]
             .as_str()

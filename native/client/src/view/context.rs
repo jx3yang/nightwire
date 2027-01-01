@@ -169,7 +169,7 @@ pub(super) fn status(ui: &Ui, s: &mut State, t: &Theme, rect: Rect, status: &str
             .x
             .ceil()
     };
-    if !v.is_object() || s.is_new() {
+    if (!v.is_object() && !s.history.autoresume.is_object()) || s.is_new() {
         label(p, rect, status, 12.5, MUTED);
         return;
     }
@@ -265,6 +265,7 @@ pub(super) fn status(ui: &Ui, s: &mut State, t: &Theme, rect: Rect, status: &str
     let popup_id = r.id.with("usage");
     let open = Popup::is_id_open(ui.ctx(), popup_id);
     let mut clear = false;
+    let mut resume = None;
     r.widget_info(|| {
         WidgetInfo::labeled(
             WidgetType::Button,
@@ -316,6 +317,24 @@ pub(super) fn status(ui: &Ui, s: &mut State, t: &Theme, rect: Rect, status: &str
             metric(ui, "Until threshold", exact(at.saturating_sub(n)));
         }
         ui.label(RichText::new(note(v)).size(12.).color(MUTED));
+        if enabled && let Some(mut on) = s.history.autoresume["enabled"].as_bool() {
+            ui.separator();
+            if ui
+                .add_enabled(s.online, Checkbox::new(&mut on, "Five-hour auto-resume"))
+                .changed()
+            {
+                resume = Some(on);
+            }
+            let caption = if let Some(reset) = s.history.autoresume["due"].as_u64().filter(|_| on) {
+                format!(
+                    "Resumes {} · uses quota",
+                    crate::local_time::stamp(&serde_json::json!({"unix":reset}))
+                )
+            } else {
+                "Continue unfinished work after a five-hour limit resets. Uses quota.".to_owned()
+            };
+            ui.label(RichText::new(caption).size(12.).color(MUTED));
+        }
         if enabled {
             ui.add_space(3.);
             let can = s.online
@@ -341,6 +360,9 @@ pub(super) fn status(ui: &Ui, s: &mut State, t: &Theme, rect: Rect, status: &str
     });
     if clear {
         s.clear_context();
+    }
+    if let Some(on) = resume {
+        s.request(serde_json::json!({"op":"autoresume","id":s.target.1,"enabled":on}));
     }
     if !open {
         r.on_hover_text(details);

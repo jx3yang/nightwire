@@ -1,7 +1,9 @@
 use super::*;
 use rusqlite::{OptionalExtension, params};
 
-const CONTINUE: &str = "The five-hour usage window reset. Continue the unfinished task in this session from your last checkpoint. Check what already completed before acting. Do not repeat completed actions. If the task is already complete, report that and stop.";
+// Allow up to five minutes for clock skew in provider reset timestamps.
+pub(crate) const MAX_WINDOW: u64 = 5 * 3600 + 300;
+pub(crate) const CONTINUE: &str = "The five-hour usage window reset. Continue the unfinished task in this session from your last checkpoint. Check what already completed before acting. Do not repeat completed actions. If the task is already complete, report that and stop.";
 
 pub fn setting(s: &Store, tid: &str, enabled: Option<bool>) -> Result<String> {
     if !matches!(s.agent(tid)?.as_str(), "claude" | "codex") {
@@ -14,6 +16,9 @@ pub fn setting(s: &Store, tid: &str, enabled: Option<bool>) -> Result<String> {
                 "INSERT OR IGNORE INTO quota_resume(tid,owner) VALUES(?,?)",
                 params![tid, s.owner],
             )?;
+            if s.agent(tid)? == "claude" {
+                crate::node::limits::arm_prior(s, tid)?;
+            }
         } else {
             db.execute(
                 "DELETE FROM quota_resume WHERE tid=? AND owner=?",
@@ -44,7 +49,7 @@ pub fn arm(s: &Store, tid: &str, due: u64, now: i64) -> Result<bool> {
     let Ok(due) = i64::try_from(due) else {
         return Ok(false);
     };
-    if due <= now || due - now > 18300 {
+    if due <= now || due.abs_diff(now) > MAX_WINDOW {
         return Ok(false);
     }
     Ok(s.db()?.execute("UPDATE quota_resume SET due=?3,session=t.session,agent=t.agent FROM threads t JOIN prefs p ON t.id=p.tid WHERE quota_resume.tid=?1 AND quota_resume.owner=?2 AND t.id=?1 AND t.owner=?2 AND t.session IS NOT NULL AND p.strategy='solo'",params![tid,s.owner,due])?==1)
