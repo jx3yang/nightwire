@@ -42,7 +42,28 @@ impl Transport {
                             let Some(m) = machines.get(job.target.0) else {
                                 return;
                             };
-                            let answer = request(&m.url, &m.secret, job.body.clone()).await.ok();
+                            let mut answer =
+                                request(&m.url, &m.secret, job.body.clone()).await.ok();
+                            // Only the paired loopback host can request local enrichment.
+                            // Leave remote hosts, Discord, and upgraded providers alone.
+                            if let Some(page) = answer.as_ref()
+                                && m.url == nightwire_mesh::config::LOCAL
+                                && nightwire_transcript::compatible::eligible(&job.body, page)
+                                && let Ok(dir) = nightwire_mesh::config::root()
+                            {
+                                let request = job.body.clone();
+                                let mut page = answer.take().unwrap();
+                                answer = tokio::task::spawn_blocking(move || {
+                                    let _ = nightwire_transcript::compatible::enrich(
+                                        &dir.with_file_name("sessions.sqlite"),
+                                        &request,
+                                        &mut page,
+                                    );
+                                    page
+                                })
+                                .await
+                                .ok();
+                            }
                             if done.send((job, answer)).is_ok() {
                                 ctx.request_repaint();
                             }

@@ -18,6 +18,12 @@ pub(super) enum Icon {
     Stop,
     Back,
     Gear,
+    Folder,
+    NewFolder,
+    More,
+    Terminal,
+    Edit,
+    Right,
 }
 
 pub(super) fn icon(p: &Painter, c: Pos2, symbol: Icon, color: Color32) {
@@ -37,6 +43,44 @@ pub(super) fn icon(p: &Painter, c: Pos2, symbol: Icon, color: Color32) {
         );
     };
     match symbol {
+        Icon::Terminal => {
+            outline(-8., -6., 16., 12., 2);
+            line(&[[-4., -2.], [-2., 0.], [-4., 2.]]);
+            line(&[[0., 2.], [4., 2.]]);
+        }
+        Icon::Right => line(&[[-2., -4.], [2., 0.], [-2., 4.]]),
+        Icon::Edit => {
+            line(&[
+                [-7., 7.],
+                [-6., 3.],
+                [4., -7.],
+                [7., -4.],
+                [-3., 6.],
+                [-7., 7.],
+            ]);
+            line(&[[2., -5.], [5., -2.]]);
+        }
+        Icon::More => {
+            for x in [-5., 0., 5.] {
+                p.circle_filled(c + vec2(x, 0.), 1.45, color);
+            }
+        }
+        Icon::NewFolder | Icon::Folder => {
+            line(&[
+                [-8., 5.],
+                [-8., -6.],
+                [-2., -6.],
+                [0., -4.],
+                [8., -4.],
+                [8., 6.],
+                [-8., 6.],
+                [-8., 5.],
+            ]);
+            if matches!(symbol, Icon::NewFolder) {
+                line(&[[-2.5, 1.], [2.5, 1.]]);
+                line(&[[0., -1.5], [0., 3.5]]);
+            }
+        }
         Icon::Gear => {
             let mut points = Vec::with_capacity(32);
             let step = std::f32::consts::TAU / 8.;

@@ -8,7 +8,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-pub(crate) fn valid(sid: &str) -> bool {
+pub fn valid(sid: &str) -> bool {
     sid.len() == 36
         && sid.bytes().enumerate().all(|(i, c)| {
             if matches!(i, 8 | 13 | 18 | 23) {
@@ -19,7 +19,7 @@ pub(crate) fn valid(sid: &str) -> bool {
         })
 }
 
-pub(crate) fn home() -> Result<PathBuf> {
+pub fn home() -> Result<PathBuf> {
     Ok(PathBuf::from(
         env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .context("Cannot find the local profile.")?,
@@ -27,7 +27,7 @@ pub(crate) fn home() -> Result<PathBuf> {
     .join(".codex"))
 }
 
-pub(crate) fn regular(path: &Path, directory: bool) -> bool {
+pub fn regular(path: &Path, directory: bool) -> bool {
     let Ok(meta) = path.symlink_metadata() else {
         return false;
     };
@@ -45,7 +45,7 @@ pub(crate) fn regular(path: &Path, directory: bool) -> bool {
     }
 }
 
-pub(crate) fn workspace(raw: &str) -> Option<PathBuf> {
+pub fn workspace(raw: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     let raw = raw.strip_prefix(r"\\?\").unwrap_or(raw);
     let path = Path::new(raw);
@@ -77,7 +77,7 @@ pub(crate) fn workspace(raw: &str) -> Option<PathBuf> {
     Some(path.to_owned())
 }
 
-pub(crate) fn metadata(path: &Path, sid: &str) -> Option<PathBuf> {
+pub fn metadata(path: &Path, sid: &str) -> Option<PathBuf> {
     let mut buf = Vec::new();
     let mut file = BufReader::new(File::open(path).ok()?.take(1024 * 1024));
     if file.read_until(b'\n', &mut buf).ok()? >= 1024 * 1024 {
@@ -218,6 +218,42 @@ fn locked(path: &Path) -> bool {
             .is_ok_and(|file| matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
 }
 
+pub fn files() -> Result<Vec<(std::time::SystemTime, String, PathBuf)>> {
+    let mut dirs = vec![home()?.join("sessions")];
+    for length in [4, 2, 2] {
+        let mut next = vec![];
+        for dir in dirs {
+            for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let name = e.file_name();
+                if name.len() == length
+                    && name.as_encoded_bytes().iter().all(u8::is_ascii_digit)
+                    && regular(&e.path(), true)
+                {
+                    next.push(e.path());
+                }
+            }
+        }
+        dirs = next;
+    }
+    let mut rows = vec![];
+    for dir in dirs {
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = e.path();
+            if path.extension().is_some_and(|ext| ext == "jsonl")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                && stem.starts_with("rollout-")
+                && let Some(id) = stem.get(stem.len().saturating_sub(36)..)
+                && valid(id)
+                && regular(&path, false)
+                && let Ok(time) = e.metadata().and_then(|m| m.modified())
+            {
+                rows.push((time, id.to_owned(), path));
+            }
+        }
+    }
+    rows.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(rows)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

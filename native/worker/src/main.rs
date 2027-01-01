@@ -25,7 +25,7 @@ mod workflow;
 use std::sync::atomic::{AtomicBool, Ordering};
 mod discord;
 mod health;
-mod history;
+use nightwire_transcript::history;
 mod power;
 mod store;
 #[cfg(test)]

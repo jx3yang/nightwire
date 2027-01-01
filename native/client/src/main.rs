@@ -4,10 +4,12 @@
 mod fonts;
 mod glass;
 mod history;
+mod library;
 mod local_time;
 mod markdown;
 mod settings;
 mod transport;
+mod update;
 mod view;
 
 use egui::{self, Context};
@@ -31,10 +33,11 @@ fn field<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Draft {
     text: String,
     retry: Option<(history::Message, String)>,
+    #[serde(skip)]
     writing: bool,
     notice: String,
     choices: Option<settings::Settings>,
@@ -48,6 +51,8 @@ impl Draft {
 struct State {
     transport: Transport,
     machines: Vec<String>,
+    endpoints: Vec<String>,
+    library: library::Library,
     local: Option<usize>,
     target: Target,
     sessions: Vec<Value>,
@@ -66,6 +71,7 @@ struct State {
     focus_editor: bool,
     recent: bool,
     discord: bool,
+    reopen: Option<(String, bool)>,
 }
 
 impl State {
@@ -74,6 +80,8 @@ impl State {
         Self {
             transport,
             machines,
+            endpoints: Vec::new(),
+            library: Default::default(),
             local: None,
             target: (0, String::new()),
             sessions: vec![],
@@ -92,6 +100,7 @@ impl State {
             focus_editor: false,
             recent,
             discord: false,
+            reopen: None,
         }
     }
     fn row(&self) -> Option<&Value> {
@@ -180,6 +189,9 @@ impl State {
         if self.is_linked() {
             body["source"] = if self.discord { "discord" } else { "provider" }.into();
         }
+        if !self.discord {
+            body["timeline"] = true.into();
+        }
         self.read_job = Some(self.request(body));
     }
     fn reset_history(&mut self) {
@@ -188,6 +200,9 @@ impl State {
         self.read(false);
     }
     fn select(&mut self, id: &str) {
+        self.select_from(id, false);
+    }
+    fn select_from(&mut self, id: &str, discord: bool) {
         if self.target.1 == id {
             return;
         }
@@ -200,7 +215,7 @@ impl State {
         {
             self.settings = choices;
         }
-        self.discord = false;
+        self.discord = discord && self.is_linked();
         self.focus_editor = !self.is_child();
         self.sync_settings();
         self.reset_history();
@@ -221,8 +236,14 @@ impl State {
         }
         self.stash_settings();
         self.target = (index, String::new());
+        self.library = self
+            .endpoints
+            .get(index)
+            .map(|e| library::Library::load(e))
+            .unwrap_or_default();
         self.discord = false;
         self.recent = true;
+        self.reopen = None;
         self.health.clear();
         self.online = false;
         self.list_job = None;
@@ -403,6 +424,11 @@ impl State {
                 self.sessions = rows;
                 self.list_version += 1;
             }
+            if let Some((id, discord)) = self.reopen.take()
+                && self.sessions.iter().any(|v| v["id"] == id)
+            {
+                self.select_from(&id, discord);
+            }
             if self.row().is_none() {
                 let recent = std::mem::take(&mut self.recent);
                 let first = if recent {
@@ -497,19 +523,39 @@ impl State {
 struct Client {
     state: State,
     desktop: view::Desktop,
+    incoming: Option<update::Incoming>,
 }
 mod platform;
 fn main() -> anyhow::Result<()> {
     let ctx = Context::default();
     let recent = std::env::args().any(|a| a == "--recent");
+    let incoming = update::incoming()?;
+    if incoming.is_none() && update::redirect(recent) {
+        return Ok(());
+    }
     let machines = config::machines().unwrap_or_default();
     let local = machines.iter().position(|m| m.url == config::LOCAL);
     let names = machines.iter().map(|m| m.name.clone()).collect();
+    let endpoints = machines.iter().map(|m| m.url.clone()).collect();
     let transport = Transport::connect(machines, ctx.clone())?;
     let mut state = State::new(names, transport, recent);
+    state.endpoints = endpoints;
+    if let Some(e) = state.endpoints.first() {
+        state.library = library::Library::load(e);
+    }
     state.local = local;
-    let desktop = view::Desktop::new(&ctx);
-    platform::run(ctx, Client { state, desktop })
+    let mut desktop = view::Desktop::new(&ctx);
+    if let Some(packet) = incoming.as_ref() {
+        packet.restore(&mut state, &mut desktop)?;
+    }
+    platform::run(
+        ctx,
+        Client {
+            state,
+            desktop,
+            incoming,
+        },
+    )
 }
 #[cfg(test)]
 mod tests;

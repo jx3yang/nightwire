@@ -61,6 +61,13 @@ fn protect(mut data: Vec<u8>, seal: bool) -> Result<Vec<u8>> {
         Ok(bytes)
     }
 }
+/// Windows user-bound protection for private local desktop preferences.
+pub fn seal(data: Vec<u8>) -> Result<Vec<u8>> {
+    protect(data, true)
+}
+pub fn unseal(data: Vec<u8>) -> Result<Vec<u8>> {
+    protect(data, false)
+}
 fn save(path: &Path, value: &str) -> Result<()> {
     let bytes = protect(value.as_bytes().to_vec(), true)?;
     fs::File::create_new(path)?.write_all(&bytes)?;

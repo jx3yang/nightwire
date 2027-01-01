@@ -3,11 +3,12 @@
 use crate::view::{AGENT, EFFORT, MODEL};
 use serde_json::{Value, json};
 
-#[derive(Default)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
-    machine: usize,
+    pub(super) machine: usize,
     id: String,
     agent: String,
+    #[serde(skip)]
     catalog: Value,
     saved: [String; 2],
     staged: [String; 2],

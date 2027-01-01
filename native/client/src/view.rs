@@ -1,7 +1,9 @@
 use crate::{NEW, State, field, glass::Theme};
 use egui::*;
 use serde_json::Value;
+mod activity;
 mod composer;
+mod organize;
 mod preferences;
 mod timeline;
 mod tree;
@@ -16,7 +18,9 @@ const LIVE: Color32 = Color32::from_rgb(141, 174, 218);
 
 pub struct Desktop {
     theme: Theme,
+    updates: crate::update::Updates,
     tree: tree::Tree,
+    editor: organize::Editor,
     pub(crate) timeline: timeline::Timeline,
     hidden: bool,
     browsing: bool,
@@ -52,6 +56,8 @@ impl Desktop {
             theme,
             fonts,
             tree: Default::default(),
+            updates: Default::default(),
+            editor: Default::default(),
             timeline: Default::default(),
             hidden: false,
             browsing: false,
@@ -62,6 +68,12 @@ impl Desktop {
             closing: false,
             discard: false,
         }
+    }
+    pub(crate) fn restore(&mut self, layout: &crate::update::Layout) {
+        self.sidebar_width = layout.sidebar_width.clamp(218., 480.);
+        self.hidden = layout.hidden;
+        self.tree.expanded.extend(layout.expanded.iter().cloned());
+        self.tree.reveal = true;
     }
     fn narrow(ctx: &Context) -> bool {
         ctx.content_rect().width() < 686.
@@ -74,12 +86,28 @@ impl Desktop {
         }
     }
     fn shortcuts(&mut self, ctx: &Context, s: &mut State) {
+        if self.editor.open() {
+            return;
+        }
         if ctx.input_mut(|i| {
             i.consume_key(Modifiers::NONE, Key::F1) || i.consume_key(Modifiers::COMMAND, Key::Comma)
         }) {
             self.settings_open = !self.settings_open;
+            if !self.settings_open {
+                self.updates.error = None;
+            }
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::R)) {
+            self.updates.request(ctx, false);
+            return;
         }
         if self.settings_open || Popup::is_any_open(ctx) {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F2))
+            && let Some(row) = s.row()
+        {
+            self.editor.session(s, row);
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab)) {
@@ -185,7 +213,7 @@ impl Desktop {
                 s.focus_editor = true;
             }
         }
-        if self.tree.show(&mut side, s, t) {
+        if self.tree.show(&mut side, s, t, &mut self.editor) {
             self.browsing = false;
         }
         ui.painter().hline(
@@ -196,8 +224,27 @@ impl Desktop {
         let controls =
             Rect::from_center_size(footer.right_center() - vec2(17., 0.), Vec2::splat(29.));
         let mut slot = panel(ui, controls, "preferences");
-        if tool(&mut slot, Icon::Gear, "Settings and shortcuts   F1", MUTED).clicked() {
+        let info = if self.updates.busy() || self.updates.available {
+            self.updates.label()
+        } else {
+            "Settings and shortcuts   F1"
+        };
+        if tool(&mut slot, Icon::Gear, info, MUTED).clicked() {
             self.settings_open = true;
+        }
+        if self.updates.busy() || self.updates.available || self.updates.error.is_some() {
+            let mark = controls.right_top() + vec2(-3., 3.);
+            let p = ui.painter();
+            p.circle_filled(mark, 5., t.panel);
+            p.circle_filled(
+                mark,
+                3.5,
+                if self.updates.error.is_some() {
+                    Color32::LIGHT_RED
+                } else {
+                    t.accent
+                },
+            );
         }
         let mut footer = footer;
         footer.max.x -= 38.;
@@ -281,7 +328,7 @@ impl Desktop {
             let label_text = s
                 .row()
                 .map_or(if s.online { "Sessions" } else { "Nightwire" }, |v| {
-                    field(v, "name")
+                    s.library.title(v)
                 });
             if s.is_new() || s.target.1.is_empty() {
                 label(&p, r, label_text, 21., TEXT);
@@ -289,6 +336,26 @@ impl Desktop {
             }
             let mut line = r;
             line.max.y -= 20.;
+            let rename = ui
+                .interact(line, ui.id().with("title-edit"), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            rename.widget_info(|| {
+                WidgetInfo::labeled(WidgetType::Button, true, "Edit session name and folder")
+            });
+            if rename.hovered() {
+                icon(
+                    &p,
+                    line.right_center() - vec2(13., 0.),
+                    Icon::Edit,
+                    self.theme.accent,
+                );
+                line.max.x -= 30.;
+            }
+            if rename.on_hover_text("Edit session   F2").clicked()
+                && let Some(row) = s.row()
+            {
+                self.editor.session(s, row);
+            }
             label(&p, line, label_text, 20., TEXT);
             let state = tree::short_state(s.status());
             let text = format!("{}   ·   {}", s.settings.label(AGENT), state);
@@ -406,7 +473,40 @@ impl Desktop {
         }
     }
     pub fn show(&mut self, ctx: &Context, s: &mut State) {
+        let done = self.updates.tick(
+            ctx,
+            s,
+            || {
+                ctx.input(|i| {
+                    let win = i.viewport();
+                    crate::update::Layout {
+                        size: win.inner_rect.map(|r| r.size().into()),
+                        position: win.outer_rect.map(|r| r.min.into()),
+                        maximized: win.maximized.unwrap_or(false),
+                        sidebar_width: self.sidebar_width,
+                        hidden: self.hidden,
+                        expanded: self.tree.expanded.iter().cloned().collect(),
+                    }
+                })
+            },
+            self.closing || self.editor.open() || ctx.input(|i| i.viewport().close_requested()),
+        );
+        if done {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        if self.updates.error.is_some() {
+            self.settings_open = true;
+        }
+        if self.updates.replacing() {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+            ctx.input_mut(|i| i.events.clear());
+            self.settings_open = false;
+        }
         if !self.discard
+            && !self.updates.replacing()
             && ctx.input(|i| i.viewport().close_requested())
             && s.drafts
                 .values()
@@ -415,7 +515,7 @@ impl Desktop {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.closing = true;
         }
-        if !self.closing {
+        if !self.closing && !self.updates.replacing() {
             self.shortcuts(ctx, s);
         }
         CentralPanel::default()
@@ -463,6 +563,10 @@ impl Desktop {
                     vec2(area.width().min(908.), h),
                 );
                 area.max.y = bottom.top() - 9.;
+                if s.active() && !s.is_child() && !s.is_new() {
+                    activity::live(ui, s, bottom, &self.theme);
+                    area.max.y -= 32.;
+                }
                 let mut messages = panel(ui, area, "messages");
                 let starting =
                     s.is_new() && s.drafts.get(&s.target).is_some_and(crate::Draft::sending);
@@ -478,8 +582,20 @@ impl Desktop {
             s.history.invalidate();
             ctx.request_repaint();
         }
+        if self.updates.replacing() {
+            Modal::new("restarting".into()).show(ctx, |ui| {
+                ui.label(self.updates.label());
+            });
+            return;
+        }
         if self.settings_open && !self.closing {
             self.preferences(ctx);
+            if !self.settings_open {
+                self.updates.error = None;
+            }
+        }
+        if !self.closing && self.editor.show(ctx, s, &self.theme) {
+            self.tree.show_lead();
         }
         if self.closing {
             let modal = Modal::new(Id::new("unsent")).show(ctx, |ui| {

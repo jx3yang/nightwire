@@ -29,6 +29,12 @@ Nightwire requests optional Koji events with `KOJI_NIGHTWIRE_EVENTS=1` on the br
 
 Only the selected conversation is paged into the reader. Screen positions are anchored as older pages arrive or text wraps again. `transport.rs` runs network requests on a separate thread. Changing machines can cancel reads while sends retain their original destination and request ID.
 
+`client/src/library.rs` keeps local aliases and folders separate from host session records. Each paired endpoint has its own library. A folder holds lead sessions and the tree follows their provider-recorded subagent links. The client protects the library and temporary window handoff with the current Windows user's DPAPI key.
+
+`transcript` is shared by the host and client. A history request with `timeline: true` includes compact tool records and compaction markers for Codex and Claude. The host can also report the age of the last live action. For an older local host, `transcript/src/compatible.rs` adds activity only to an authorized linked transcript whose message identities, roles and text match the local page. The Discord transcript mirror continues to use the message-only reader.
+
+`client/src/update.rs` handles [client restarts](../docs/machines.md#update-the-client-while-agents-work). A successful local verification publishes a versioned client under `native/target/desktop`. The current client checks its digest and asks Explorer to start the replacement. The replacement acknowledges the handoff after drawing its first frame. Host processes, active agents and the service release pointer stay in place.
+
 The shared transcript reader treats Claude’s local `queued_command` prompts as user messages and skips task notifications and duplicate queue bookkeeping. For outstanding inputs without text, the newest lead page exposes timestamps. The desktop can preview owner-authored Discord messages near those times while waiting for Claude to write the prompt. The optional read runs independently of transcript polling. Previews live only in the open chat and never enter the send queue.
 
 Run these optional checks from the repository root. They draw synthetic conversations into memory using the production renderer. No desktop capture, host connection or agent call is involved. The timing sample covers layout, tessellation and software rasterization. It excludes window presentation and network time.

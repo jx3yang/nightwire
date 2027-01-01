@@ -5,7 +5,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 #[path = "snapshots.rs"]
 mod snapshots;
 
-fn fixture() -> (super::State, UnboundedReceiver<Job>) {
+pub(super) fn fixture() -> (super::State, UnboundedReceiver<Job>) {
     let (jobs, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let (_, replies) = std::sync::mpsc::channel();
     let mut state = super::State::new(
@@ -754,5 +754,311 @@ fn sidebar_gear_and_keyboard_open_the_same_settings_without_sending() {
     frame(&ctx, &mut ui, &mut s, stroke(Key::F1, Modifiers::NONE));
     assert!(!ui.settings_open);
     assert_eq!(s.draft().text, "keep this draft");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn organizing_a_running_lead_keeps_its_session_and_draft() {
+    use library::Edit;
+    let (mut s, mut rx) = fixture();
+    let ctx = Context::default();
+    let mut desktop = view::Desktop::new(&ctx);
+    frame(&ctx, &mut desktop, &mut s, vec![]);
+    s.draft().text = "unsubmitted".into();
+    let id = s.target.clone();
+    frame(&ctx, &mut desktop, &mut s, stroke(Key::F2, Modifiers::NONE));
+    frame(&ctx, &mut desktop, &mut s, vec![]);
+    frame(
+        &ctx,
+        &mut desktop,
+        &mut s,
+        vec![Event::Text("Workbench".into())],
+    );
+    frame(
+        &ctx,
+        &mut desktop,
+        &mut s,
+        stroke(Key::Enter, Modifiers::NONE),
+    );
+    assert_eq!(s.library.title(s.row().unwrap()), "Workbench");
+    assert_eq!(s.target, id);
+    assert_eq!(s.draft().text, "unsubmitted");
+    assert!(rx.try_recv().is_err());
+    s.organize(Edit::Session {
+        id: "linked:0",
+        title: "Workbench",
+        folder: Some("Studio"),
+    })
+    .unwrap();
+    s.organize(Edit::Toggle("Studio")).unwrap();
+    assert!(
+        s.organize(Edit::Session {
+            id: "child:0:1",
+            title: "",
+            folder: Some("Other")
+        })
+        .is_err()
+    );
+    frame(&ctx, &mut desktop, &mut s, vec![]);
+    frame(
+        &ctx,
+        &mut desktop,
+        &mut s,
+        stroke(Key::Tab, Modifiers::COMMAND),
+    );
+    assert_eq!(s.target.1, "linked:1");
+    frame(
+        &ctx,
+        &mut desktop,
+        &mut s,
+        stroke(Key::K, Modifiers::COMMAND),
+    );
+    frame(
+        &ctx,
+        &mut desktop,
+        &mut s,
+        vec![Event::Text("Workbench".into())],
+    );
+    frame(
+        &ctx,
+        &mut desktop,
+        &mut s,
+        stroke(Key::Enter, Modifiers::NONE),
+    );
+    assert_eq!(s.target, id);
+    assert_eq!(s.draft().text, "unsubmitted");
+    assert!(!s.library.folders["Studio"]);
+}
+
+fn activity_fixture(s: &mut State) {
+    for (id, folder, title) in [
+        ("linked:0", "Development", "Desktop client"),
+        ("linked:3", "Design", ""),
+        ("linked:4", "Design", ""),
+        ("linked:5", "Development", ""),
+        ("linked:7", "Development", ""),
+        ("linked:1", "Research", ""),
+    ] {
+        s.organize(library::Edit::Session {
+            id,
+            title,
+            folder: Some(folder),
+        })
+        .unwrap();
+    }
+    s.catalog["codex"]["efforts"] = json!(["low", "medium", "high", "ultra", "persistent"]);
+    s.catalog["codex"]["default_effort"] = "persistent".into();
+    s.sync_settings();
+    s.sessions
+        .iter_mut()
+        .find(|r| r["id"] == "linked:0")
+        .unwrap()["state"] = "Running".into();
+    let page = json!({
+        "state":"Running","source":"provider","owned":true,"progress":{"text":"Running a command...","age":4},
+        "messages":[
+            {"mid":"i1","role":"You","text":"Check the startup time and make sure my draft survives a restart.","timestamp":"2026-12-31T17:20:35Z"},
+            {"mid":"i2","role":"Codex","text":"I’ll measure a cold launch and a restart with two unsent messages.","timestamp":"2026-12-31T17:20:44Z"},
+            {"mid":"i3","kind":"tool","text":"git status","shell":true,"status":"done","duration_ms":43,"timestamp":"2026-12-31T17:20:57Z"},
+            {"mid":"i4","kind":"tool","text":"cargo check","shell":true,"status":"done","duration_ms":1278,"timestamp":"2026-12-31T17:21:03Z"},
+            {"mid":"i5","kind":"tool","text":"cargo test","shell":true,"status":"done","duration_ms":2100,"timestamp":"2026-12-31T17:21:15Z"},
+            {"mid":"i6","kind":"compaction","text":"Older context was summarized","timestamp":"2026-12-31T17:21:21Z"},
+            {"mid":"i7","role":"Codex","text":"Both drafts came back in the right conversations. The window reopened in **340 ms**. I’ll check the same flow with a running turn.","timestamp":"2026-12-31T17:22:04Z"},
+            {"mid":"i8","kind":"tool","text":"Editing restart.rs","status":"done","duration_ms":35,"timestamp":"2026-12-31T17:22:23Z"},
+            {"mid":"i9","kind":"tool","text":"cargo test","shell":true,"status":"running","timestamp":"2026-12-31T17:22:24Z"}
+        ]
+    });
+    s.history.update(&page, "Codex", false);
+}
+
+fn painted(
+    ctx: &Context,
+    desktop: &mut view::Desktop,
+    s: &mut State,
+    size: Vec2,
+    events: Vec<Event>,
+) -> Vec<(String, Pos2, bool)> {
+    fn collect(shape: &Shape, labels: &mut Vec<(String, Pos2, bool)>) {
+        match shape {
+            Shape::Text(t) => labels.push((
+                t.galley.text().into(),
+                t.pos + t.galley.size() * 0.5,
+                t.galley.elided,
+            )),
+            Shape::Vec(items) => {
+                for item in items {
+                    collect(item, labels)
+                }
+            }
+            _ => {}
+        }
+    }
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+        events,
+        ..Default::default()
+    };
+    let output = ctx.run(input, |ctx| desktop.show(ctx, s));
+    let mut labels = vec![];
+    for shape in &output.shapes {
+        collect(&shape.shape, &mut labels);
+    }
+    labels
+}
+fn point(labels: &[(String, Pos2, bool)], name: &str) -> Pos2 {
+    labels
+        .iter()
+        .find(|(text, _, _)| text == name)
+        .unwrap_or_else(|| panic!("missing {name}"))
+        .1
+}
+fn pointer(pos: Pos2, pressed: bool) -> Vec<Event> {
+    vec![
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        },
+    ]
+}
+
+#[test]
+fn work_strip_and_tool_dropdown_are_interactive_without_mutating_history() {
+    let (mut s, mut rx) = fixture();
+    activity_fixture(&mut s);
+    let ctx = Context::default();
+    let mut desktop = view::Desktop::new(&ctx);
+    let size = vec2(1140., 800.);
+    let mut paint = |s: &mut State, events| painted(&ctx, &mut desktop, s, size, events);
+    paint(&mut s, vec![]);
+    let labels = paint(&mut s, vec![]);
+    assert!(
+        labels
+            .iter()
+            .any(|(t, _, _)| t.starts_with("Older context was summarized"))
+    );
+    assert!(labels.iter().any(|(t, _, _)| t == "Running a command"));
+    assert!(!labels.iter().any(|(t, _, _)| t == "git status"));
+    let pos = point(&labels, "3 commands");
+    paint(&mut s, pointer(pos, true));
+    let open = paint(&mut s, pointer(pos, false));
+    assert!(point(&open, "git status").y < point(&open, "cargo test").y);
+    assert!(open.iter().any(|(t, _, _)| t.contains("43 ms")));
+    let keys = s
+        .history
+        .messages
+        .iter()
+        .map(|m| m.key.clone())
+        .collect::<Vec<_>>();
+    activity_fixture(&mut s);
+    let refreshed = paint(&mut s, vec![]);
+    assert!(refreshed.iter().any(|(t, _, _)| t == "git status"));
+    assert_eq!(
+        s.history
+            .messages
+            .iter()
+            .map(|m| m.key.clone())
+            .collect::<Vec<_>>(),
+        keys
+    );
+    let pos = point(&refreshed, "3 commands");
+    paint(&mut s, pointer(pos, true));
+    s.history.state = "Done".into();
+    s.history.owned = false;
+    let folded = paint(&mut s, pointer(pos, false));
+    assert!(
+        !folded
+            .iter()
+            .any(|(t, _, _)| t == "git status" || t == "Running a command")
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn persistent_and_model_fit_at_minimum_width() {
+    let (mut s, _) = fixture();
+    activity_fixture(&mut s);
+    let ctx = Context::default();
+    let mut desktop = view::Desktop::new(&ctx);
+    for size in [vec2(420., 460.), vec2(690., 510.), vec2(1050., 780.)] {
+        painted(&ctx, &mut desktop, &mut s, size, vec![]);
+        let labels = painted(&ctx, &mut desktop, &mut s, size, vec![]);
+        for label in ["persistent", "gpt-6.3-astra"] {
+            assert!(
+                labels.iter().any(|(t, _, elided)| t == label && !*elided),
+                "{label} clipped at {size:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn dragging_a_lead_to_a_folder_keeps_the_live_chat_open() {
+    let (mut s, mut rx) = fixture();
+    activity_fixture(&mut s);
+    let ctx = Context::default();
+    let mut desktop = view::Desktop::new(&ctx);
+    let size = vec2(1140., 800.);
+    let mut paint = |s: &mut State, events| painted(&ctx, &mut desktop, s, size, events);
+    paint(&mut s, vec![]);
+    let labels = paint(&mut s, vec![]);
+    let start = labels
+        .iter()
+        .find(|(t, p, _)| t == "Desktop client" && p.x < 270.)
+        .unwrap()
+        .1;
+    let finish = point(&labels, "Design");
+    paint(&mut s, pointer(start, true));
+    paint(&mut s, vec![Event::PointerMoved(start - vec2(0., 19.))]);
+    paint(&mut s, vec![Event::PointerMoved(finish)]);
+    paint(&mut s, pointer(finish, false));
+    assert_eq!(s.library.folder("linked:0"), "Design");
+    assert_eq!(s.library.title(s.row().unwrap()), "Desktop client");
+    assert!(s.active());
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn title_editor_can_create_a_folder_and_reset_the_original_name_without_a_sidebar() {
+    let (mut s, mut rx) = fixture();
+    let ctx = Context::default();
+    let mut desktop = view::Desktop::new(&ctx);
+    let mut paint =
+        |s: &mut State, events| painted(&ctx, &mut desktop, s, vec2(548., 660.), events);
+    let mut click = |s: &mut State, name: &str| {
+        paint(s, vec![]);
+        let labels = paint(s, vec![]);
+        let at = point(&labels, name);
+        paint(s, vec![Event::PointerMoved(at)]);
+        paint(s, pointer(at, true));
+        paint(s, pointer(at, false));
+        paint(s, vec![]);
+    };
+    s.draft().text = "no sends from this test".into();
+    click(&mut s, "Nightwire");
+    click(&mut s, "Ungrouped");
+    click(&mut s, "＋ New folder");
+    let labels = paint(&mut s, vec![Event::Text("Design".into())]);
+    assert!(labels.iter().any(|(t, _, _)| t == "Design"));
+    paint(&mut s, stroke(Key::Enter, Modifiers::NONE));
+    paint(&mut s, vec![]);
+    assert_eq!(s.library.folder("linked:0"), "Design");
+    paint(&mut s, stroke(Key::F2, Modifiers::NONE));
+    paint(&mut s, vec![]);
+    paint(&mut s, vec![Event::Text("Work on the client".into())]);
+    paint(&mut s, stroke(Key::Enter, Modifiers::NONE));
+    assert_eq!(s.library.title(s.row().unwrap()), "Work on the client");
+    paint(&mut s, vec![]);
+    paint(&mut s, stroke(Key::F2, Modifiers::NONE));
+    for name in ["Use original name", "Save"] {
+        paint(&mut s, vec![]);
+        let at = point(&paint(&mut s, vec![]), name);
+        paint(&mut s, pointer(at, true));
+        paint(&mut s, pointer(at, false));
+    }
+    assert_eq!(s.library.title(s.row().unwrap()), "Nightwire");
+    assert_eq!(s.library.folder("linked:0"), "Design");
+    assert_eq!(s.draft().text, "no sends from this test");
     assert!(rx.try_recv().is_err());
 }

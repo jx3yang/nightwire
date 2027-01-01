@@ -6,6 +6,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Component;
 
 const WORKER: &str = "nightwire.exe";
+const CLIENT: &str = "nightwire-client.exe";
 const SUPERVISOR: &str = "nightwire-supervisor.exe";
 const BRIDGE: &str = "nightwire/koji_bridge.py";
 const FILES: [&str; 2] = [WORKER, SUPERVISOR];
@@ -126,6 +127,34 @@ fn record(cache: &Path, status: &Value) -> io::Result<()> {
     tmp.as_file().sync_all()?;
     tmp.persist(cache.join("status.json"))?;
     Ok(())
+}
+
+// A checkout build publishes the tested window separately. The Discord
+// release manifest, compatibility checks and rollback remain unchanged.
+// Only switch the pointer after the complete immutable copy verifies.
+fn desktop(target: &Path, exe: &Path, source: &str) -> io::Result<String> {
+    let hash = sha(exe)?;
+    let cache = target.join("desktop");
+    fs::create_dir_all(&cache)?;
+    check(&cache, true)?;
+    let version = cache.join(&hash);
+    fs::create_dir_all(&version)?;
+    check(&version, true)?;
+    let dest = version.join(CLIENT);
+    if !dest.try_exists()? {
+        let mut copy = NamedTempFile::new_in(&version)?;
+        io::copy(&mut File::open(exe)?, &mut copy)?;
+        copy.as_file().sync_all()?;
+        copy.persist_noclobber(&dest)?;
+    }
+    if sha(&dest)? != hash {
+        return Err(invalid());
+    }
+    record(
+        &cache,
+        &json!({"state":"ready","source":source,"client":hash}),
+    )?;
+    Ok(hash)
 }
 
 pub(super) fn reuse(cache: &Path, key: &str, bin: &Path) -> io::Result<bool> {
@@ -424,7 +453,14 @@ impl App {
         }
         let mut status = json!({"source":key,"state":"building"});
         record(&cache, &status)?;
-        let result = self.build_snapshot(&files, tmp.path(), &binaries, &mut status, force);
+        let result = self
+            .build_snapshot(&files, tmp.path(), &binaries, &mut status, force)
+            .and_then(|()| {
+                if force && files.contains_key("native/client/Cargo.toml") {
+                    status["client"] = json!(desktop(&target, &tmp.path().join(CLIENT), &key)?);
+                }
+                Ok(())
+            });
         status["finished"] = json!(
             SystemTime::UNIX_EPOCH
                 .elapsed()
@@ -530,6 +566,10 @@ impl App {
                     }
                     if let Some(exe) = artifact["executable"].as_str() {
                         let exe = Path::new(exe);
+                        if interactive && exe.file_name() == Some(std::ffi::OsStr::new(CLIENT)) {
+                            check(exe, false)?;
+                            fs::copy(exe, tmp.join(CLIENT))?;
+                        }
                         for file in [WORKER, SUPERVISOR] {
                             if exe.file_name() == Some(std::ffi::OsStr::new(file)) {
                                 check(exe, false)?;
@@ -584,6 +624,32 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn verified_desktop_copies_do_not_lock_builds_or_replace_a_good_pointer_on_failure()
+    -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let exe = root.join(CLIENT);
+        fs::write(&exe, b"first")?;
+        let first = desktop(root, &exe, "s1")?;
+        let dir = root.join("desktop");
+        let from = dir.join(&first).join(CLIENT);
+        let _mapped = File::open(&from)?;
+        assert_eq!(desktop(root, &exe, "s2")?, first);
+        fs::write(&exe, b"second")?;
+        let second = desktop(root, &exe, "s3")?;
+        assert_ne!(first, second);
+        assert_eq!(fs::read(&from)?, b"first");
+        fs::write(&exe, b"third")?;
+        let hash = sha(&exe)?;
+        fs::create_dir(dir.join(&hash))?;
+        fs::write(dir.join(&hash).join(CLIENT), b"unverified")?;
+        assert!(desktop(root, &exe, "s4").is_err());
+        let status = read(&dir.join("status.json"))?;
+        assert_eq!(status["source"], "s3");
+        assert_eq!(status["client"], second);
+        Ok(())
+    }
     #[test]
     fn legacy_rollback_still_checks_bridge_hash() -> io::Result<()> {
         let tmp = tempfile::tempdir()?;

@@ -120,11 +120,15 @@ impl ApplicationHandler<Wake> for App {
         if self.surface.is_some() {
             return;
         }
-        let viewport = egui::ViewportBuilder::default()
+        let layout = self.client.incoming.as_ref().map(|p| p.layout());
+        let mut viewport = egui::ViewportBuilder::default()
             .with_title("Nightwire")
-            .with_inner_size([1170., 800.])
+            .with_inner_size(layout.and_then(|l| l.size).unwrap_or([1170., 800.]))
             .with_min_inner_size([420., 460.])
             .with_visible(false);
+        if let Some(pos) = layout.and_then(|l| l.position) {
+            viewport = viewport.with_position(pos);
+        }
         let Ok(window) = egui_winit::create_window(&self.ctx, event_loop, &viewport) else {
             self.failed = true;
             event_loop.exit();
@@ -132,7 +136,12 @@ impl ApplicationHandler<Wake> for App {
         };
         window.set_theme(Some(winit::window::Theme::Dark));
         set_icons(&window, window.scale_factor());
-        fit_work_area(&window);
+        if layout.is_none_or(|l| l.position.is_none()) {
+            fit_work_area(&window);
+        }
+        if layout.is_some_and(|l| l.maximized) {
+            window.set_maximized(true);
+        }
         let mut input = egui_winit::State::new(
             self.ctx.clone(),
             ViewportId::ROOT,
@@ -263,7 +272,7 @@ impl Surface {
             out.pixels_per_point,
         );
         self.present(size.width, size.height);
-        false
+        client.incoming.take().is_some_and(|p| !p.confirm())
     }
     fn present(&self, w: u32, h: u32) {
         let Ok(handle) = self.window.window_handle() else {

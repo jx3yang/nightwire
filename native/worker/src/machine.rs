@@ -190,6 +190,7 @@ pub(crate) async fn handle(app: Arc<App>, request: Value) -> Result<Value> {
                 None,
                 field(&request, "id")?,
                 request["before"].as_str(),
+                request["timeline"] == true,
             )
         })
         .await?;
@@ -206,7 +207,12 @@ pub(crate) async fn handle(app: Arc<App>, request: Value) -> Result<Value> {
             let host = app.clone();
             let query = request.clone();
             let result = tokio::task::spawn_blocking(move || {
-                node::lineage::lead(&host.store, field(&query, "id")?, query["before"].as_str())
+                node::lineage::lead(
+                    &host.store,
+                    field(&query, "id")?,
+                    query["before"].as_str(),
+                    query["timeline"] == true,
+                )
             })
             .await?;
             if let Ok(mut page) = result {

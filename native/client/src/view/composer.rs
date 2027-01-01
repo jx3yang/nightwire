@@ -24,7 +24,14 @@ fn selector(ui: &mut Ui, t: &Theme, s: &mut State, id: usize, width: f32) {
         Stroke::new(1_f32, t.accent.gamma_multiply(0.16 + shade * 0.22)),
         StrokeKind::Inside,
     );
-    if id == AGENT {
+    let mark_only = id == AGENT && width < 70.;
+    if mark_only {
+        agent_mark(
+            p,
+            r.left_center() + vec2(17., 0.),
+            &name.to_ascii_lowercase(),
+        );
+    } else if id == AGENT {
         p.circle_filled(area.left_center() + vec2(3.5, 0.), 3.5, agent_color(&name));
         area.min.x += 13.;
     }
@@ -32,12 +39,14 @@ fn selector(ui: &mut Ui, t: &Theme, s: &mut State, id: usize, width: f32) {
         icon(p, area.right_center() - vec2(3., 0.), Icon::Down, MUTED);
         area.max.x -= 15.;
     }
-    let caption = if id == EFFORT && width < 100. {
+    let caption = if id == EFFORT {
         name.strip_suffix(" effort").unwrap_or(&name)
     } else {
         &name
     };
-    label(p, area, caption, 14., TEXT);
+    if !mark_only {
+        label(p, area, caption, 14., TEXT);
+    }
     if enabled {
         let resp = resp
             .on_hover_cursor(CursorIcon::PointingHand)
@@ -113,7 +122,7 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
         let link = ui
             .interact(rect, ui.id().with("lead"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
-        let name = s.lead().map_or("lead", |v| field(v, "name"));
+        let name = s.lead().map_or("lead", |v| s.library.title(v));
         icon(
             ui.painter(),
             rect.left_center() + vec2(20., 0.),
@@ -199,20 +208,28 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
     bar.spacing_mut().item_spacing.x = 6.;
     let available = controls.width();
     let compact = available < 490.;
-    let agent = if compact && !s.is_new() {
+    let agent = if available < 395. {
+        if s.is_new() { 52. } else { 37. }
+    } else if compact && !s.is_new() {
         78.
     } else if compact {
         89.
     } else {
         101.
     };
-    let effort = if available < 398. {
-        74.
-    } else if compact {
-        103.
-    } else {
-        125.
-    };
+    // The app-server supplies the effort vocabulary. Reserve room for the
+    // value, both insets and the chevron before allocating the model label.
+    let name = s.settings.label(EFFORT);
+    let caption = name.strip_suffix(" effort").unwrap_or(&name);
+    let text = ui.fonts_mut(|f| {
+        f.layout_no_wrap(caption.into(), FontId::proportional(14.), TEXT)
+            .size()
+            .x
+    });
+    let minimum = if compact { 75. } else { 94. };
+    let effort = (text.ceil() + 38.)
+        .max(minimum)
+        .min((available - agent - 125.).clamp(75., 172.));
     let model = (available - agent - effort - 58.).clamp(66., 225.);
     for (id, w) in [(AGENT, agent), (MODEL, model), (EFFORT, effort)] {
         selector(&mut bar, t, s, id, w);

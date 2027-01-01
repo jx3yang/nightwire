@@ -1,16 +1,65 @@
 use super::*;
 use std::collections::HashSet;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    Chat,
+    Compaction,
+    Tool {
+        shell: bool,
+        status: Outcome,
+        duration: Option<u64>,
+        exit: Option<i64>,
+    },
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Failed,
+    Done,
+    Running,
+    Pending,
+    Recorded,
+}
+impl Kind {
+    fn parse(row: &Value) -> Self {
+        match field(row, "kind") {
+            "tool" => Self::Tool {
+                shell: row["shell"] == true,
+                status: match field(row, "status") {
+                    "done" => Outcome::Done,
+                    "failed" => Outcome::Failed,
+                    "running" => Outcome::Running,
+                    "pending" => Outcome::Pending,
+                    _ => Outcome::Recorded,
+                },
+                duration: row["duration_ms"].as_u64(),
+                exit: row["exit"].as_i64(),
+            },
+            "compaction" => Self::Compaction,
+            _ => Self::Chat,
+        }
+    }
+    pub fn tool(self) -> bool {
+        matches!(self, Self::Tool { .. })
+    }
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Message {
+    #[serde(skip)]
+    pub kind: Kind,
     pub key: String,
     pub role: String,
     pub text: String,
     pub stamp: String,
+    #[serde(skip)]
     pub height: Option<f32>,
 }
 impl Message {
     pub fn outgoing(text: String, key: &str, stamp: &str) -> Self {
         Self {
+            kind: Kind::Chat,
             key: format!("sending:{key}"),
             role: "You".into(),
             text,
@@ -29,6 +78,7 @@ impl Message {
             .unwrap_or_else(|| format!("item-{index}"));
         Some(Self {
             key,
+            kind: Kind::parse(row),
             role: field(row, "role").into(),
             text: text.into(),
             stamp: local_time::stamp(row),
@@ -37,9 +87,46 @@ impl Message {
     }
 }
 
+// Never infer work from prose. A recorded tool is evidence of a past action,
+// not necessarily what the provider is still doing.
+fn latest_action(v: &Value, page: &[Message]) -> Option<String> {
+    let note = &v["progress"];
+    if let Some(age) = note["age"].as_u64()
+        && let Some(text) = note["text"].as_str().filter(|s| !s.is_empty())
+    {
+        let action = text.trim_end_matches(['.', '…']);
+        return Some(if age < 30 {
+            action.into()
+        } else {
+            format!("Last update · {action}")
+        });
+    }
+    let last = page.last()?;
+    match last.kind {
+        Kind::Compaction => Some("Context summarized".into()),
+        Kind::Tool {
+            status: Outcome::Running,
+            ..
+        } => Some(last.text.clone()),
+        Kind::Tool {
+            status: Outcome::Pending,
+            ..
+        } => Some(format!("Tool requested  ·  {}", last.text)),
+        Kind::Tool {
+            status: Outcome::Failed,
+            ..
+        } => Some(format!("Last tool failed  ·  {}", last.text)),
+        Kind::Tool { .. } => Some(format!("Last tool  ·  {}", last.text)),
+        Kind::Chat if last.role == "You" => Some("Waiting for the next update".into()),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 pub struct History {
     pub messages: Vec<Message>,
+    pub action: Option<String>,
+    pub action_time: String,
     // A live Discord copy is transient. It has no provider page cursor and
     // disappears on the same refresh that supplies the actual Claude row.
     pub previews: Vec<Message>,
@@ -121,6 +208,8 @@ impl History {
             .push(Message::outgoing(text.into(), key, "Sent"));
         self.jump = true;
         self.state = "Running".into();
+        self.action = None;
+        self.action_time.clear();
         self.owned = true;
     }
     pub fn update(&mut self, v: &Value, agent: &str, older: bool) {
@@ -156,6 +245,18 @@ impl History {
         }
         self.owned = v["owned"].as_bool().unwrap_or(false);
         self.state = field(v, "state").into();
+        self.action = latest_action(v, &page);
+        self.action_time = if let Some(age) = v["progress"]["age"].as_u64() {
+            match age {
+                0..=4 => "Just now".to_owned(),
+                5..=59 => format!("{age}s ago"),
+                _ => format!("{}m ago", age / 60),
+            }
+        } else {
+            page.last()
+                .and_then(|m| m.stamp.rsplit_once(' '))
+                .map_or_else(String::new, |(_, stamp)| format!("Updated {stamp}"))
+        };
         // Codex can alternate between an indexed page and JSONL while it
         // catches up, and a long turn can replace the entire newest page.
         // Never splice unrelated IDs or invalidate a reader's older cursor.
@@ -185,7 +286,11 @@ impl History {
             self.before = cursor;
         }
         for (new, old) in page.iter_mut().zip(&self.messages[cut..]) {
-            if new.key == old.key && new.role == old.role && new.text == old.text {
+            if new.key == old.key
+                && new.role == old.role
+                && new.text == old.text
+                && new.kind == old.kind
+            {
                 new.height = old.height;
             }
         }

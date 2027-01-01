@@ -115,12 +115,16 @@ pub async fn cli(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+struct Turn {
+    input: UnboundedSender<Command>,
+    progress: Option<(std::time::Instant, String)>,
+}
 pub(crate) struct Node {
     linked: Option<linked::Linked>,
     cwd: PathBuf,
     full: bool,
     db: Mutex<Connection>,
-    turns: Mutex<HashMap<String, UnboundedSender<Command>>>,
+    turns: Mutex<HashMap<String, Turn>>,
 }
 
 const AGENTS: [&str; 3] = ["codex", "claude", "koji"];
@@ -164,9 +168,22 @@ impl Node {
             turns: Mutex::new(HashMap::new()),
         })
     }
+    fn progress(&self, id: &str, reply: &mut Value) {
+        if reply["owned"] == true
+            && let Some((at, action)) = self
+                .turns
+                .lock()
+                .unwrap()
+                .get(id)
+                .and_then(|t| t.progress.as_ref())
+        {
+            reply["progress"] = json!({"text":action,"age":at.elapsed().as_secs()});
+        }
+    }
     async fn handle(self: &Arc<Self>, v: Value) -> Result<Value> {
         let op = field(&v, "op")?;
         let before = v["before"].as_str();
+        let timeline = v["timeline"] == true;
         let target = v["id"].as_str().unwrap_or_default();
         if target.starts_with("child:") {
             ensure!(op == "read");
@@ -183,6 +200,7 @@ impl Node {
                     Some(&node),
                     field(&v, "id")?,
                     v["before"].as_str(),
+                    timeline,
                 )
             })
             .await?;
@@ -205,7 +223,7 @@ impl Node {
                             .as_ref()
                             .context("Linked sessions disabled")?
                             .store;
-                        lineage::lead(store, &tid, cursor.as_deref())
+                        lineage::lead(store, &tid, cursor.as_deref(), timeline)
                     })
                     .await?;
                     if let Ok(mut page) = result {
@@ -213,6 +231,9 @@ impl Node {
                         page["state"] = binding.state.clone().into();
                         dispatch::decorate(&self.db.lock().unwrap(), &binding, &mut page)?;
                         page["source"] = "provider".into();
+                        if timeline {
+                            self.progress(&binding.key, &mut page);
+                        }
                         return Ok(page);
                     }
                     ensure!(!provider_page, "History unavailable");
@@ -234,12 +255,32 @@ impl Node {
                     json!({"answer":"Send a prompt to start a session on this machine.","state":"New"}),
                 );
             }
-            return dispatch::page(
+            let provider_page =
+                before.is_some_and(|c| c.starts_with("item:") || c.starts_with("line:"));
+            if timeline && (before.is_none() || provider_page) {
+                let node = self.clone();
+                let local = id.to_owned();
+                let cursor = before.map(str::to_owned);
+                let result = tokio::task::spawn_blocking(move || {
+                    lineage::local(&node, &local, cursor.as_deref())
+                })
+                .await?;
+                if let Ok(mut page) = result {
+                    self.progress(id, &mut page);
+                    return Ok(page);
+                }
+                ensure!(!provider_page, "History unavailable");
+            }
+            let mut page = dispatch::page(
                 &self.db.lock().unwrap(),
                 id,
                 self.cwd.to_str().context("Workspace path unavailable")?,
                 before,
-            );
+            )?;
+            if timeline {
+                self.progress(id, &mut page);
+            }
+            return Ok(page);
         }
         let profiles = commands::catalog::profiles().await;
         if op == "list" {
@@ -317,7 +358,7 @@ impl Node {
                 .lock()
                 .unwrap()
                 .get(target)
-                .is_some_and(|tx| tx.send(Command::Stop).is_ok());
+                .is_some_and(|turn| turn.input.send(Command::Stop).is_ok());
             return Ok(json!({"status":if stopped{"stopping"}else{"idle"}}));
         }
         let prompt = field(v, "prompt")?;
@@ -418,7 +459,13 @@ impl Node {
         req.model = model;
         req.effort = effort;
         let (input, rx) = mpsc::unbounded_channel();
-        turns.insert(id.clone(), input);
+        turns.insert(
+            id.clone(),
+            Turn {
+                input,
+                progress: None,
+            },
+        );
         tokio::spawn(self.clone().run(id.clone(), agent, req, rx));
         Ok(json!({"status":"accepted","id":response_id}))
     }
@@ -448,10 +495,21 @@ impl Node {
         while let Some(event) = events.recv().await {
             let db = self.db.lock().unwrap();
             let saved = match event {
+                Event::Progress(label) => {
+                    // The public stream has action labels only, never tool input or draft tokens.
+                    if let Some(turn) = self.turns.lock().unwrap().get_mut(&id) {
+                        turn.progress =
+                            Some((std::time::Instant::now(), label.chars().take(100).collect()));
+                    }
+                    continue;
+                }
                 Event::Session(sid) => {
                     db.execute("UPDATE sessions SET sid=? WHERE id=?", params![sid, id])
                 }
                 Event::Commentary(body) => {
+                    if let Some(turn) = self.turns.lock().unwrap().get_mut(&id) {
+                        turn.progress = None;
+                    }
                     db.execute("UPDATE sessions SET answer=? WHERE id=?", params![body, id])
                 }
                 Event::Answer(body) => {
@@ -466,7 +524,7 @@ impl Node {
                 Event::Choice(..) | Event::Question(_) => {
                     answer = "Interactive decision required. Continue locally.".into();
                     if let Some(sender) = self.turns.lock().unwrap().get(&id) {
-                        let _ = sender.send(Command::Stop);
+                        let _ = sender.input.send(Command::Stop);
                     }
                     continue;
                 }

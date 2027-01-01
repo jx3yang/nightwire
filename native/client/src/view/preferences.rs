@@ -15,11 +15,57 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Enter", "Send message"),
     ("Shift+Enter", "Insert a new line"),
     ("Ctrl+Backspace", "Delete previous word"),
+    ("F2", "Edit name and folder"),
     ("F5", "Refresh"),
+    ("Ctrl+Shift+R", "Restart client"),
     ("F1 or Ctrl+,", "Settings and shortcuts"),
 ];
 
 impl Desktop {
+    fn update_controls(&mut self, ctx: &Context, ui: &mut Ui) {
+        let idle = !self.updates.busy();
+        let can_build = self.updates.can_build();
+        let accent = self.theme.accent;
+        ui.horizontal(|ui| {
+            let width = if can_build {
+                (ui.available_width() - ui.spacing().item_spacing.x) / 2.
+            } else {
+                ui.available_width()
+            };
+            let title = if self.updates.available { "Restart to update" } else { "Restart client" };
+            let restart = Button::new(RichText::new(title).color(self.theme.bg))
+                .fill(accent)
+                .min_size(vec2(width, 32.))
+                .corner_radius(9);
+            if ui.add_enabled(idle, restart)
+                .on_hover_text("Reopen this session with the latest verified client. Keep unsent drafts.")
+                .clicked() {
+                self.updates.request(ctx, false);
+            }
+            if can_build {
+                let build = Button::new("Build and restart")
+                    .fill(self.theme.panel.lerp_to_gamma(accent, 0.10))
+                    .stroke(Stroke::new(1_f32, accent.gamma_multiply(0.28)))
+                    .min_size(vec2(width, 32.))
+                    .corner_radius(9);
+                if ui.add_enabled(idle, build)
+                    .on_hover_text("Test the local checkout with build.cmd. Restart only this window on success.")
+                    .clicked() {
+                    self.updates.request(ctx, true);
+                }
+            }
+        });
+        if let Some(error) = self.updates.error {
+            ui.colored_label(Color32::LIGHT_RED, error);
+        } else {
+            ui.label(
+                RichText::new(self.updates.label())
+                    .size(13.)
+                    .color(if idle { MUTED } else { accent }),
+            );
+        }
+    }
+
     pub(super) fn preferences(&mut self, ctx: &Context) {
         let style = Frame::window(&ctx.style())
             .fill(self.theme.panel)
@@ -96,9 +142,19 @@ impl Desktop {
                 }
                 ui.add_space(5.);
                 ui.separator();
+                self.update_controls(ctx, ui);
+                ui.separator();
                 ui.label(RichText::new("Keyboard shortcuts").color(MUTED).size(13.));
                 ScrollArea::vertical()
-                    .max_height((ctx.content_rect().height() - 244.).clamp(100., 480.))
+                    .max_height(
+                        (ctx.content_rect().height()
+                            - if self.updates.error.is_some() {
+                                370.
+                            } else {
+                                320.
+                            })
+                        .clamp(66., 455.),
+                    )
                     .show(ui, |ui| {
                         Grid::new("keys")
                             .min_col_width(128.)

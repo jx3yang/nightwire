@@ -1,5 +1,5 @@
 [workspace]
-members = ["agent", "jobs", "supervisor", "worker", "mesh", "client"]
+members = ["agent", "jobs", "supervisor", "worker", "mesh", "client", "transcript"]
 resolver = "3"
 
 [profile.release]

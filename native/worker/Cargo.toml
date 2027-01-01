@@ -4,6 +4,7 @@ version="0.1.0"
 edition="2024"
 
 [dependencies]
+nightwire-transcript = { path = "../transcript" }
 nightwire-mesh={path="../mesh"}
 anyhow="1"
 futures-util="0.3"

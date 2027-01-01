@@ -288,20 +288,43 @@ impl Timeline {
             }
             first = column.next_widget_position().y - origin.y;
             let mut count = 0;
-            for (i, m) in history
+            let mut stream = history
                 .messages
                 .iter_mut()
                 .chain(&mut history.previews)
                 .chain(pending)
                 .enumerate()
-            {
+                .peekable();
+            while let Some((i, m)) = stream.next() {
                 if prepended > 0 && i == prepended {
                     inserted = column.next_widget_position().y - origin.y;
+                }
+                if m.kind.tool() {
+                    let mut tools = vec![&*m];
+                    while stream.peek().is_some_and(|(_, row)| row.kind.tool()) {
+                        let (index, call) = stream.next().unwrap();
+                        if prepended > 0 && index == prepended {
+                            inserted = column.next_widget_position().y - origin.y;
+                        }
+                        tools.push(&*call);
+                    }
+                    if searching {
+                        tools.retain(|m| m.text.to_lowercase().contains(&query));
+                    }
+                    if !tools.is_empty() {
+                        count += 1;
+                        activity::tools(&mut column, &tools, t, searching);
+                    }
+                    continue;
                 }
                 if searching && !m.text.to_lowercase().contains(&query) {
                     continue;
                 }
                 count += 1;
+                if m.kind == crate::history::Kind::Compaction {
+                    activity::marker(&mut column, m, t);
+                    continue;
+                }
                 let top = column.next_widget_position().y;
                 // An old height is a good placeholder while dragging the
                 // splitter. Lay out only the viewport and its overscan again.

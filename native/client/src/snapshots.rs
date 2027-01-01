@@ -30,6 +30,9 @@ fn snapshot(
             .entry(ViewportId::ROOT)
             .or_default()
             .native_pixels_per_point = Some(scale);
+        if frame == 2 && path.ends_with("organize.png") {
+            raw.events.extend(stroke(Key::F2, Modifiers::NONE));
+        }
         if let Some(at) = click {
             if matches!(frame, 2 | 3) {
                 raw.events.push(Event::PointerButton {
@@ -83,6 +86,10 @@ fn render_synthetic_conversations() {
     let path = std::path::PathBuf::from(path);
     for (name, size, dpi) in [
         ("chat", vec2(1170., 800.), 1.),
+        ("activity", vec2(1140., 800.), 1.),
+        ("activity-open", vec2(1140., 800.), 1.),
+        ("organize", vec2(950., 740.), 1.),
+        ("persistent", vec2(420., 555.), 1.5),
         ("blue", vec2(1170., 800.), 1.),
         ("steering", vec2(1000., 650.), 1.),
         ("compact", vec2(690., 510.), 1.),
@@ -111,6 +118,12 @@ fn render_synthetic_conversations() {
             theme.choose(&ctx, glass::Palette::MidnightBlue);
         }
         let mut ui = view::Desktop::with_theme(&ctx, theme);
+        if matches!(
+            name,
+            "activity" | "activity-open" | "organize" | "persistent"
+        ) {
+            activity_fixture(&mut s);
+        }
         if name == "steering" {
             s.select("linked:1");
             let page = json!({
@@ -164,6 +177,7 @@ fn render_synthetic_conversations() {
         }
         let click = match name {
             "source" => Some(pos2(915., 44.)),
+            "activity-open" => Some(pos2(450., 277.)),
             "shortcuts" => Some(pos2(260., 559.)),
             "browse" => Some(pos2(35., 43.)),
             "picker" => Some(pos2(380., 683.)),
