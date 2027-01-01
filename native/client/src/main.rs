@@ -67,6 +67,7 @@ struct State {
     machines: Vec<String>,
     endpoints: Vec<String>,
     library: library::Library,
+    shared: library::Shared,
     local: Option<usize>,
     target: Target,
     sessions: Vec<Value>,
@@ -98,6 +99,7 @@ impl State {
             machines,
             endpoints: Vec::new(),
             library: Default::default(),
+            shared: Default::default(),
             local: None,
             target: (0, String::new()),
             sessions: vec![],
@@ -285,6 +287,7 @@ impl State {
         self.stash_settings();
         self.target = (index, String::new());
         self.native_images = false;
+        self.shared = Default::default();
         self.library = self
             .endpoints
             .get(index)
@@ -494,6 +497,10 @@ impl State {
 
     fn reply(&mut self, (job, result): Reply) {
         let op = field(&job.body, "op");
+        if matches!(op, "events" | "organize") {
+            self.shared_reply(job, result);
+            return;
+        }
         if op == "answer" {
             if job.target == self.target
                 && let Some(q) = &mut self.history.question
@@ -528,6 +535,7 @@ impl State {
             let Some(mut v) = result else {
                 return;
             };
+            self.synchronize(&v);
             self.health = field(&v, "health").replace('\n', "   ·   ");
             self.native_images = v["pictures"] == 1;
             self.catalog = v["catalog"].take();

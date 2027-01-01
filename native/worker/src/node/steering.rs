@@ -6,8 +6,8 @@ use rusqlite::Transaction;
 const SENDING: &str = "sending";
 
 pub(super) struct Question {
-    card: Value,
-    choice: Option<tokio::sync::oneshot::Sender<String>>,
+    pub(super) card: Value,
+    pub(super) choice: Option<tokio::sync::oneshot::Sender<String>>,
 }
 
 impl Node {
@@ -15,6 +15,7 @@ impl Node {
     // tool permission requests keep their separate policies.
     pub(super) fn ask(
         &self,
+        db: &Connection,
         id: &str,
         text: String,
         options: Vec<String>,
@@ -28,10 +29,20 @@ impl Node {
             let _ = turn.input.send(Command::Stop);
             return;
         };
-        turn.question = Some(Question {
-            card: json!({"key":key,"text":text,"options":options}),
-            choice,
-        });
+        let card = json!({"key":key,"text":text,"options":options});
+        if self.runtime.is_some()
+            && db
+                .execute(
+                    "UPDATE mesh_runs SET question=? WHERE id=? AND token IS NOT NULL",
+                    params![card.to_string(), id],
+                )
+                .ok()
+                != Some(1)
+        {
+            let _ = turn.input.send(Command::Stop);
+            return;
+        }
+        turn.question = Some(Question { card, choice });
     }
 
     pub(super) fn steer(
@@ -91,6 +102,9 @@ impl Node {
 
     pub(super) fn progress(&self, id: &str, reply: &mut Value) -> Result<()> {
         let db = self.db.lock().unwrap();
+        if reply["owned"] == true {
+            durable::decorate(&db, id, reply)?;
+        }
         if reply["owned"] == true
             && let Some(turn) = self.turns.lock().unwrap().get(id)
         {
@@ -197,6 +211,7 @@ mod tests {
         );
         let (choice, answer) = tokio::sync::oneshot::channel();
         node.ask(
+            &node.db.lock().unwrap(),
             "local",
             "Pick one".into(),
             vec!["First".into(), "Second".into()],
@@ -215,7 +230,13 @@ mod tests {
         assert_eq!(node.handle(body.clone()).await?["status"], "answered");
         assert_eq!(answer.await?, "Second");
         assert_eq!(node.handle(body.clone()).await?["status"], "duplicate");
-        node.ask("local", "Next?".into(), vec![], None);
+        node.ask(
+            &node.db.lock().unwrap(),
+            "local",
+            "Next?".into(),
+            vec![],
+            None,
+        );
         body["request_id"] = "c".repeat(32).into();
         assert_eq!(node.handle(body.clone()).await?["status"], "question ended");
         assert!(rx.try_recv().is_err());

@@ -1,0 +1,88 @@
+# Developing Nightwire from a live chat
+
+The desktop supervisor owns one Windows Job for the session API and another for each running turn. Closing the client drops its connection. Replacing the API closes only the API job. Each runner keeps its provider process and stdin/stdout until the turn ends.
+
+~~~text
+ Windows client      Other paired clients
+       └─────────┬────────────┘
+                 ↓
+         Session API v2 ──────── node.sqlite
+                 ↑               ↑         ↑
+         desktop supervisor      │         │
+                 ├─────── runner v1        │
+                 │         └─ Codex        │
+                 └───────────────── runner v2
+                                     └─ Claude
+~~~
+
+## Start once per Windows sign-in
+
+Run `.\build.cmd` from the checkout. For a new host, run `.\native\target\nightwire-ready\nightwire.exe mesh init` once. Keep your existing pairing if already set up. Stop an old foreground `mesh serve` host only after its own turns finish. Its in-memory provider pipes cannot transfer to a supervisor.
+
+~~~powershell
+.\desktop.cmd Start -Mode linked -Workspace C:\Projects
+.\desktop.cmd Status
+~~~
+
+Choose `linked` to include existing Discord threads with their saved permissions. Omit `-Mode linked` for an independent workspace without Discord. Both use workspace write for new sessions. The separate `full-host` mode gives new turns host access. A linked desktop turn uses this API. A Discord-initiated turn still belongs to the Discord service. The service's own `mesh enable` endpoint and the standalone API cannot share port 8420. Terminal-owned processes keep their own input.
+
+## Change code while a turn runs
+
+Run **one** of these in the checkout, including from an agent that is currently working on this host.
+
+| Command | Effect |
+| --- | --- |
+| `.\desktop.cmd Build` | Run the full release build and tests, then request a local API replacement on success |
+| `.\desktop.cmd Update` | Activate the current READY build without retesting |
+| `.\desktop.cmd Rollback` | Return to the previous API from this supervisor lifetime |
+| `.\desktop.cmd Status` | Inspect the supervisor and selected release |
+
+Press **Ctrl+Shift+R** for the latest tested window. The regular client restart and Discord `/update source:local` each have a separate scope.
+
+The supervisor checks the checkout fingerprint and binary hashes before draining. The outgoing API stops accepting writes, then the supervisor picks up its final launch claims. Each launch is bound to the API incarnation that accepted it. The new API binds the same port and reopens the existing database. If it fails startup checks the previous API returns. During the switch reads can fail briefly. Reconnect, check receipts and retry uncertain sends with their original request IDs. An unavailable linked Discord connection can delay startup.
+
+The supervisor itself stays pinned. Changes to its executable or an incompatible runner protocol require an idle supervisor restart. Stopping the supervisor, signing out or restarting Windows ends its process tree. The next supervised startup marks lost turns interrupted and pending follow-ups unconfirmed. It never replays them. Keep migrations additive so older runners can finish. Runtime state and private per-turn folders live in `%LOCALAPPDATA%\Nightwire\mesh\runtime`. The real provider transcript remains on the owning computer.
+
+## Writing another client
+
+Pair with the selected machine as in [Connect a remote client](machines.md#connect-a-remote-client). Send JSON by POST to `/v1` with `Content-Type: application/json` and the pairing key as a Bearer header. Keep the key in the native client or a trusted game backend. Browser origins are rejected. Use Tailscale HTTPS on another device. Treat each pairing as full control of that host. Never pass a pairing key in a URL. A Rust client can use `nightwire_mesh::request` with a machine from `nightwire_mesh::config::machines()`.
+
+| Request | Result |
+| --- | --- |
+| `{"op":"list"}` | Host-local sessions, parent links, provider catalog, health, independent runner flag, release, library, revision and cursor |
+| `{"op":"read","id":"…","source":"provider","timeline":true}` | Messages, state, progress, follow-ups, question and current steering token when available. Pass the returned `before` value to fetch older history |
+| `{"op":"send","id":"new:codex","prompt":"…","request_id":"…"}` | Starts a new session. Use a saved ID to resume an idle session. Optional model and effort apply to the next turn |
+| `{"op":"steer","id":"…","steer":"…","prompt":"…","request_id":"…"}` | Directs input to the exact turn returned by read. Never convert a stale steer into a new send |
+| `{"op":"answer","id":"…","steer":"…","question":"…","prompt":"…","request_id":"…"}` | Answers one Codex question using its current key |
+| `{"op":"stop","id":"…","target_turn":"…","request_id":"…"}` | Requests stop using the current steering token |
+| `{"op":"organize","revision":3,"library":{…}}` | Replace the shared layout only if the revision matches. On conflict reload the returned layout |
+| `{"op":"events","after":42,"wait_ms":15000}` | Changes after the cursor, up to 128 per response. Wait is optional |
+
+Use a fresh 32-digit hexadecimal request ID per input. Retry the same input with the same ID. A duplicate returns the saved session ID. A steering acknowledgement means the input is pending. Read the follow-up receipt to distinguish provider acceptance from transcript recording. Neither proves the model acted on the message. Use the same lead session ID across clients. Child sessions are read-only. Koji accepts the next turn after completion.
+
+The layout contains four maps. `folders` maps each named folder to false, `members` maps lead IDs to folder names, `titles` maps IDs to custom titles and `order` maps each folder to an ordered array of lead IDs. Strip the `linked:` prefix only for layout keys. Missing membership means Default. Its order key is the empty string. Render child rows under their parent. Keep the full layout when editing, including sessions outside the current view.
+
+Subscribe with an authenticated WebSocket upgrade to `/v1/events?after=42` for an ongoing feed, or repeat the events request used by Windows. Start at the list cursor, advance to each returned cursor and reconnect with the last one after an update. Frames carry invalidations, never prompts or tool payloads. On `reset:true`, refetch list and the open conversation. Refresh list for library, started and finished events, and read the visible chat when its ID changes. Periodically refresh for terminal and Discord changes outside the journal. This API is per machine. It does not copy workspaces or sessions between PCs.
+
+## Mapping a Bullpen desk to a chat
+
+Give each desk a machine and a lead session ID. The game backend reads the list, maps folders to groups, and pins each subagent to its parent. On approach, fetch the conversation with `read`. When a player submits a line, keep the token from the turn they saw. A stale turn response should leave the draft available for review. Looking up a new turn at submission time could send an instruction to the wrong turn.
+
+~~~rust
+use nightwire_mesh::{config::Machine, request};
+use serde_json::{Value, json};
+
+async fn steer_desk(machine: &Machine, lead: &str, turn: &str, text: &str,
+                    request_id: &str) -> anyhow::Result<Value> {
+    request(&machine.url, &machine.secret, json!({
+        "op": "steer", "id": lead, "steer": turn,
+        "prompt": text, "request_id": request_id
+    })).await
+}
+~~~
+
+Generate the request ID once, before calling the helper. Keep the pairing key, provider files and process control inside trusted native code. The game only needs the desk state, visible chat and submission receipts. No second provider process is required. Bullpen and a mobile client can both use this contract.
+
+## Reproduce the handoff test
+
+After READY, run `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\test-desktop-handoff.ps1`. It uses a disposable profile, fake Codex executable and ephemeral loopback port. Two release directories use the same certified binaries. The test checks process identity, delivery, folder state, questions, event replay, rollback and API crash recovery without an agent account.

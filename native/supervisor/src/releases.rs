@@ -621,6 +621,23 @@ impl App {
     }
 }
 
+impl App {
+    // Desktop swaps only use a pre-certified local build. Never run Cargo
+    // in the poll loop or activate a stale cache for a different source tree.
+    pub(super) fn desktop_release(&self) -> io::Result<Value> {
+        let cache = self.source.join("native/target/nightwire-ready");
+        check(&cache, true)?;
+        let _guard = lock(&cache)?;
+        let mut files = BTreeMap::new();
+        local(&self.source, &self.source.join("native"), &mut files)?;
+        let tmp = Builder::new().prefix("stage-").tempdir_in(&self.runtime)?;
+        if !reuse(&cache, &fingerprint(&files), tmp.path())? {
+            return Err(invalid());
+        }
+        self.publish("desktop", tmp.path())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -8,8 +8,10 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::io::IsTerminal;
 
 mod dispatch;
+pub(crate) mod durable;
 pub(crate) mod lineage;
 pub(crate) mod linked;
+mod shared;
 mod steering;
 const ADDR: &str = "127.0.0.1:8420";
 
@@ -90,12 +92,29 @@ pub async fn cli(args: &[&str]) -> Result<()> {
                 .open(root.join("node.lock"))?;
             lock.try_lock()
                 .context("A standalone host is already running")?;
+            let runtime = durable::Runtime::environment(&root)?;
+            let _owner = if runtime.is_none() {
+                // A crashed API releases node.lock before its supervisor can
+                // restart it. Do not let a foreground host take over that gap.
+                let folder = root.join("runtime");
+                fs::create_dir_all(&folder)?;
+                let file = fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(folder.join("supervisor.lock"))?;
+                file.try_lock().context("Desktop supervisor active")?;
+                Some(file)
+            } else {
+                None
+            };
             let full = args.contains(&"--full-host");
             let mut host = Node::open(
                 Connection::open(root.join("node.sqlite"))?,
                 env::current_dir()?,
                 full,
             )?;
+            host.runtime = runtime;
             host.inventory = Inventory::local();
             if args.contains(&"--linked") {
                 host.linked = Some(linked::Linked::open().await?);
@@ -106,7 +125,15 @@ pub async fn cli(args: &[&str]) -> Result<()> {
                 host.cwd.display(),
                 if full { "full host" } else { "workspace write" }
             );
-            nightwire_mesh::serve(ADDR.parse()?, secret, move |v| {
+            let addr = match &host.runtime {
+                Some(r) => r.address()?,
+                None => ADDR.parse()?,
+            };
+            let listener = tokio::net::TcpListener::bind(addr).await?;
+            if let Some(runtime) = &host.runtime {
+                runtime.watch(&host)?;
+            }
+            nightwire_mesh::listen(listener, secret, move |v| {
                 let host = host.clone();
                 async move { host.handle(v).await }
             })
@@ -126,6 +153,8 @@ struct Turn {
     progress: Option<(std::time::Instant, String)>,
 }
 pub(crate) struct Node {
+    draining: AtomicBool,
+    runtime: Option<durable::Runtime>,
     inventory: Inventory,
     linked: Option<linked::Linked>,
     cwd: PathBuf,
@@ -163,11 +192,13 @@ impl Node {
         }
     }
     fn open(db: Connection, cwd: PathBuf, full: bool) -> Result<Self> {
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.execute_batch(durable::SCHEMA)?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,agent TEXT,cwd TEXT,sid TEXT,name TEXT,prompt TEXT,answer TEXT,state TEXT,updated INTEGER);
             CREATE TABLE IF NOT EXISTS sent(key TEXT PRIMARY KEY,id TEXT);
             CREATE TABLE IF NOT EXISTS desktop_followups(seq INTEGER PRIMARY KEY,id TEXT NOT NULL,key TEXT UNIQUE,prompt TEXT,state TEXT);
             CREATE INDEX IF NOT EXISTS desktop_receipts ON desktop_followups(id,seq);
-            UPDATE desktop_followups SET state='unconfirmed' WHERE state='sending';
+            UPDATE desktop_followups SET state='unconfirmed' WHERE state='sending' AND id NOT IN (SELECT id FROM mesh_runs);
             CREATE TABLE IF NOT EXISTS preferences(id TEXT PRIMARY KEY,model TEXT,effort TEXT);
             CREATE TABLE IF NOT EXISTS desktop_history(seq INTEGER PRIMARY KEY,id TEXT NOT NULL,prompt TEXT,answer TEXT,created INTEGER,updated INTEGER);
             CREATE INDEX IF NOT EXISTS desktop_by_session ON desktop_history(id,seq);
@@ -179,21 +210,30 @@ impl Node {
                 UPDATE desktop_history SET answer=NEW.answer,updated=unixepoch()
                 WHERE seq=(SELECT max(seq) FROM desktop_history WHERE id=NEW.id);
             END;
-            UPDATE sessions SET state='Interrupted' WHERE state='Running';")?;
-        Ok(Self {
+            UPDATE sessions SET state='Interrupted' WHERE state='Running' AND id NOT IN (SELECT id FROM mesh_runs);")?;
+        db.execute_batch(shared::SCHEMA)?;
+        Ok(Self::from_db(db, cwd, full))
+    }
+    fn from_db(db: Connection, cwd: PathBuf, full: bool) -> Self {
+        Self {
+            draining: AtomicBool::new(false),
+            runtime: None,
             inventory: Inventory::default(),
             linked: None,
             cwd,
             full,
             db: Mutex::new(db),
             turns: Mutex::new(HashMap::new()),
-        })
+        }
     }
     async fn handle(self: &Arc<Self>, v: Value) -> Result<Value> {
         let op = field(&v, "op")?;
         let before = v["before"].as_str();
         let timeline = v["timeline"] == true;
         let target = v["id"].as_str().unwrap_or_default().to_owned();
+        if op == "events" || op == "organize" {
+            return shared::handle(self, &v).await;
+        }
         if op == "picture" {
             let root = target
                 .strip_prefix("child:")
@@ -313,6 +353,7 @@ impl Node {
             return Ok(page);
         }
         if op == "list" {
+            let mut view = shared::snapshot(&self.db.lock().unwrap())?;
             let profiles = commands::catalog::profiles().await;
             let mut linked = vec![];
             if let Some(l) = &self.linked {
@@ -320,8 +361,15 @@ impl Node {
                 self.overlay(&l.store, &mut linked)?;
             }
             let node = self.clone();
-            return tokio::task::spawn_blocking(move || node.list(linked, profiles.menu.clone()))
-                .await?;
+            let mut list =
+                tokio::task::spawn_blocking(move || node.list(linked, profiles.menu.clone()))
+                    .await??;
+            view.as_object_mut()
+                .unwrap()
+                .append(list.as_object_mut().unwrap());
+            view["independent"] = self.runtime.is_some().into();
+            view["release"] = json!(env::var("NIGHTWIRE_RELEASE").ok());
+            return Ok(view);
         }
         ensure!(matches!(
             op,
@@ -397,6 +445,7 @@ impl Node {
             None
         };
         let mut db = self.db.lock().unwrap();
+        ensure!(!self.draining.load(Ordering::Acquire), "Backend replacing");
         let cwd = self.cwd.to_str().context("Workspace path unavailable")?;
         let new = target.strip_prefix("new:");
         if let Some(a) = new {
@@ -404,7 +453,7 @@ impl Node {
         }
         let key = field(v, "request_id")?;
         ensure!(key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()));
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(id) = tx
             .query_row("SELECT id FROM sent WHERE key=?", [key], |r| {
                 r.get::<_, String>(0)
@@ -412,6 +461,9 @@ impl Node {
             .optional()?
         {
             return Ok(json!({"status":"duplicate","id":id}));
+        }
+        if durable::active(&tx, target)? {
+            return durable::input(tx, v, target, images);
         }
         if op == "stop" {
             tx.execute("INSERT INTO sent VALUES(?,?)", params![key, external])?;
@@ -496,6 +548,11 @@ impl Node {
             (target.to_owned(), agent, sid)
         };
         let mut turns = self.turns.lock().unwrap();
+        if let Some(sid)=sid.as_deref() && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mesh_runs JOIN sessions USING(id) WHERE agent=? AND sid=?)",
+            params![agent,sid], |r|r.get::<_,bool>(0))?{
+            return Ok(json!({"status":"busy"}));
+        }
         if turns.contains_key(&id) {
             return Ok(json!({"status":"busy"}));
         }
@@ -537,7 +594,6 @@ impl Node {
             "UPDATE sessions SET state='Running',prompt=?,answer='',updated=unixepoch() WHERE id=?",
             params![prompt, id],
         )?;
-        tx.commit()?;
         let mut req = resumed.unwrap_or_else(|| nightwire_agent::Request {
             cwd: outside.map_or_else(|| self.cwd.clone(), |(lead, _)| lead.cwd),
             session: sid,
@@ -554,8 +610,13 @@ impl Node {
         req.images = images;
         req.model = model;
         req.effort = effort;
-        let (input, rx) = mpsc::unbounded_channel();
         let steer = matches!(agent.as_str(), "codex" | "claude").then(|| key.to_owned());
+        if let Some(runtime) = &self.runtime {
+            runtime.start(tx, &id, &response_id, &agent, &req, steer.as_deref())?;
+            return Ok(json!({"status":"accepted","id":response_id,"steer":steer}));
+        }
+        tx.commit()?;
+        let (input, rx) = mpsc::unbounded_channel();
         turns.insert(
             id.clone(),
             Turn {
@@ -613,6 +674,14 @@ impl Node {
                     continue;
                 }
                 Event::Progress(label) => {
+                    if self.runtime.is_some() {
+                        let label = label.chars().take(100).collect::<String>();
+                        if db.execute(
+                            "UPDATE mesh_runs SET progress=?1,at=unixepoch() WHERE id=?2 AND (progress IS NOT ?1 OR at<unixepoch()-5)",
+                            params![label,id],
+                        ).is_err(){log_event("Desktop activity unavailable");}
+                        continue;
+                    }
                     // The public stream has action labels only, never tool input or draft tokens.
                     if let Some(turn) = self.turns.lock().unwrap().get_mut(&id) {
                         turn.progress =
@@ -624,6 +693,9 @@ impl Node {
                     db.execute("UPDATE sessions SET sid=? WHERE id=?", params![sid, id])
                 }
                 Event::Commentary(body) => {
+                    if self.runtime.is_some() {
+                        let _ = db.execute("UPDATE mesh_runs SET progress=NULL WHERE id=?", [&id]);
+                    }
                     if let Some(turn) = self.turns.lock().unwrap().get_mut(&id) {
                         turn.progress = None;
                     }
@@ -639,11 +711,11 @@ impl Node {
                     continue;
                 }
                 Event::Choice(text, options, answer) if codex => {
-                    self.ask(&id, text, options, Some(answer));
+                    self.ask(&db, &id, text, options, Some(answer));
                     continue;
                 }
                 Event::Question(text) if codex => {
-                    self.ask(&id, text, vec![], None);
+                    self.ask(&db, &id, text, vec![], None);
                     continue;
                 }
                 Event::Choice(..) | Event::Question(_) => {
@@ -664,6 +736,12 @@ impl Node {
         }
         let db = self.db.lock().unwrap();
         self.turns.lock().unwrap().remove(&id);
+        if self.runtime.is_some() {
+            if durable::finish(&db, &id, state, Some(&answer)).is_err() {
+                log_event("Runner completion unavailable");
+            }
+            return;
+        }
         if db
             .execute(
                 "UPDATE desktop_followups SET state='unconfirmed' WHERE id=? AND state='sending'",

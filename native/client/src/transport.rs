@@ -76,6 +76,7 @@ impl Transport {
                 runtime.block_on(async move {
                     let mut previous_read: Option<tokio::task::JoinHandle<()>> = None;
                     let mut previous_discord: Option<tokio::task::JoinHandle<()>> = None;
+                    let mut previous_events: Option<tokio::task::JoinHandle<()>> = None;
                     let mut previous_list: Option<tokio::task::JoinHandle<()>> = None;
                     while let Some(job) = rx.recv().await {
                         let machines = machines.clone();
@@ -88,6 +89,7 @@ impl Transport {
                             }
                             Some("read") => Some(&mut previous_read),
                             Some("list") => Some(&mut previous_list),
+                            Some("events") => Some(&mut previous_events),
                             _ => None,
                         };
                         let task = tokio::spawn(async move {

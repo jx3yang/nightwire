@@ -1,0 +1,184 @@
+# Test only. Launch certified binaries on a disposable profile and loopback port.
+# A fake Codex process never contacts an account. No desktop/Discord installation.
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName System.Security
+$source=Split-Path -Parent $PSScriptRoot
+$bin=Join-Path $source 'native\target\nightwire-ready'
+$tmp=Join-Path ([IO.Path]::GetTempPath()) ("nightwire-swap-"+[Guid]::NewGuid().ToString('N'))
+$mesh=Join-Path $tmp 'Nightwire\mesh'
+$runtime=Join-Path $mesh 'runtime'
+$null=New-Item -ItemType Directory -Path $mesh -Force
+$fake=Join-Path $tmp 'codex.exe'
+$code=@'
+using System;
+using System.IO;
+using System.Web.Script.Serialization;
+class Fake {
+    static JavaScriptSerializer json=new JavaScriptSerializer();
+    static dynamic Read() { return json.Deserialize<dynamic>(Console.ReadLine()); }
+    static void Send(object o) { Console.WriteLine(json.Serialize(o)); }
+    static void Main() {
+        string sid=Guid.NewGuid().ToString();
+        if(Read()["method"]!="initialize") return;
+        Send(new{id=1,result=new{}});
+        Read();
+        var thread=Read();
+        if(thread["method"]=="thread/resume") sid=thread["params"]["threadId"];
+        Send(new{id=2,result=new{thread=new{id=sid},cwd=Directory.GetCurrentDirectory(),approvalPolicy="never",sandbox=new{type="workspaceWrite",networkAccess=false}}});
+        var start=Read();
+        if(start["method"]!="turn/start") return;
+        Send(new{id=3,result=new{turn=new{id="turn"}}});
+        int pid=System.Diagnostics.Process.GetCurrentProcess().Id;
+        Send(new{method="item/completed",@params=new{threadId=sid,turnId="turn",item=new{type="agentMessage",text="working-"+pid,phase="commentary"}}});
+        if (start["params"]["input"][0]["text"]=="start"){
+            Send(new{id="q",method="item/tool/requestUserInput",@params=new{threadId=sid,turnId="turn",questions=new[]{new{id="field",question="Which?"}}}});
+            if (Read()["result"]["answers"]["field"]["answers"][0]!="blue") return;
+        }
+        var steer=Read();
+        if(steer["method"]!="turn/steer" || steer["params"]["expectedTurnId"]!="turn") return;
+        Send(new{id=steer["id"],result=new{turnId="turn"}});
+        Send(new{method="item/started",@params=new{threadId=sid,turnId="turn",item=new{type="userMessage",clientId=steer["params"]["clientUserMessageId"]}}});
+        Send(new{method="item/completed",@params=new{threadId=sid,turnId="turn",item=new{type="agentMessage",text="done-"+pid+"-"+steer["params"]["input"][0]["text"],phase="final_answer"}}});
+        Send(new{method="turn/completed",@params=new{threadId=sid,turn=new{id="turn",status="completed"}}});
+    }
+}
+'@
+Add-Type -TypeDefinition $code -OutputAssembly $fake -OutputType ConsoleApplication -ReferencedAssemblies System.Web.Extensions,Microsoft.CSharp,System.Core
+if (!(Test-Path -LiteralPath $fake)){throw 'Missing test CLI'}
+$listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+$listener.Start()
+$address=$listener.LocalEndpoint.ToString()
+$listener.Stop()
+function New-RequestId { [Guid]::NewGuid().ToString('N') }
+$key=(New-RequestId)+(New-RequestId)
+[IO.File]::WriteAllBytes((Join-Path $mesh 'host.key'),[Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::ASCII.GetBytes($key),$null,'CurrentUser'))
+function Invoke-DesktopApi($body) {
+    Invoke-RestMethod -Method Post -Uri "http://$address/v1" -ContentType 'application/json' -Headers @{Authorization="Bearer $key"} -Body ($body | ConvertTo-Json -Compress -Depth 9) -TimeoutSec 10
+}
+function Wait-Online($receipt){
+    $until=[DateTime]::UtcNow.AddSeconds(35)
+    do {
+        if ($process.HasExited) {throw 'Isolated supervisor exited'}
+        Start-Sleep -Milliseconds 200
+        $file=Join-Path $runtime 'state.json'
+        if(Test-Path -LiteralPath $file){
+            $s=Get-Content -LiteralPath $file -Raw|ConvertFrom-Json
+            if($s.receipt -eq $receipt -and $s.phase -eq 'online'){return $s.current}
+        }
+    }while([DateTime]::UtcNow -lt $until)
+    throw "No readiness receipt. Last phase $($s.phase)"
+}
+function Switch-Api($action){
+    $nonce=New-RequestId
+    $file=Join-Path $runtime 'swap.tmp'
+    [IO.File]::WriteAllText($file,(@{action=$action;nonce=$nonce}|ConvertTo-Json -Compress))
+    [IO.File]::Move($file,(Join-Path $runtime 'request.json'))
+    Wait-Online $nonce
+}
+function Wait-Answer($id,$prefix){
+    for($i=0;$i -lt 75;$i++){
+        $page=Invoke-DesktopApi @{op='read';id=$id}
+        if ($page.answer -like "$prefix-*"){return $page}
+        if ($page.state -ne 'Running'){break}
+        Start-Sleep -Milliseconds 150
+    }
+    throw "Fixture did not produce $prefix. State $($page.state)"
+}
+$first=New-RequestId
+$start=[Diagnostics.ProcessStartInfo]::new((Join-Path $bin 'nightwire-supervisor.exe'),('--desktop "'+$source+'" workspace '+$address+' '+$first))
+$start.WorkingDirectory=$tmp
+$start.UseShellExecute=$false
+$start.CreateNoWindow=$true
+foreach($name in 'LOCALAPPDATA','APPDATA','USERPROFILE','HOME','TEMP','TMP'){$start.EnvironmentVariables[$name]=$tmp}
+$start.EnvironmentVariables['PATH']=$tmp+';'+$env:WINDIR+'\System32'
+$process=[Diagnostics.Process]::Start($start)
+try{
+    $old=Wait-Online $first
+    $catalog=Invoke-DesktopApi @{op='list'}
+    if(!$catalog.independent -or $catalog.release -ne $old){throw 'Wrong host'}
+    $unpaired=[Net.WebSockets.ClientWebSocket]::new()
+    try {
+        $rejected=$false
+        try {
+            $unpaired.ConnectAsync("ws://$address/v1/events?after=0",[Threading.CancellationToken]::None).GetAwaiter().GetResult() | Out-Null
+        } catch { $rejected=$true }
+        if(!$rejected){throw 'WebSocket accepted an unpaired client'}
+    } finally { $unpaired.Dispose() }
+    $ws=[Net.WebSockets.ClientWebSocket]::new()
+    $ws.Options.SetRequestHeader('Authorization',"Bearer $key")
+    $ws.ConnectAsync("ws://$address/v1/events?after=$($catalog.cursor)",[Threading.CancellationToken]::None).GetAwaiter().GetResult() | Out-Null
+    $a=Invoke-DesktopApi @{op='send';id='new:codex';prompt='start';request_id=(New-RequestId)}
+    $buffer=New-Object byte[] 8192
+    $deadline=[Threading.CancellationTokenSource]::new(5000)
+    $packet=$ws.ReceiveAsync([ArraySegment[byte]]::new($buffer),$deadline.Token).GetAwaiter().GetResult()
+    $evt=[Text.Encoding]::UTF8.GetString($buffer,0,$packet.Count)|ConvertFrom-Json
+    if ($evt.events[0].kind -ne 'started'){throw 'Wrong WebSocket event'}
+    $ws.Dispose()
+    $before=Wait-Answer $a.id 'working'
+    $agentPid=$before.answer.Split('-')[1]
+    for($i=0;$i -lt 30 -and !$before.question.key;$i++){
+        Start-Sleep -Milliseconds 100
+        $before=Invoke-DesktopApi @{op='read';id=$a.id}
+    }
+    if(!$before.question.key){throw 'Provider question missing'}
+    $library=@{folders=@{Games=$false};titles=@{};members=@{};order=@{}}
+    $library.members[$a.id]='Games'
+    $saved=Invoke-DesktopApi @{op='organize';revision=0;library=$library}
+    if($saved.status -ne 'saved'){throw 'Folder sync failed'}
+    # No previous release yet. Rejection must preserve the listener and turn.
+    $requestId=New-RequestId
+    [IO.File]::WriteAllText((Join-Path $runtime 'reject.tmp'),(@{action='rollback';nonce=$requestId}|ConvertTo-Json -Compress))
+    [IO.File]::Move((Join-Path $runtime 'reject.tmp'),(Join-Path $runtime 'request.json'))
+    for($i=0;$i -lt 40;$i++){
+        Start-Sleep -Milliseconds 100
+        $state=Get-Content -LiteralPath (Join-Path $runtime 'state.json') -Raw|ConvertFrom-Json
+        if($state.receipt -eq $requestId){break}
+    }
+    if($state.receipt -ne $requestId -or $state.phase -ne 'rejected' -or $state.current -ne $old){throw 'Bad rollback not rejected'}
+    $next=Switch-Api 'update'
+    if ($old -eq $next) {throw 'Backend did not change'}
+    $newList=Invoke-DesktopApi @{op='list'}
+    if($newList.library.members.($a.id) -ne 'Games'){throw 'Folder lost'}
+    $after=Invoke-DesktopApi @{op='read';id=$a.id}
+    if (!$after.steer -or $after.steer -ne $before.steer -or $after.answer -ne $before.answer){throw 'Turn lost'}
+    if($after.question.key -ne $before.question.key){throw 'Question lost during handoff'}
+    $response=Invoke-DesktopApi @{op='answer';id=$a.id;steer=$after.steer;prompt='blue';question=$after.question.key;request_id=(New-RequestId)}
+    if($response.status -ne 'answered'){throw 'Answer was not saved'}
+    $b=Invoke-DesktopApi @{op='send';id='new:codex';prompt='other';request_id=(New-RequestId)}
+    $other=Wait-Answer $b.id 'working'
+    $runners=@(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id)"| Where-Object CommandLine -Match ' runner ')
+    if($runners.Count -ne 2 -or !($runners.ExecutablePath -like "*\$old\*") -or !($runners.ExecutablePath -like "*\$next\*")){throw 'Expected two independent releases'}
+    $steer=@{op='steer';id=$a.id;steer=$after.steer;prompt='second-client';request_id=(New-RequestId)}
+    if ((Invoke-DesktopApi $steer).status -ne 'steering'){throw 'Steering failed'}
+    if ((Invoke-DesktopApi $steer).status -ne 'duplicate'){throw 'Duplicate not fenced'}
+    $final=Wait-Answer $a.id 'done'
+    if ($final.answer -ne "done-$agentPid-second-client" -or $final.followups[0].state -ne 'recorded'){throw 'Provider changed or receipt missing'}
+    if ((Switch-Api 'rollback') -ne $old){throw 'Rollback failed'}
+    # Simulate an abrupt API crash. Only the disposable profile's exact API child can be stopped.
+    $owner=Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id)"|Where-Object { $_.ExecutablePath -eq (Join-Path $runtime "releases\$old\nightwire.exe") -and $_.CommandLine -match ' mesh serve$' }
+    if(@($owner).Count -ne 1){throw 'Expected one isolated API'}
+    $api=Get-Process -Id $owner.ProcessId
+    if($api.Path -ne $owner.ExecutablePath){throw 'Isolated API identity changed'}
+    $api.Kill()
+    $null=$api.WaitForExit(3000)
+    $reconnected=$null
+    for($i=0;$i -lt 25;$i++){
+        Start-Sleep -Milliseconds 300
+        try {$reconnected=Invoke-DesktopApi @{op='read';id=$b.id};break} catch {}
+    }
+    if ($reconnected.steer -ne $other.steer -or !$reconnected.steer){throw 'Lost turn after crash'}
+    $null=Invoke-DesktopApi @{op='steer';id=$b.id;steer=$other.steer;prompt='rollback';request_id=(New-RequestId)}
+    $result=Wait-Answer $b.id 'done'
+    if ($result.answer -ne "done-$($other.answer.Split('-')[1])-rollback"){throw 'Rollback lost provider'}
+    $changes=Invoke-DesktopApi @{op='events';after=$evt.cursor}
+    if (@($changes.events | Where-Object kind -eq 'finished').Count -ne 2) {throw 'Lost event'}
+    Write-Host 'PASS. Original provider PIDs survived API replacement, rollback and crash recovery. WebSocket, questions, folders, cross-client steering, recorded receipt, deduplication and catch-up verified.'
+}finally{
+    if(!$process.HasExited){$process.Kill();$null=$process.WaitForExit(5000)}
+    $process.Dispose()
+    $path=[IO.Path]::GetFullPath($tmp)
+    if ([IO.Path]::GetDirectoryName($path) -eq [IO.Path]::GetTempPath().TrimEnd('\') -and
+        [IO.Path]::GetFileName($path) -match '^nightwire-swap-[0-9a-f]{32}$'){
+        Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}

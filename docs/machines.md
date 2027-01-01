@@ -16,26 +16,25 @@ Each host has one endpoint. The standalone host can start Codex, Claude or Koji 
 
 ## Try it locally
 
-Build with `.\build.cmd` in the Nightwire checkout on each PC. Wait for READY. The client is a separate Windows executable in the release directory. The supervisor continues to manage only its service binaries.
+Build with `.\build.cmd` in the Nightwire checkout on each PC. Wait for READY. The client is a separate Windows executable in the release directory. The [desktop supervisor](session-api.md) can keep turns alive through local API updates. It runs independently of the Discord service.
 
 Run these commands once on each host in a private PowerShell window. Pick the working directory for standalone sessions before starting the host.
 
 ~~~powershell
 $bin = 'C:\Projects\nightwire\native\target\release'
 & "$bin\nightwire.exe" mesh init
-Set-Location C:\Projects
-& "$bin\nightwire.exe" mesh serve
+.\desktop.cmd Start -Workspace C:\Projects
 ~~~
 
-Leave that terminal running. In another PowerShell window, run `C:\Projects\nightwire\native\target\release\nightwire-client.exe`. Select **This PC**, then **New session** (Ctrl+N). Choose the agent, model and effort in the composer. Press Enter to send or Shift+Enter to insert a line break. Your machine supplies the catalog. Existing sessions keep their agent. Model and effort selections are saved when you send and apply to the next turn. Steering a running turn doesn't switch its model.
+The desktop supervisor runs in the background. Run `C:\Projects\nightwire\native\target\release\nightwire-client.exe`. Select **This PC**, then **New session** (Ctrl+N). Choose the agent, model and effort in the composer. Press Enter to send or Shift+Enter to insert a line break. Your machine supplies the catalog. Existing sessions keep their agent. Model and effort selections are saved when you send and apply to the next turn. Steering a running turn doesn't switch its model.
 
-Restart the standalone host from the same directory to continue its saved sessions. Wait for work to finish before closing it. After an interruption, check local changes before sending another instruction.
+From the checkout, use `.\desktop.cmd Build` to build, test and replace the API while work continues. Use `.\desktop.cmd Update` for an already certified build. After signing into Windows again, start with the same mode and workspace. The legacy foreground command `nightwire.exe mesh serve` still needs its terminal to stay open. Wait until that host is idle before switching to supervised mode.
 
-Standalone uses workspace write mode by default, subject to the provider's actual enforcement. To explicitly allow full host operations, use `mesh serve --full-host`. Treat every paired machine as trusted to run commands as the host user.
+Standalone uses workspace write mode by default, subject to the provider's actual enforcement. To explicitly allow full host operations, use `.\desktop.cmd Start -Mode full-host`. Treat every paired machine as trusted to run commands as the host user.
 
 ### Continue linked chats without restarting Discord
 
-Use `mesh serve --linked` on the Discord machine. This adds the owner’s existing threads alongside new desktop sessions. It reads the local Nightwire configuration and verifies the Discord channel using the existing bot credentials. The Discord service keeps running and owns its gateway.
+Use `.\desktop.cmd Start -Mode linked` on the Discord machine. This adds the owner’s existing threads alongside new desktop sessions. It reads the local Nightwire configuration and verifies the Discord channel using the existing bot credentials. The Discord service keeps running and owns its gateway.
 
 Sending in an idle linked chat resumes its original provider session with the saved working directory and permissions. Desktop turns run on the standalone host. Explicit approval settings still apply. If the thread needs approval, has pending work or is busy elsewhere, Nightwire keeps the draft in the open window. Stop only controls a turn on this host. A service with transcript sync enabled may mirror external messages to Discord.
 
@@ -93,7 +92,7 @@ The window and host update separately. A newer window can show local history on 
 
 **Default** holds every session without a custom folder. Drag a lead above or below another session to place it there, including across folders. Its subagents follow it. Hold near the top or bottom edge of the list to scroll. Drop on a folder heading to move into it, even if it’s collapsed. The **Drop in new folder** target appears above the list during a drag. Cancel the naming dialog to leave the session in place.
 
-Click a folder to collapse it. Use a custom folder’s **…** menu to rename or remove it. Removing a folder returns its sessions to **Default**. **Use original name** clears a nickname. Search also matches original names and folders. Nightwire saves labels, order and folders on this PC separately for each host address. Windows protects them for the current user. Organizing a chat leaves the Discord thread, agent session, working directory and permissions intact.
+Click a folder to collapse it. Use a custom folder’s **…** menu to rename or remove it. Removing a folder returns its sessions to **Default**. **Use original name** clears a nickname. Search also matches original names and folders. Each standalone host stores labels, order and folders for all its paired clients. The first local connection can import this PC’s existing layout into an empty host. Collapse choices stay in the window. Older hosts and the Discord-only endpoint still use this PC’s local library. Organizing a chat leaves the Discord thread, agent session, working directory and permissions intact.
 
 Snap the window beside your work to give the conversation the full width. In a narrow window, Ctrl+B switches between the session list and the chat. On a wider screen, drag the divider to resize the sidebar.
 

@@ -2,6 +2,7 @@
 pub mod config;
 pub mod documents;
 pub mod pictures;
+mod stream;
 
 use anyhow::{Result, ensure};
 use http_body_util::{BodyExt, Full, Limited};
@@ -167,13 +168,13 @@ fn response(status: StatusCode, data: Vec<u8>) -> Reply {
 
 async fn route<F, Fut>(req: Request<Incoming>, token: &str, handler: F) -> Reply
 where
-    F: Fn(Value) -> Fut,
-    Fut: Future<Output = Result<Value>>,
+    F: Fn(Value) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<Value>> + Send,
 {
     let reject = |code| response(code, Vec::new());
     let pictures = req.uri() == "/v1/pictures";
-    if req.method() != Method::POST
-        || (req.uri() != "/v1" && !pictures)
+    let stream = req.method() == Method::GET && req.uri().path() == "/v1/events";
+    if (!stream && (req.method() != Method::POST || (req.uri() != "/v1" && !pictures)))
         || req.headers().contains_key(ORIGIN)
     {
         return reject(StatusCode::NOT_FOUND);
@@ -184,6 +185,9 @@ where
         .is_some_and(|value| bool::from(value.as_bytes().ct_eq(token.as_bytes())));
     if !verified || headers.next().is_some() {
         return reject(StatusCode::UNAUTHORIZED);
+    }
+    if stream {
+        return stream::upgrade(req, handler);
     }
     if req
         .headers()
@@ -245,11 +249,13 @@ where
     listen(TcpListener::bind(addr).await?, secret, handler).await
 }
 
-async fn listen<F, Fut>(listener: TcpListener, secret: String, handler: F) -> Result<()>
+pub async fn listen<F, Fut>(listener: TcpListener, secret: String, handler: F) -> Result<()>
 where
     F: Fn(Value) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = Result<Value>> + Send + 'static,
 {
+    ensure!(listener.local_addr()?.ip().is_loopback());
+    validate_secret(&secret)?;
     let auth: Arc<str> = format!("Bearer {secret}").into();
     let slots = Arc::new(Semaphore::new(32));
     loop {
@@ -269,6 +275,7 @@ where
                 .header_read_timeout(Duration::from_secs(15))
                 .max_buf_size(16 * 1024)
                 .serve_connection(TokioIo::new(socket), service)
+                .with_upgrades()
                 .await;
         });
     }

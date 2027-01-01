@@ -1,5 +1,6 @@
 //! Resident Windows supervisor. The Discord app and each runner have separate jobs.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
+mod desktop;
 mod releases;
 mod runners;
 use nightwire_jobs::Job;
@@ -496,6 +497,14 @@ impl App {
 
 fn execute() -> io::Result<()> {
     let args = env::args_os().collect::<Vec<_>>();
+    if args.len() == 6 && args[1] == "--desktop" {
+        return desktop::serve(
+            PathBuf::from(&args[2]),
+            &args[3].to_string_lossy(),
+            &args[4].to_string_lossy(),
+            &args[5].to_string_lossy(),
+        );
+    }
     if args.len() == 3 && args[1] == "--verify" {
         let temp = tempfile::tempdir()?;
         let app = App {

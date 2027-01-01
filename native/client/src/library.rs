@@ -61,6 +61,27 @@ fn valid(text: &str) -> bool {
 }
 
 impl Library {
+    fn export(&self) -> Value {
+        let folders = self
+            .folders
+            .keys()
+            .map(|s| (s.clone(), false))
+            .collect::<BTreeMap<_, _>>();
+        serde_json::json!({"folders":folders,"members":self.members,"titles":self.titles,"order":self.order})
+    }
+    fn receive(&mut self, body: &Value) -> bool {
+        let Ok(mut next) = serde_json::from_value::<Library>(body.clone()) else {
+            return false;
+        };
+        for (folder, folded) in &mut next.folders {
+            *folded = self.collapsed(folder);
+        }
+        next.default_folded = self.default_folded;
+        next.path = self.path.clone();
+        next.unreadable = self.unreadable;
+        *self = next;
+        true
+    }
     pub fn load(endpoint: &str) -> Self {
         let Ok(root) = config::root() else {
             return Self {
@@ -328,7 +349,92 @@ impl Library {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Shared {
+    revision: Option<u64>,
+    write: Option<u64>,
+    cursor: Option<u64>,
+    poll: Option<u64>,
+}
+
 impl State {
+    fn submit_library(&mut self, rev: u64) {
+        let body =
+            serde_json::json!({"op":"organize","revision":rev,"library":self.library.export()});
+        self.shared.write = Some(self.request(body));
+    }
+    fn subscribe(&mut self) {
+        if self.shared.poll.is_none()
+            && let Some(cursor) = self.shared.cursor
+        {
+            self.shared.poll = Some(
+                self.request(serde_json::json!({"op":"events","after":cursor,"wait_ms":15000})),
+            );
+        }
+    }
+    pub(super) fn synchronize(&mut self, v: &Value) {
+        let Some(rev) = v["revision"].as_u64() else {
+            return;
+        };
+        self.shared.cursor = self.shared.cursor.or_else(|| v["cursor"].as_u64());
+        self.subscribe();
+        if self.shared.write.is_some() || self.shared.revision.is_some_and(|r| r >= rev) {
+            return;
+        }
+        if rev == 0
+            && self.local == Some(self.target.0)
+            && self.library.export() != v["library"]
+            && !self.library.unreadable
+        {
+            self.shared.revision = Some(0);
+            self.submit_library(0);
+        } else if self.library.receive(&v["library"]) {
+            self.shared.revision = Some(rev);
+            self.list_version += 1;
+        }
+    }
+    pub(super) fn shared_reply(&mut self, job: super::Job, result: Option<Value>) {
+        if self.target.0 != job.target.0 {
+            return;
+        }
+        if self.shared.write == Some(job.serial) {
+            self.shared.write = None;
+            if let Some(v) = result {
+                self.shared.revision = None;
+                self.synchronize(&v);
+                if v["status"] == "conflict" {
+                    self.draft().notice =
+                        "Folders changed on another device. Review the list and try again.".into();
+                }
+            } else {
+                self.shared.revision = None;
+                self.draft().notice = "Folder sync unconfirmed. Refreshing the list.".into();
+                self.next_list = std::time::Instant::now();
+            }
+        } else if self.shared.poll == Some(job.serial) {
+            self.shared.poll = None;
+            let Some(v) = result else {
+                self.next_list = std::time::Instant::now() + std::time::Duration::from_secs(1);
+                return;
+            };
+            self.shared.cursor = v["cursor"].as_u64();
+            let mut list = v["reset"] == true;
+            let mut read = list;
+            if let Some(events) = v["events"].as_array() {
+                for e in events {
+                    list |= matches!(field(e, "kind"), "started" | "finished" | "library");
+                    read |= e["id"] == self.target.1;
+                }
+            }
+            if list {
+                self.next_list = std::time::Instant::now();
+            }
+            if read {
+                self.next_read = std::time::Instant::now();
+            }
+            self.subscribe();
+        }
+    }
     pub fn organize(&mut self, edit: Edit<'_>) -> Result<(), &'static str> {
         let target = match &edit {
             Edit::Session { id, folder, .. } => Some((*id, folder.is_some())),
@@ -347,7 +453,18 @@ impl State {
                 return Err("Move the lead session to move its entire branch.");
             }
         }
-        self.library.update(edit, &self.sessions)?;
+        if let Some(rev) = self.shared.revision {
+            let local = matches!(edit, Edit::Toggle(_));
+            if !local && self.shared.write.is_some() {
+                return Err("Saving folders. Try again in a moment.");
+            }
+            self.library.apply(edit, &self.sessions)?;
+            if !local {
+                self.submit_library(rev);
+            }
+        } else {
+            self.library.update(edit, &self.sessions)?;
+        }
         self.list_version += 1;
         Ok(())
     }
@@ -356,6 +473,55 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_layout_migrates_once_and_conflicts_keep_other_clients_edits() {
+        let (mut client, mut rx) = crate::tests::fixture();
+        client.local = Some(0);
+        client
+            .organize(Edit::Session {
+                id: "linked:0",
+                title: "Custom",
+                folder: Some("Home"),
+            })
+            .unwrap();
+        client.organize(Edit::Toggle("Home")).unwrap();
+        let empty =
+            serde_json::json!({"revision":0,"cursor":4,"library":Library::default().export()});
+        client.synchronize(&empty);
+        let poll = rx.try_recv().unwrap();
+        assert_eq!(poll.body["after"], 4);
+        let import = rx.try_recv().unwrap();
+        assert_eq!(import.body["revision"], 0);
+        assert_eq!(import.body["library"]["folders"]["Home"], false);
+        assert_eq!(import.body["library"]["members"]["0"], "Home");
+        let saved =
+            serde_json::json!({"revision":1,"library":import.body["library"],"status":"saved"});
+        client.reply((import, Some(saved.clone())));
+        client.synchronize(&empty);
+        assert!(client.library.collapsed("Home"));
+        assert!(rx.try_recv().is_err());
+        client
+            .organize(Edit::Session {
+                id: "linked:0",
+                title: "Edit",
+                folder: None,
+            })
+            .unwrap();
+        let job = rx.try_recv().unwrap();
+        assert_eq!(job.body["revision"], 1);
+        let mut conflict = saved;
+        conflict["revision"] = 2.into();
+        conflict["status"] = "conflict".into();
+        conflict["library"]["titles"]["0"] = "Other client".into();
+        client.reply((job, Some(conflict)));
+        assert_eq!(client.library.titles["0"], "Other client");
+        client.reply((
+            poll,
+            Some(serde_json::json!({"cursor":8,"events":[{"kind":"library"}]})),
+        ));
+        assert_eq!(rx.try_recv().unwrap().body["after"], 8);
+        assert!(rx.try_recv().is_err());
+    }
     #[test]
     fn placing_sessions_persists_anchors_and_preserves_older_default_names() {
         let tmp = tempfile::tempdir().unwrap();

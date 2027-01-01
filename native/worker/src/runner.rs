@@ -52,6 +52,9 @@ pub fn prepare(
         tid: tid.into(),
         db_path: db_path.into(),
     };
+    if strategy == "desktop" {
+        return atomic(&dir.join("request.json"), &serde_json::to_vec(&header)?);
+    }
     let path = dir.join("mailbox.sqlite");
     fs::File::create_new(&path)?;
     Connection::open(path)?.execute_batch("
@@ -122,6 +125,9 @@ fn send(db: &Connection, input: Input) -> Result<()> {
 pub async fn run(dir: &Path) -> Result<()> {
     let warm = crate::workflow::preboot(dir).await?;
     let h = header(dir)?;
+    if h.strategy == "desktop" {
+        return crate::node::durable::execute(dir, h.tid, h.agent, h.request).await;
+    }
     let (commands, rx) = mpsc::unbounded_channel();
     let (tx, events) = mpsc::unbounded_channel();
     let provider = tokio::spawn(async move {

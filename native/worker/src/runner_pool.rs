@@ -44,7 +44,7 @@ impl Slot {
 static SLOT: Mutex<Option<Slot>> = Mutex::new(None);
 const IDLE: Duration = Duration::from_secs(30);
 
-fn fresh(root: &Path) -> Result<PathBuf> {
+pub(crate) fn fresh(root: &Path) -> Result<PathBuf> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("Random source unavailable"))?;
     let dir = root.join(format!("{:032x}", u128::from_be_bytes(bytes)));
@@ -52,7 +52,7 @@ fn fresh(root: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn signal(control: &Path, dir: &Path) -> Result<()> {
+pub(crate) fn signal(control: &Path, dir: &Path) -> Result<()> {
     let token = control
         .file_name()
         .and_then(|s| s.to_str())
