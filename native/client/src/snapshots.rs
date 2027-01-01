@@ -8,7 +8,7 @@ fn snapshot(
     size: Vec2,
     scale: f32,
     path: &std::path::Path,
-    click: Option<Pos2>,
+    mut click: Option<Pos2>,
     mut ui: impl FnMut(&Context),
 ) {
     let dimensions = [size.x, size.y].map(|v| (v * scale).round() as u32);
@@ -48,6 +48,9 @@ fn snapshot(
             sample_frame(&mut raw, frame);
         }
         let output = ctx.run(raw, &mut ui);
+        if frame == 1 && path.ends_with("images-zoom.png") {
+            click = Some(pictures::first_thumbnail(&output));
+        }
         if frame == 3 {
             std::thread::sleep(Duration::from_millis(130));
         }
@@ -283,12 +286,11 @@ fn render_synthetic_conversations() {
         let click = match name {
             "context-popup" => Some(pos2(546., 58.)),
             "latest" => Some(pos2(120., 136.)),
-            "images-zoom" => Some(pos2(370., 568.)),
             "source" => Some(pos2(915., 44.)),
-            "activity-open" => Some(pos2(450., 311.)),
+            "activity-open" => Some(pos2(450., 268.)),
             "shortcuts" => Some(pos2(260., 559.)),
             "browse" => Some(pos2(35., 43.)),
-            "picker" => Some(pos2(380., 92.)),
+            "picker" => Some(pos2(380., size.y - 125.)),
             "chat" | "blue" | "child" => Some(pos2(243., 232.)),
             _ => None,
         };

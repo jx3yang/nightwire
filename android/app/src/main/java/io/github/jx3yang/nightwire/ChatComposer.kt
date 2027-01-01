@@ -28,9 +28,9 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
         if (compactTray && hasImages()) reviewPhotos() else actions.pickImages()
     }
     private val imageCount = k.text("", 11, k.bg)
-    // Both views live above the transcript. Keep the same draft-scoped choices
-    // when the keyboard leaves only enough space for a toolbar shortcut.
-    val compactMenu = k.action("tune", "Agent, model and effort") { showSettings() }.apply {
+    // When the keyboard leaves no room for a separate row, keep the same
+    // choices within reach beside the attachment button.
+    private val compactMenu = k.action("tune", "Agent, model and effort") { showSettings() }.apply {
         visibility = GONE
     }
     private val stop = k.action("stop", "Stop this turn") { if (stoppable && !busy) actions.stop() }
@@ -38,7 +38,8 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
     private val agentIcon = k.agent("codex")
     private val agentArrow = k.icon("down", k.muted)
     private val provider = k.row()
-    val controls = k.row()
+    private val controls = k.row()
+    val showingAgentSelector get() = fresh && controls.visibility == VISIBLE
     private val model = selector(::chooseModel)
     private val effort = selector(::chooseEffort)
     private val tray = k.row()
@@ -73,6 +74,7 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
         orientation = VERTICAL
         setPadding(k.dp(9), k.dp(4), k.dp(9), k.dp(8))
         addView(lead, MATCH_PARENT, WRAP_CONTENT)
+        addView(controls, MATCH_PARENT, WRAP_CONTENT)
         card.background = k.glass(21)
         card.setPadding(k.dp(5), k.dp(3), k.dp(5), k.dp(3))
         addView(card, MATCH_PARENT, WRAP_CONTENT)
@@ -93,6 +95,7 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
             addView(imageCount, FrameLayout.LayoutParams(k.dp(18), k.dp(18), Gravity.END or Gravity.TOP))
         }
         box.addView(attachments, k.dp(42), k.dp(46))
+        box.addView(compactMenu, k.dp(42), k.dp(46))
         editor.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(value: Editable?) {
                 if (!silent) actions.draftChanged(value?.toString().orEmpty())
@@ -121,7 +124,7 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
             setOnClickListener { chooseAgent() }
         }
         controls.apply {
-            setPadding(k.dp(10), k.dp(7), k.dp(10), k.dp(2))
+            setPadding(0, k.dp(2), 0, k.dp(6))
             addView(provider, LayoutParams(k.dp(48), k.dp(40)).apply { marginEnd = k.dp(4) })
             addView(model, LayoutParams(0, k.dp(40), 1f).apply { marginEnd = k.dp(6) })
             addView(effort, WRAP_CONTENT, k.dp(40))

@@ -72,7 +72,7 @@ Keep using the same Windows account and signing PC. The signing identity is in `
 
 - Open **Home** to check quota countdowns, pace and host resource usage. Open the session drawer to switch between **Folders** and **Latest**. On wide screens, the library stays beside the conversation.
 - Tap the plus on a folder to start there. In **Folders**, long-press and drag a session or folder to reorder it. The row menu also offers rename and move actions. In **Latest**, select **Show in Folders** to change its place. Expand a lead to inspect subagents. Only leads have unread indicators. Viewing the latest messages clears the indicator across paired clients.
-- Choose the model and effort below the chat title. New sessions also let you pick the agent there. If a landscape keyboard leaves very little space, use the sliders button next to **⋯** in the top bar.
+- Choose the model and effort just above the message box. New sessions also let you pick the agent there. If a landscape keyboard leaves very little space, tap the sliders button beside the paperclip.
 - Use the message box at the bottom to send text or pictures, paste an image or share into a draft. Shared items wait for you to press Send. Hardware keyboards use Enter to send and Shift+Enter for a newline.
 - Send a follow-up while a supported turn is working to steer that exact turn. A receipt confirms delivery, without claiming the model acted on it. If delivery is uncertain, check the conversation first. Retrying the unchanged draft reuses its original request ID.
 - Tap the context meter for token and compaction details. Expand tool groups, search loaded history, quote messages or open raw Markdown. Use the conversation menu to switch a linked chat between provider and Discord history.

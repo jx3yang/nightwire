@@ -387,7 +387,7 @@ class ChatViewTest {
         assertTrue(requests.sends.isEmpty())
     }
 
-    @Test fun headerChoicesSurviveKeyboardResizeAndOnlyApplyOnSend() {
+    @Test fun composerChoicesSurviveKeyboardResizeAndOnlyApplyOnSend() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         try {
             val requests = Ledger()
@@ -420,7 +420,7 @@ class ChatViewTest {
         }
     }
 
-    @Test fun settingsRemainAboveTheConversationAndOutOfTheComposer() {
+    @Test fun settingsStayBetweenTheTranscriptAndTheMessageBox() {
         val chat = ChatView(k, Ledger())
         val model = "gpt-6.3-astra"
         catalog.getJSONObject("catalog").getJSONObject("codex").put("default_model", model)
@@ -443,8 +443,10 @@ class ChatViewTest {
                 for (label in fields) {
                     val view = chat.control(label)
                     val r = bounds(view)
-                    assertTrue(label, r.top >= 0 && r.left >= 0 && r.right <= chat.width &&
-                        r.bottom <= history.top && r.height() > 0 && r.width() > 0)
+                    assertTrue("$label $r, transcript $history, editor $editor",
+                        r.top >= history.bottom && r.left >= 0 && r.right <= chat.width &&
+                        r.bottom <= editor.top && editor.top - r.bottom < k.dp(40) &&
+                        r.height() > 0 && r.width() > 0)
                     assertTrue(label, view.isEnabled && view.isClickable)
                 }
                 assertTrue(history.height() > 0 && history.bottom <= editor.top && editor.bottom <= chat.height)
@@ -455,7 +457,7 @@ class ChatViewTest {
             chat.render(catalog, row, page, false, "PC")
             chat.layoutPhone()
             assertFalse(chat.descendants().any { it.contentDescription?.startsWith("Model ·") == true })
-            assertEquals(View.GONE, chat.compactSettings.visibility)
+            assertFalse(chat.descendants().any { it.contentDescription == "Agent, model and effort" })
         }
     }
 
@@ -471,15 +473,14 @@ class ChatViewTest {
         assertEquals("claude", chat.agent())
         assertEquals("claude", changes.last())
         assertEquals(1, chat.descendants().filterIsInstance<ChatEditor>().single().maxLines)
-        assertEquals(View.VISIBLE, chat.compactSettings.visibility)
-        for (label in listOf("Review 1 attached images", "Steer this turn", "Stop this turn")) {
+        for (label in listOf("Review 1 attached images", "Agent, model and effort", "Steer this turn", "Stop this turn")) {
             val control = chat.control(label)
             val area = android.graphics.Rect(0, 0, control.width, control.height)
             chat.offsetDescendantRectToMyCoords(control, area)
             assertTrue(label, area.top >= 0 && area.bottom <= chat.height && area.height() > 0)
         }
         chat.layoutPhone(360, 750)
-        assertEquals(View.GONE, chat.compactSettings.visibility)
+        assertFalse(chat.descendants().any { it.contentDescription == "Agent, model and effort" })
         assertTrue(chat.hasDraft())
         assertEquals(1, chat.draftImages().length())
         assertEquals("new instruction", chat.draftText())

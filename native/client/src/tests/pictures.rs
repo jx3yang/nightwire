@@ -98,6 +98,23 @@ fn file_drop_targets_the_open_composer_and_does_not_send_or_cross_a_modal() -> a
     Ok(())
 }
 
+// Locate the actual attachment tray, which moves with the editor and controls.
+pub(super) fn first_thumbnail(output: &FullOutput) -> Pos2 {
+    output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            epaint::Shape::Rect(r)
+                if (r.rect.size() - vec2(79., 59.)).length() < 1.
+                    && s.clip_rect.contains(r.rect.center()) =>
+            {
+                Some(r.rect.center())
+            }
+            _ => None,
+        })
+        .expect("no visible draft thumbnail")
+}
+
 #[test]
 fn preview_fits_the_whole_picture_then_zooms_on_click() {
     let (mut s, _) = fixture();
@@ -115,8 +132,7 @@ fn preview_fits_the_whole_picture_then_zooms_on_click() {
         )
     };
     frame(vec![]);
-    frame(vec![]);
-    let at = pos2(370., 568.);
+    let at = first_thumbnail(&frame(vec![]));
     frame(pointer(at, true));
     frame(pointer(at, false));
     let start = Instant::now();

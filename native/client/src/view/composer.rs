@@ -100,9 +100,9 @@ pub(super) fn submit_key(ui: &Ui, id: Id) -> bool {
     enter && !suppress && !Popup::is_any_open(ui.ctx())
 }
 
-// Agent selection only applies to a new session. On an existing chat the
-// provider mark lines up with the sidebar toggle and the model with the title.
-pub(super) fn settings_bar(ui: &mut Ui, bounds: Rect, s: &mut State, t: &Theme) {
+// This row belongs to the composer so it follows a growing draft and stays
+// below the activity line, even when the transcript is wider than the editor.
+fn settings_bar(ui: &mut Ui, bounds: Rect, s: &mut State, t: &Theme) {
     let mut bar = ui.new_child(
         UiBuilder::new()
             .id_salt("chat settings")
@@ -141,6 +141,7 @@ pub(super) fn settings_bar(ui: &mut Ui, bounds: Rect, s: &mut State, t: &Theme) 
 }
 
 const MIN_HEIGHT: f32 = 90.;
+const SETTINGS: f32 = 43.;
 const TRAY: f32 = 75.;
 const FOOTER: f32 = 30.;
 
@@ -156,15 +157,20 @@ pub(super) fn height(ui: &Ui, s: &State, size: Vec2) -> f32 {
     if s.is_child() {
         return 58.;
     }
+    let settings = if s.archive() || s.row().is_none() {
+        0.
+    } else {
+        SETTINGS
+    };
     let Some(d) = s
         .drafts
         .get(&s.target)
         .filter(|d| !d.text.is_empty() || !d.images.is_empty())
     else {
-        return MIN_HEIGHT;
+        return settings + MIN_HEIGHT;
     };
     let width = size.x.min(908.) - 27. - action_space(s);
-    let max_height = (size.y * 0.42).clamp(MIN_HEIGHT, 280.);
+    let max_height = ((size.y - settings) * 0.42).clamp(MIN_HEIGHT, 280.);
     // Match the editor's wrap width. A short draft keeps the composer compact.
     let text_height = ui.fonts_mut(|f| {
         f.layout(d.text.clone(), FontId::proportional(15.5), TEXT, width)
@@ -172,11 +178,11 @@ pub(super) fn height(ui: &Ui, s: &State, size: Vec2) -> f32 {
             .y
     });
     let pictures = if d.images.is_empty() { 0. } else { TRAY };
-    (text_height + FOOTER + 28.).clamp(MIN_HEIGHT, max_height) + pictures
+    settings + (text_height + FOOTER + 28.).clamp(MIN_HEIGHT, max_height) + pictures
 }
 
 pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
-    let full = ui.max_rect().shrink2(vec2(3., 0.));
+    let mut full = ui.max_rect().shrink2(vec2(3., 0.));
     if s.is_child() {
         let rect = full.shrink2(vec2(0., 8.));
         t.paint(ui.painter(), rect, "lead", 14.);
@@ -204,6 +210,11 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
     }
     if s.row().is_none() {
         return;
+    }
+    if !s.archive() {
+        let row = Rect::from_min_size(full.min, vec2(full.width(), SETTINGS - 8.));
+        settings_bar(ui, row, s, t);
+        full.min.y += SETTINGS;
     }
     let edit_id = Id::new(("edit", &s.target));
     let writing = s.draft().writing;

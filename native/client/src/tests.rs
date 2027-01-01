@@ -1106,25 +1106,28 @@ fn work_strip_and_tool_dropdown_are_interactive_without_mutating_history() {
 fn persistent_and_model_fit_at_minimum_width() {
     let (mut s, _) = fixture();
     activity_fixture(&mut s);
+    s.draft().text = "An unsent follow-up".into();
     let ctx = Context::default();
     let mut desktop = view::Desktop::new(&ctx);
     for size in [vec2(420., 460.), vec2(690., 510.), vec2(1050., 780.)] {
         painted(&ctx, &mut desktop, &mut s, size, vec![]);
         let labels = painted(&ctx, &mut desktop, &mut s, size, vec![]);
+        let activity = point(&labels, "Running a command").y;
+        let editor = point(&labels, "An unsent follow-up").y;
         for label in ["persistent", "gpt-6.3-astra"] {
             let matches: Vec<_> = labels.iter().filter(|(t, _, _)| t == label).collect();
             assert_eq!(matches.len(), 1, "{label} at {size:?}");
             let (_, at, elided) = matches[0];
             assert!(
-                !elided && at.y < 115. && at.x < size.x,
-                "{label} clipped or outside the header at {size:?}"
+                !elided && at.x < size.x && activity < at.y && at.y < editor && editor - at.y < 76.,
+                "{label} at {at:?} must fit between activity {activity} and draft {editor} at {size:?}"
             );
         }
     }
 }
 
 #[test]
-fn top_selectors_open_above_the_transcript_and_preserve_the_draft() {
+fn composer_selectors_open_upward_and_preserve_the_draft() {
     for size in [vec2(420., 460.), vec2(1060., 720.)] {
         let (mut s, mut rx) = fixture();
         s.catalog["codex"]["defaults"] = json!({"gpt-6.2": "low"});
@@ -1137,19 +1140,21 @@ fn top_selectors_open_above_the_transcript_and_preserve_the_draft() {
         for (control, item) in [("gpt-6.3-astra", "gpt-6.2"), ("low", "medium")] {
             let labels = paint(vec![]);
             let at = point(&labels, control);
-            assert!(at.y < 115.);
+            assert!((size.y - 150.0..size.y - 90.0).contains(&at.y));
             paint(pointer(at, true));
             paint(pointer(at, false));
             let menu = paint(vec![]);
             let option = point(&menu, item);
-            assert!(option.y > at.y && option.y < size.y - 90. && option.x < size.x);
+            assert!(option.y > 0. && option.y < at.y && option.x < size.x);
             paint(pointer(option, true));
             paint(pointer(option, false));
         }
         let labels = paint(vec![]);
-        assert!(point(&labels, "Keep this draft").y > size.y - 90.);
-        assert!(point(&labels, "gpt-6.2").y < 115.);
-        assert!(point(&labels, "medium").y < 115.);
+        let editor = point(&labels, "Keep this draft").y;
+        assert!(editor > size.y - 90.);
+        for label in ["gpt-6.2", "medium"] {
+            assert!((editor - 76.0..editor - 30.0).contains(&point(&labels, label).y));
+        }
         assert_eq!(s.draft().text, "Keep this draft");
         assert!(rx.try_recv().is_err());
     }

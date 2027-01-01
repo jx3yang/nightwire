@@ -84,7 +84,6 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
             }, chatWeight())
             addView(start)
             addView(settings)
-            addView(chat.compactSettings)
             addView(options)
         }
         content.addView(toolbar, MATCH_PARENT, WRAP_CONTENT)
@@ -123,12 +122,10 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
             menuSlot.visibility = if (wide) GONE else VISIBLE
             showLibrary(drawer && !wide, false)
         }
-        // Show the agent once, even when the keyboard collapses a new chat's
-        // selectors into the toolbar. Reflow the title in the same frame.
-        val previous = chat.compactSettings.visibility
+        // Keep the agent visible when the keyboard collapses the selector row.
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         val icon = if (shownView === chat && !chat.showingAgentSelector) VISIBLE else GONE
-        if (previous != chat.compactSettings.visibility || icon != avatar.visibility) {
+        if (icon != avatar.visibility) {
             avatar.visibility = icon
             super.onMeasure(widthMeasureSpec, heightMeasureSpec)
         }
@@ -233,7 +230,6 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
         start.visibility = if (!isChat && host.online) VISIBLE else GONE
         subtitle.text = status
         if (selected == null) {
-            chat.compactSettings.visibility = GONE
             mount(dashboard)
             mainTitle.text = "Home"
             if (homeRecord !== host.home || homeNotice != host.homeError || homeRecord == null) {

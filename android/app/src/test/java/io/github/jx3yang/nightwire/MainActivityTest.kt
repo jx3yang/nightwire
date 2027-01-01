@@ -165,7 +165,7 @@ class MainActivityTest {
         val sheet = ShadowDialog.getLatestDialog() as ChatSheet
         val choice = sheet.body.walk().filterIsInstance<TextView>().first { it.text == "Claude" }
         assertTrue((choice.parent as View).performClick())
-        val toolbar = s.chat.compactSettings.parent as View
+        val toolbar = s.walk().first { it.contentDescription == "Conversation actions" }.parent as View
         for (height in listOf(1688, 360, 1688)) {
             val compact = height == 360
             s.resize(if (compact) 1240 else 780, height)
@@ -175,17 +175,18 @@ class MainActivityTest {
         assertFalse(a.log.any { it.chatString("op") in setOf("send", "steer") })
     }
 
-    @Test fun shortKeyboardLayoutPutsSettingsInTheTopToolbar() = withClient { a, s ->
-        val shortcut = s.chat.compactSettings
-        assertEquals(View.GONE, shortcut.visibility)
+    @Test fun shortKeyboardLayoutKeepsSettingsBesideTheEditor() = withClient { a, s ->
+        assertFalse(s.walk().any { it.contentDescription == "Agent, model and effort" })
         s.chat.insertText("Keep this draft")
         s.resize(1240, 360)
+        val shortcut = s.chat.walk().single { it.contentDescription == "Agent, model and effort" }
         val bounds = android.graphics.Rect(0, 0, shortcut.width, shortcut.height)
         s.offsetDescendantRectToMyCoords(shortcut, bounds)
-        val chatTop = android.graphics.Rect(0, 0, s.chat.width, s.chat.height)
-        s.offsetDescendantRectToMyCoords(s.chat, chatTop)
-        assertTrue("shortcut $bounds, chat $chatTop", bounds.width() > 0 && bounds.height() > 0 &&
-            bounds.top >= 0 && bounds.bottom <= chatTop.top && bounds.right <= s.width)
+        val field = s.chat.walk().filterIsInstance<ChatEditor>().single()
+        val editor = android.graphics.Rect(0, 0, field.width, field.height)
+        s.offsetDescendantRectToMyCoords(field, editor)
+        assertTrue("shortcut $bounds, editor $editor", bounds.width() > 0 && bounds.height() > 0 &&
+            bounds.right <= editor.left && editor.centerY() in bounds.top..bounds.bottom && bounds.bottom <= s.height)
         s.click("Agent, model and effort")
         val sheet = ShadowDialog.getLatestDialog() as ChatSheet
         val entries = sheet.body.walk().filterIsInstance<TextView>().map { it.text.toString() }.toList()
