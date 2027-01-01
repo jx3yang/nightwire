@@ -711,6 +711,9 @@ impl Tree {
                 } else {
                     field(item, "state")
                 });
+                let limited = state == "Failed"
+                    && (item["limit_reset"].is_u64()
+                        || (active && s.history.autoresume["due"].is_u64()));
                 guides(ui.painter(), area, info, t.accent.gamma_multiply(0.57));
                 area.min.x += info.depth.min(5) as f32 * 16.;
                 let area = area.shrink2(vec2(0., 2.));
@@ -859,10 +862,17 @@ impl Tree {
                     &format!(
                         "{}  ·  {}",
                         agent_name(agent),
-                        if draft { "Draft" } else { state }
+                        if limited {
+                            "5h limit"
+                        } else if draft {
+                            "Draft"
+                        } else {
+                            state
+                        }
                     ),
                     12.,
                     match state {
+                        _ if limited => Color32::from_rgb(244, 184, 124),
                         _ if draft => t.accent,
                         "Working" => LIVE,
                         "Failed" => Color32::LIGHT_RED,

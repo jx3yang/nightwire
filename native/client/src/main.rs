@@ -910,6 +910,13 @@ struct Client {
 }
 mod platform;
 fn main() -> anyhow::Result<()> {
+    // Keep the release launcher and every content-addressed reload on one taskbar pin.
+    // Match System.AppUserModel.ID on the Windows shortcuts before creating any UI.
+    unsafe {
+        windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(windows_sys::w!(
+            "Nightwire.Desktop.Client"
+        ));
+    }
     let ctx = Context::default();
     let recent = std::env::args().any(|a| a == "--recent");
     let incoming = update::incoming()?;

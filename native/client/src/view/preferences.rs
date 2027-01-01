@@ -108,6 +108,16 @@ impl Desktop {
                 // The modal remembers its last size, which can be just a spinner
                 // while pairing. Give each page the window's actual height again.
                 ui.set_max_height((ctx.content_rect().height() - 62.).max(160.));
+                if s.voice.panel.is_some() {
+                    ui.horizontal(|ui| {
+                        if tool(ui, Icon::Back, "Back to settings", MUTED).clicked() {
+                            s.voice.close_panel();
+                        }
+                        ui.heading("Microphone");
+                    });
+                    s.voice.show_panel(ui);
+                    return;
+                }
                 if local && s.phone.is_some() {
                     ui.horizontal(|ui| {
                         if tool(ui, Icon::Back, "Back to settings", MUTED).clicked() {
@@ -125,6 +135,9 @@ impl Desktop {
                 }
                 ui.horizontal(|ui| {
                     ui.heading("Settings and shortcuts");
+                    if ui.button("Microphone").clicked() {
+                        s.voice.open_panel();
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if tool(ui, Icon::Close, "Close", MUTED).clicked() {
                             self.settings_open = false;

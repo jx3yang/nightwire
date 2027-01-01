@@ -347,14 +347,22 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
             if show_send { 44. } else { 0. },
             "Stop desktop turn",
         );
-    let enabled =
-        !dictating && !writing && s.can_send() && s.draft().has_content() && s.draft().loading == 0;
+    let enabled = !writing
+        && s.can_send()
+        && s.draft().loading == 0
+        && if dictating {
+            s.voice.can_submit()
+        } else {
+            s.draft().has_content()
+        };
     if show_send {
         send |= action(
             false,
             enabled,
             0.,
-            if steering {
+            if dictating {
+                "Finish dictation and send"
+            } else if steering {
                 "Steer current turn   Enter"
             } else {
                 "Send   Enter"
@@ -399,18 +407,19 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
         let title = if dictating {
             "Finish dictation"
         } else {
-            "Dictate locally · Hold F8"
+            "Click to toggle · Hold mic or F8 to dictate"
         };
         hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, title));
-        if hit
-            .on_hover_text(title)
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .clicked()
-        {
-            s.dictate(ui.ctx(), false);
-        }
+        s.mic_button(&hit);
+        hit.on_hover_text(title)
+            .on_hover_cursor(CursorIcon::PointingHand);
     }
-    if stop || (send && enabled) {
+    if stop {
+        s.voice.cancel();
+        s.write(true);
+    } else if send && enabled && dictating {
+        s.voice.submit();
+    } else if send && enabled {
         s.write(stop);
         // The timeline has already painted this frame. Show the local echo
         // immediately, even when the host hasn't replied yet.

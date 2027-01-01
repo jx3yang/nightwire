@@ -3488,7 +3488,7 @@ dependencies = [
 [[package]]
 name = "speech"
 version = "0.1.0"
-source = "git+https://github.com/jx3yang/speech?rev=95f247c8f991081e1fed934b986071bb084b13cc#95f247c8f991081e1fed934b986071bb084b13cc"
+source = "git+https://github.com/jx3yang/speech?rev=4f106b42b751d1b698e00b0a18f95c7d6d156743#4f106b42b751d1b698e00b0a18f95c7d6d156743"
 dependencies = [
  "serde_json",
  "windows",

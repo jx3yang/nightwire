@@ -1,6 +1,7 @@
 use crate::{State, Target};
 use egui::{Context, Key, Modifiers};
 use speech::mic::{Event, Mic};
+mod panel;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -11,11 +12,15 @@ pub struct Voice {
     mic: Option<Mic>,
     hints: Arc<Mutex<Vec<String>>>,
     turn: Option<Turn>,
+    selected: Option<Option<String>>,
+    pub panel: Option<panel::Panel>,
 }
 
 struct Turn {
     target: Target,
     held: bool,
+    pressed_at: Option<f64>,
+    send: bool,
     finishing: bool,
     preview: String,
     level: f32,
@@ -33,6 +38,28 @@ fn append(draft: &mut String, words: &str) {
 }
 
 impl Voice {
+    fn start_mic(&mut self, home: std::path::PathBuf) -> &mut Mic {
+        let selected = self.device().clone();
+        let shared = self.hints.clone();
+        self.mic.get_or_insert_with(|| {
+            let client = Mutex::new(speech::Client::new(home));
+            Mic::new_on(selected, move |wav| {
+                let req = if wav.is_empty() {
+                    serde_json::json!({"op":"load"})
+                } else {
+                    serde_json::json!({"op":"hear","hints":*shared.lock().unwrap()})
+                };
+                let response = client.lock().unwrap().ask(&req, &wav).map_err(|_| {
+                    "Local speech engine unavailable. Check Speech setup.".to_owned()
+                })?;
+                if response["ok"] != true {
+                    return Err("Local transcription failed. Try again.".into());
+                }
+                Ok(response["text"].as_str().unwrap_or_default().to_owned())
+            })
+        })
+    }
+
     pub fn active(&self) -> bool {
         self.turn.is_some()
     }
@@ -47,16 +74,38 @@ impl Voice {
     }
     pub fn status(&self) -> Option<&'static str> {
         self.turn.as_ref().map(|t| {
-            if t.finishing {
+            if t.send {
+                "Transcribing before sending…   Esc to cancel"
+            } else if t.finishing {
                 "Transcribing…   Esc to cancel"
             } else if t.held {
                 "Listening…   Release F8 to finish   ·   Esc to cancel"
+            } else if t.pressed_at.is_some() {
+                "Listening…   Release to finish   ·   Esc to cancel"
             } else {
                 "Listening…   Click the mic to finish   ·   Esc to cancel"
             }
         })
     }
-    fn cancel(&mut self) {
+    fn pointer_released(&mut self, now: f64, dragged: bool) {
+        if let Some(start) = self.turn.as_mut().and_then(|t| t.pressed_at.take())
+            && (dragged || now - start >= 0.30)
+        {
+            self.finish();
+        }
+    }
+    pub fn can_submit(&self) -> bool {
+        self.turn
+            .as_ref()
+            .is_some_and(|t| !t.send && !t.held && t.pressed_at.is_none())
+    }
+    pub fn submit(&mut self) {
+        if let Some(turn) = &mut self.turn {
+            turn.send = true;
+            self.finish();
+        }
+    }
+    pub fn cancel(&mut self) {
         if let Some(m) = &mut self.mic {
             m.cancel();
         }
@@ -75,6 +124,26 @@ impl Voice {
 }
 
 impl State {
+    pub fn mic_button(&mut self, hit: &egui::Response) {
+        let ctx = &hit.ctx;
+        let (pressed, released, now) = ctx.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_released(),
+                i.time,
+            )
+        });
+        if pressed && hit.is_pointer_button_down_on() {
+            let starting = !self.voice.active();
+            self.dictate(ctx, false);
+            if starting && let Some(turn) = &mut self.voice.turn {
+                turn.pressed_at = Some(now);
+            }
+        } else if hit.clicked() && (pressed || !released) {
+            // Same-frame tap or keyboard activation. A normal release was handled above.
+            self.dictate(ctx, false);
+        }
+    }
     pub fn dictate(&mut self, ctx: &Context, held: bool) {
         if self.voice.active() {
             self.voice.finish();
@@ -100,27 +169,12 @@ impl State {
         }
         let shared = self.voice.hints.clone();
         *shared.lock().unwrap() = hints;
-        let mic = self.voice.mic.get_or_insert_with(|| {
-            let client = Mutex::new(speech::Client::new(home));
-            Mic::new(move |wav| {
-                let req = if wav.is_empty() {
-                    serde_json::json!({"op":"load"})
-                } else {
-                    serde_json::json!({"op":"hear","hints":*shared.lock().unwrap()})
-                };
-                let response = client.lock().unwrap().ask(&req, &wav).map_err(|_| {
-                    "Local speech engine unavailable. Check Speech setup.".to_owned()
-                })?;
-                if response["ok"] != true {
-                    return Err("Local transcription failed. Try again.".into());
-                }
-                Ok(response["text"].as_str().unwrap_or_default().to_owned())
-            })
-        });
-        mic.start();
+        self.voice.start_mic(home).start();
         self.voice.turn = Some(Turn {
             target: self.target.clone(),
             held,
+            pressed_at: None,
+            send: false,
             finishing: false,
             preview: String::new(),
             level: 0.,
@@ -143,9 +197,13 @@ impl State {
             Event::Level(level) => turn.level = level,
             Event::Thinking => turn.finishing = true,
             Event::Final(words) => {
+                let send = turn.send;
                 self.voice.turn = None;
                 append(&mut self.draft().text, &words);
                 self.focus_editor = true;
+                if send && !words.trim().is_empty() && self.draft().text.trim() != "/clear" {
+                    self.write(false);
+                }
             }
             Event::Cancelled => self.voice.turn = None,
             Event::Error(message) => {
@@ -194,6 +252,11 @@ impl State {
         if self.voice.turn.as_ref().is_some_and(|t| t.held) && !ctx.input(|i| i.key_down(Key::F8)) {
             self.voice.finish();
         }
+        if let Some((time, dragged)) = ctx.input(|i| {
+            (!i.pointer.primary_down()).then(|| (i.time, i.pointer.is_decidedly_dragging()))
+        }) {
+            self.voice.pointer_released(time, dragged);
+        }
         while let Some(event) = self.voice.mic.as_mut().and_then(Mic::poll) {
             self.speech_event(event);
         }
@@ -209,9 +272,43 @@ mod tests {
         Turn {
             target,
             held: false,
+            pressed_at: Some(1.0),
+            send: false,
             finishing: false,
             preview: String::new(),
             level: 0.,
+        }
+    }
+    #[test]
+    fn send_waits_for_final_and_never_submits_a_partial_or_empty_result() {
+        for words in ["", "final words"] {
+            let (mut state, mut jobs) = crate::tests::fixture();
+            state.draft().text = "Draft".into();
+            state.voice.turn = Some(turn(state.target.clone()));
+            state.voice.pointer_released(1.1, false);
+            assert!(state.voice.can_submit());
+            state.speech_event(Event::Preview("partial".into()));
+            state.voice.submit();
+            assert!(!state.voice.can_submit());
+            assert!(jobs.try_recv().is_err());
+            state.speech_event(Event::Final(words.into()));
+            state.speech_event(Event::Final("late".into()));
+            if !words.is_empty() {
+                assert_eq!(jobs.try_recv().unwrap().body["prompt"], "Draft final words");
+            }
+            assert!(jobs.try_recv().is_err());
+        }
+    }
+    #[test]
+    fn hold_finishes_but_tap_latches_until_next_press() {
+        let (mut state, _) = crate::tests::fixture();
+        for (duration, dragged, finished) in
+            [(0.1, false, false), (0.6, false, true), (0.1, true, true)]
+        {
+            state.voice.turn = Some(turn(state.target.clone()));
+            state.voice.pointer_released(1.0 + duration, dragged);
+            state.voice.pointer_released(4., false);
+            assert_eq!(state.voice.turn.as_ref().unwrap().finishing, finished);
         }
     }
     #[test]

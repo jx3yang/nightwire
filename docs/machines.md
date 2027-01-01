@@ -16,9 +16,24 @@ Each host has one endpoint. The standalone host can start Codex, Claude or Koji 
 
 *The screenshot uses synthetic sessions and example measurements.*
 
+## Keep one Windows taskbar icon
+
+Use `native\target\release\nightwire-client.exe` for your Nightwire shortcut.
+If a reload opens a second taskbar icon, run `.\scripts\repair-taskbar.ps1`
+from this checkout and reload with **Ctrl+Shift+R**. The script tags existing
+Nightwire shortcuts for this checkout with the same app ID as the versioned
+client. It leaves their targets and your pin order intact.
+
 ## Dictate on Windows
 
-Click the microphone to start and click again to finish, or hold **F8** while speaking.
+In **Settings → Microphone**, choose an input for this PC or follow the Windows
+communications default. Use **Test microphone** to check levels and sample words,
+then **Finish test**. The sample stays out of your drafts and chats.
+
+Click the microphone to start and click again to finish. During hands-free
+dictation, click Send to finish and send the final transcript in one step.
+For push-to-talk, hold
+the microphone for at least 0.3 seconds or hold **F8**, then release to finish.
 **Esc** cancels. The preview changes as you speak. The final words are appended to
 your draft. Review them and press Enter to send or steer.
 

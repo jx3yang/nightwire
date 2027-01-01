@@ -672,9 +672,9 @@ impl Node {
         {
             let db = self.db.lock().unwrap();
             let mut q = db.prepare(
-                "SELECT id,name,agent,state,model,effort,updated FROM sessions LEFT JOIN preferences USING(id) WHERE cwd=? AND id NOT LIKE 'linked:%' AND id NOT LIKE 'external-%' ORDER BY updated DESC",
+                "SELECT id,name,agent,state,model,effort,updated,coalesce(q.due,f.reset) FROM sessions LEFT JOIN preferences USING(id) LEFT JOIN mesh_quota q USING(id) LEFT JOIN mesh_limit_failure f USING(id) WHERE cwd=? AND id NOT LIKE 'linked:%' AND id NOT LIKE 'external-%' ORDER BY updated DESC",
             )?;
-            for row in q.query_map([cwd],|r|Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"agent":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?,"model":r.get::<_,Option<String>>(4)?,"effort":r.get::<_,Option<String>>(5)?,"activity_ms":r.get::<_,Option<i64>>(6)?.unwrap_or_default()*1000})))?{sessions.push(row?);}
+            for row in q.query_map([cwd],|r|Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"agent":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?,"model":r.get::<_,Option<String>>(4)?,"effort":r.get::<_,Option<String>>(5)?,"limit_reset":r.get::<_,Option<i64>>(7)?,"activity_ms":r.get::<_,Option<i64>>(6)?.unwrap_or_default()*1000})))?{sessions.push(row?);}
         }
         sessions.extend(linked);
         lineage::append(

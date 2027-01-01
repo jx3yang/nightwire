@@ -249,7 +249,21 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
                     session.isChild() -> "Subagent"
                     else -> k.agentName(agent)
                 }
-                subtitle.text = "$detail  ·  $name"
+                val policy = host.page.optJSONObject("autoresume")
+                val enabled = policy?.optBoolean("enabled") == true
+                val due = if (enabled) policy?.optLong("due") ?: 0L else 0L
+                val failed = host.page.chatString("state").ifBlank { session.chatString("state") } == "Failed"
+                val reset = if (due > 0) due else session.optLong("limit_reset")
+                val hint = when {
+                    failed && reset in 1L..253402300799L -> {
+                        val time = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+                            .withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochSecond(reset))
+                        if (due > 0) "5h limit · Auto-resume $time" else "5h limit · Reset $time"
+                    }
+                    enabled -> "Auto-resume on"
+                    else -> ""
+                }
+                subtitle.text = if (hint.isEmpty()) "$detail  ·  $name" else "$hint  ·  $detail  ·  $name"
             }
             mount(chat)
             chat.render(list ?: JSONObject(), session, host.page, busy || !host.ready || row == null,

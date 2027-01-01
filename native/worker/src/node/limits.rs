@@ -9,6 +9,11 @@ use std::{
 };
 
 pub(super) const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS mesh_limit_failure(id TEXT PRIMARY KEY, reset INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS clear_limit_failure AFTER UPDATE OF state,sid ON sessions
+WHEN NEW.state!='Failed' OR NEW.sid IS NOT OLD.sid BEGIN
+    DELETE FROM mesh_limit_failure WHERE id=NEW.id;
+END;
 CREATE TABLE IF NOT EXISTS mesh_quota(
     id TEXT PRIMARY KEY, sid TEXT, due INTEGER, failed_at INTEGER, request TEXT
 );
@@ -409,6 +414,12 @@ pub(super) fn arm(db: &Connection, id: &str, reset: u64, now: i64) -> Result<boo
     if due <= now || due.abs_diff(now) > quota::MAX_WINDOW {
         return Ok(false);
     }
+    // Keep the provider's reason independently of the user's retry preference.
+    db.execute(
+        "INSERT OR REPLACE INTO mesh_limit_failure(id,reset)
+        SELECT id,?2 FROM sessions WHERE id=?1 AND state='Failed'",
+        params![id, due],
+    )?;
     Ok(db.execute(
         "UPDATE mesh_quota SET sid=s.sid,due=?2,failed_at=s.updated,request=?3 FROM sessions s
         WHERE mesh_quota.id=?1 AND s.id=?1 AND s.sid IS NOT NULL AND s.state='Failed'
@@ -632,6 +643,12 @@ mod tests {
             at: 100,
         };
         db.execute("INSERT INTO sessions(id,sid,agent,state,updated) VALUES('only','sid','claude','Failed',100)",[])?;
+        assert!(!arm(&db, "only", 200, 100)?);
+        assert_eq!(
+            db.query_row("SELECT reset FROM mesh_limit_failure", [], |r| r
+                .get::<_, i64>(0))?,
+            200
+        );
         assert_eq!(enable_failed(&db, &r, 200)?, 1);
         assert!(ready(&db, 199)?.is_empty());
         let once = ready(&db, 200)?;
@@ -639,6 +656,11 @@ mod tests {
         assert_eq!(enable_failed(&db, &r, 200)?, 1);
         assert_eq!(ready(&db, 200)?, once);
         db.execute("UPDATE sessions SET state='Running'", [])?;
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM mesh_limit_failure", [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
         db.execute("UPDATE sessions SET state='Failed'", [])?;
         assert!(ready(&db, 200)?.is_empty());
         r.at = 101;

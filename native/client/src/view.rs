@@ -13,6 +13,35 @@ mod tree;
 mod widgets;
 use widgets::*;
 pub const AGENT: usize = 13;
+fn failed_label(row: &Value, policy: &Value) -> String {
+    let due = policy["due"].as_u64().filter(|_| policy["enabled"] == true);
+    let Some(at) = due.or_else(|| row["limit_reset"].as_u64()) else {
+        return "Failed — reason unavailable".into();
+    };
+    let time = crate::local_time::stamp(&serde_json::json!({"unix":at}));
+    let action = if due.is_some() {
+        "Auto-resume"
+    } else {
+        "reset"
+    };
+    format!("5h limit — {action} {time}")
+}
+
+#[test]
+fn only_confirmed_limits_show_a_reset_and_only_armed_ones_promise_resume() {
+    use serde_json::json;
+    assert_eq!(
+        failed_label(&json!({}), &json!({"enabled":true})),
+        "Failed — reason unavailable"
+    );
+    assert!(
+        failed_label(&json!({"limit_reset":1800000000}), &Value::Null).contains("5h limit — reset")
+    );
+    assert!(
+        failed_label(&Value::Null, &json!({"enabled":true,"due":1800000000}))
+            .contains("Auto-resume")
+    );
+}
 pub const MODEL: usize = 14;
 pub const EFFORT: usize = 15;
 const TEXT: Color32 = Color32::from_rgb(228, 232, 239);
@@ -470,7 +499,16 @@ impl Desktop {
             }
             label(&p, line, label_text, 20., TEXT);
             let state = tree::short_state(s.status());
-            let text = format!("{}   ·   {}", s.settings.label(AGENT), state);
+            let policy = &s.history.autoresume;
+            let mut detail = if state == "Failed" {
+                failed_label(s.row().unwrap_or(&Value::Null), policy)
+            } else {
+                state.to_owned()
+            };
+            if policy["enabled"] == true && !(state == "Failed" && policy["due"].is_u64()) {
+                detail.push_str("   •   Auto-resume on");
+            }
+            let text = format!("{}   ·   {detail}", s.settings.label(AGENT));
             p.circle_filled(
                 r.left_bottom() + vec2(4., -11.),
                 3.,
@@ -779,6 +817,9 @@ impl Desktop {
             if !self.settings_open {
                 self.updates.error = None;
             }
+        }
+        if !self.settings_open || self.closing {
+            s.voice.close_panel();
         }
         if !self.settings_open || self.closing || s.local != Some(s.target.0) {
             s.close_phone();
