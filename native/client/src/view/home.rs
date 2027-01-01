@@ -1,6 +1,7 @@
 //! Read-only, host-scoped overview. No timeline or composer is drawn on Home.
 use super::*;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::fmt::Write;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn age(at: &Value, now: u64) -> String {
     let Some(t) = at.as_u64().filter(|t| *t > 0 && *t <= now) else {
@@ -55,6 +56,94 @@ fn current(data: &Value, now: u64) -> Vec<&Value> {
         .take(2)
         .collect()
 }
+
+// Use the reset instant, independently of the age of the quota sample.
+// Round up to minutes and switch to seconds in the final minute.
+fn countdown(reset: u64, clock: Duration) -> Option<(String, Duration)> {
+    let left = Duration::from_secs(reset).checked_sub(clock)?;
+    if left.is_zero() {
+        return None;
+    }
+    let seconds = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+    let minutes = seconds.div_ceil(60);
+    let label = if seconds < 60 {
+        format!("{seconds}s")
+    } else {
+        let mut label = String::with_capacity(12);
+        for (n, unit) in [
+            (minutes / 1440, 'd'),
+            (minutes / 60 % 24, 'h'),
+            (minutes % 60, 'm'),
+        ] {
+            if n == 0 {
+                continue;
+            }
+            if !label.is_empty() {
+                label.push(' ');
+            }
+            write!(label, "{n}{unit}").unwrap();
+        }
+        label
+    };
+    let next = if seconds <= 60 {
+        seconds - 1
+    } else {
+        (minutes - 1) * 60
+    };
+    Some((label, left - Duration::from_secs(next)))
+}
+
+fn reset_line(p: &Painter, at: Pos2, width: f32, reset: u64, clock: Duration) {
+    let Some((label, next)) = countdown(reset, clock) else {
+        return;
+    };
+    if !p.ctx().input(|i| i.viewport().minimized == Some(true)) {
+        p.ctx().request_repaint_after(next);
+    }
+    let relative = p.text(
+        at,
+        Align2::LEFT_CENTER,
+        format!("Resets in {label}"),
+        FontId::proportional(12.),
+        TEXT,
+    );
+    let date = crate::local_time::stamp(&serde_json::json!({"unix":reset}));
+    let date = p.layout_no_wrap(date, FontId::proportional(12.), MUTED);
+    let size = date.size();
+    let offset = if relative.width() + size.x + 10. <= width {
+        vec2(width - size.x, 0.)
+    } else {
+        vec2(0., 16.)
+    };
+    p.galley(at + offset - vec2(0., size.y * 0.5), date, MUTED);
+}
+
+#[test]
+fn local_countdown_schedules_only_the_next_visible_change() {
+    let at = Duration::from_millis(500_250);
+    for (seconds, label, millis) in [
+        (1, "1s", 750),
+        (59, "59s", 750),
+        (60, "1m", 750),
+        (61, "2m", 750),
+        (120, "2m", 59_750),
+        (3600, "1h", 59_750),
+        (3900, "1h 5m", 59_750),
+        (86400, "1d", 59_750),
+        (86460, "1d 1m", 59_750),
+        (6 * 86400 + 16 * 3600 + 32 * 60, "6d 16h 32m", 59_750),
+    ] {
+        let (text, delay) = countdown(500 + seconds, at).unwrap();
+        assert_eq!(text, label);
+        assert_eq!(delay, Duration::from_millis(millis));
+        assert_ne!(
+            countdown(500 + seconds, at + delay).map(|(s, _)| s),
+            Some(text)
+        );
+    }
+    assert_eq!(countdown(500, Duration::from_secs(500)), None);
+    assert_eq!(countdown(495, at), None);
+}
 #[test]
 fn stale_reset_and_invalid_percentages_are_not_shown() {
     let data = serde_json::json!({"windows":[
@@ -63,7 +152,8 @@ fn stale_reset_and_invalid_percentages_are_not_shown() {
     assert_eq!(current(&data, 500), [&data["windows"][2]]);
     assert!(current(&data, 501).is_empty());
 }
-fn quota(p: &Painter, r: Rect, t: &Theme, agent: &str, data: &Value, now: u64) {
+fn quota(p: &Painter, r: Rect, t: &Theme, agent: &str, data: &Value, clock: Duration) {
+    let now = clock.as_secs();
     let ink = agent_color(agent);
     t.paint(p, r, agent, 18.);
     let inner = r.shrink(20.);
@@ -118,8 +208,7 @@ fn quota(p: &Painter, r: Rect, t: &Theme, agent: &str, data: &Value, now: u64) {
         right(p, b + vec2(0., y), &format!("{pct}% left"), 16., ink);
         meter(p, at + vec2(0., 17.), inner.width(), left_pct / 100., ink);
         if let Some(reset) = v["reset"].as_u64() {
-            let date = crate::local_time::stamp(&serde_json::json!({"unix":reset}));
-            left(p, at + vec2(0., 42.), &format!("Resets {date}"), 12., MUTED);
+            reset_line(p, at + vec2(0., 42.), inner.width(), reset, clock);
             let sampled = data["at"].as_u64().unwrap_or(now).min(now);
             if v["minutes"] == 10080 && reset - sampled <= 604800 {
                 let target = (reset - sampled) as f64 / 604800.;
@@ -251,10 +340,10 @@ fn system(p: &Painter, r: Rect, t: &Theme, v: &Value, now: u64) {
 }
 pub(super) fn show(ui: &mut Ui, s: &State, t: &Theme) {
     let data = &s.home.data;
-    let now = SystemTime::now()
+    let clock = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+        .unwrap_or_default();
+    let now = clock.as_secs();
     let host = s
         .machines
         .get(s.target.0)
@@ -328,7 +417,7 @@ pub(super) fn show(ui: &mut Ui, s: &State, t: &Theme) {
                 t,
                 "codex",
                 &data["codex"],
-                now,
+                clock,
             );
             let next = if wide {
                 vec2(split + 14., 0.)
@@ -341,7 +430,7 @@ pub(super) fn show(ui: &mut Ui, s: &State, t: &Theme) {
                 t,
                 "claude",
                 &data["claude"],
-                now,
+                clock,
             );
             let bottom = start + vec2(0., 274. + next.y);
             let h = if data["system"]["discord"].is_object() {

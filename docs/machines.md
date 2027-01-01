@@ -78,7 +78,7 @@ The desktop client opens on **Home**. Choose **Home** or press **Ctrl+1** to ret
 
 *Illustrative data from the native renderer.*
 
-- **Codex and Claude Code** show the percentage left and the reset time in your local time zone for each available window. The white tick marks how much weekly quota would remain at an even pace when the reading was taken. Remaining usage to the right of the tick means you're under pace.
+- **Codex and Claude Code** show the percentage left, a countdown and the reset date and time in your local time zone for each available window. The countdown runs on your device, switches to seconds in the final minute and makes no additional usage requests. The white tick marks how much weekly quota would remain at an even pace when the reading was taken. Remaining usage to the right of the tick means you're under pace.
 - **Nightwire** shows CPU as a share of the selected computer's logical processors and memory as working set in MiB. The client row covers Nightwire windows running on that computer. Host includes the desktop API, supervisor and runners. The agent row covers the CLI processes and their tools. A linked host also shows the Discord service when it has a recent sample. Memory can include shared pages.
 - **System RAM** is the entire computer. **Desktop GPU** shows the busiest GPU engine and dedicated memory for the desktop client, host and agent processes. A dash means a reading is unavailable or warming up.
 
