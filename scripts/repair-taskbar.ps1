@@ -27,6 +27,12 @@ public static class NightwireShortcut {
         ref Guid iid, out IPropertyStore store);
     [DllImport("shell32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
     static extern void SHChangeNotify(int change, uint flags, string path, IntPtr unused);
+    [DllImport("shell32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern void SHChangeNotify(int change, uint flags, string from, string to);
+    public static void FinishRename(string temporary, string path) {
+        // SHCNE_RENAMEITEM, SHCNF_PATHW | SHCNF_FLUSH
+        SHChangeNotify(1, 0x1005, temporary, path);
+    }
     public static void SetId(string path, string id) {
         Guid iid = typeof(IPropertyStore).GUID;
         IPropertyStore store;
@@ -40,10 +46,22 @@ public static class NightwireShortcut {
             Marshal.FreeCoTaskMem(value.text);
             Marshal.ReleaseComObject(store);
         }
-        SHChangeNotify(0x2000, 5, path, IntPtr.Zero);
+        SHChangeNotify(0x2000, 0x1005, path, IntPtr.Zero);
     }
 }
 '@
+}
+function Get-NightwireStalePin([string]$Shortcut) {
+    # A property store commit can replace the link via a temporary rename.
+    # Inspect Explorer's saved target read-only. Never rewrite its pin list.
+    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband'
+    $bytes = Get-ItemPropertyValue -LiteralPath $key -Name FavoritesResolve -ErrorAction SilentlyContinue
+    if (!$bytes) { return }
+    $pattern = [regex]::Escape($Shortcut) + '~RF[0-9a-fA-F]+\.TMP(?=\x00)'
+    foreach ($encoding in @([Text.Encoding]::ASCII, [Text.Encoding]::Unicode)) {
+        $match = [regex]::Match($encoding.GetString($bytes), $pattern, 'IgnoreCase')
+        if ($match.Success -and !(Test-Path -LiteralPath $match.Value)) { return $match.Value }
+    }
 }
 $w = New-Object -ComObject WScript.Shell
 $s = New-Object -ComObject Shell.Application
@@ -56,5 +74,13 @@ foreach ($dir in @([Environment]::GetFolderPath('Programs'), [Environment]::GetF
         [NightwireShortcut]::SetId($path, $id)
     }
     if ($s.Namespace($dir).ParseName('Nightwire.lnk').ExtendedProperty($prop) -ne $id) { throw "Could not verify $path" }
+    if ((Split-Path $dir -Leaf) -eq 'TaskBar') {
+        $stale = Get-NightwireStalePin $path
+        if ($stale) {
+            [NightwireShortcut]::FinishRename($stale, $path)
+            Start-Sleep -Seconds 2
+            if (Get-NightwireStalePin $path) { throw 'Explorer still points to a temporary Nightwire shortcut.' }
+        }
+    }
     Write-Output "Verified $path"
 }
