@@ -283,6 +283,35 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
     }
     crate::fonts::observe(ui.ctx(), &s.draft().text);
     let focused = response.has_focus();
+    let prefix = s.draft().text.to_ascii_lowercase();
+    if !writing && !dictating && !s.is_new() && prefix.starts_with('/') {
+        let choices = [
+            ("/clear", "Start fresh, keep history"),
+            ("/resend", "Show the latest reply again"),
+        ];
+        if choices.iter().any(|(name, _)| name.starts_with(&prefix)) {
+            Area::new(edit_id.with("commands"))
+                .order(Order::Foreground)
+                .pivot(Align2::LEFT_BOTTOM)
+                .fixed_pos(rect.left_top() - vec2(0., 5.))
+                .show(ui.ctx(), |ui| {
+                    Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            for (name, hint) in choices {
+                                if name.starts_with(&prefix)
+                                    && ui
+                                        .selectable_label(false, format!("{name}    {hint}"))
+                                        .clicked()
+                                {
+                                    s.draft().text = name.into();
+                                    send = true;
+                                }
+                            }
+                        });
+                    });
+                });
+        }
+    }
     let focus_alpha = ui
         .ctx()
         .animate_bool_with_time(edit_id.with("border"), focused, 0.14);
@@ -294,7 +323,8 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
     );
     let running = s.history.owned && !s.service_session();
     let steering = s.history.steer.is_some() || (s.service_session() && s.active());
-    let show_send = !running || steering;
+    let replay = s.draft().text.trim().eq_ignore_ascii_case("/resend");
+    let show_send = !running || steering || replay;
     let action = |stop: bool, enabled: bool, offset: f32, title: &str| {
         let rect = Rect::from_center_size(
             rect.right_bottom() - vec2(30. + offset, 30.),
@@ -348,7 +378,7 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
             "Stop desktop turn",
         );
     let enabled = !writing
-        && s.can_send()
+        && (replay || s.can_send())
         && s.draft().loading == 0
         && if dictating {
             s.voice.can_submit()

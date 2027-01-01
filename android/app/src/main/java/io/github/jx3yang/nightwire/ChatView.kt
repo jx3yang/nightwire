@@ -443,6 +443,9 @@ internal class ChatView(val k: Kit, val actions: Actions) : LinearLayout(k.conte
     fun restoreImages(images: JSONArray) = composer.restoreImages(images)
     fun draftText(): String = composer.text()
     fun hasDraft(): Boolean = composer.text().isNotEmpty() || composer.hasImages()
+    fun resend() = messages.resend()
+    fun micPermission(granted: Boolean) = composer.voice.permission(granted)
+    fun pauseVoice() = composer.voice.pause()
     fun insertText(text: String) = composer.insertText(text)
     fun focusDraft() = composer.focusDraft()
 

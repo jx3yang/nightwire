@@ -1,5 +1,11 @@
 # Developing Nightwire from a live chat
 
+## Remote links
+
+On an explicit click, send `{"op":"open_link","id":"<session>","path":"<original Markdown destination>"}` through the paired Session API. The host checks up to eight recent transcript pages for a matching agent link. An unavailable target returns no URL. Keep the returned URL private. It grants access for up to an hour, including from other devices on the same Tailscale account that have the link. The listener ends if the API restarts.
+
+The browser retrieves the file directly over the tailnet, with byte ranges for media. Static HTML can load supported assets beneath its directory. A linked HTTP localhost URL with an explicit port opens through a reverse proxy. HTML referencing a single detected loopback service can also use that proxy. Only open trusted apps. The proxy can forward requests that change local state. Never put the pairing key in browser requests.
+
 ## Mermaid previews
 
 Windows and Android request a PNG for each visible Mermaid block from the selected host.

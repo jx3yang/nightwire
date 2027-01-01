@@ -26,6 +26,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowSpeechRecognizer
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
@@ -65,6 +67,112 @@ class ChatViewTest {
         override fun openLink(path: String) { opened = path }
         override fun lead() { lead++ }
         override fun draftChanged(text: String) {}
+    }
+
+    @Test fun tapAndHoldDictationSurvivePausesAndTemporaryServiceContention() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val host = controller.get()
+            shadowOf(host.application).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+            ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(true)
+            val editor = android.widget.EditText(host)
+            val voice = PhoneVoice(Kit(host, false), editor)
+            host.setContentView(voice.button)
+            fun engine() = shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+            fun words(value: String) = android.os.Bundle().apply {
+                putStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(value))
+            }
+            fun tick() = shadowOf(android.os.Looper.getMainLooper()).idleFor(200, TimeUnit.MILLISECONDS)
+            for (hold in listOf(false, true)) {
+                editor.setText("")
+                if (hold) voice.hold() else voice.button.performClick()
+                tick()
+                engine().triggerOnPartialResults(words("Testing spee"))
+                assertEquals("Testing spee", editor.text.toString())
+                engine().triggerOnResults(words("Testing speech"))
+                tick()
+                engine().triggerOnError(android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                tick()
+                engine().triggerOnError(android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
+                tick()
+                tick()
+                if (hold) voice.release(false) else voice.button.performClick()
+                engine().triggerOnResults(words("after a pause"))
+                tick()
+                assertEquals("Testing speech after a pause", editor.text.toString())
+                assertEquals("Dictate message", voice.button.contentDescription)
+            }
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun speechRevisesOnlyItsOwnWords() {
+        val editor = android.widget.EditText(RuntimeEnvironment.getApplication())
+        editor.setText("Before old text after")
+        editor.setSelection(7, 15)
+        val draft = SpeechDraft(editor)
+        draft.update("testing spee")
+        assertEquals("Before testing spee after", editor.text.toString())
+        draft.update("testing speech")
+        assertEquals("Before testing speech after", editor.text.toString())
+        editor.setText("manual correction")
+        draft.update("late result")
+        assertEquals("manual correction", editor.text.toString())
+    }
+
+    @Test fun microphonePermissionDialogEndsTheHoldGesture() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val host = controller.get()
+            val voice = PhoneVoice(Kit(host, false), android.widget.EditText(host))
+            host.setContentView(voice.button)
+            voice.hold()
+            val request = org.robolectric.Shadows.shadowOf(host).lastRequestedPermission
+            assertEquals(PhoneVoice.REQUEST, request.requestCode)
+            assertEquals(listOf(android.Manifest.permission.RECORD_AUDIO), request.requestedPermissions.toList())
+            voice.release(false)
+            voice.permission(true)
+            assertEquals("Dictate message", voice.button.contentDescription)
+            assertTrue(org.robolectric.shadows.ShadowToast.getTextOfLatestToast().toString().contains("Hold the message field again"))
+        } finally { controller.pause().stop().destroy() }
+    }
+
+    @Test fun composerCentersTheDraftAndControlsAtPhoneWidths() {
+        for (width in listOf(320, 390)) {
+            val chat = ChatView(k, Ledger())
+            chat.reset("")
+            chat.render(catalog, session(), active(), false, "PC")
+            for (line in listOf("", "Hello", "\nSecond line")) {
+                if (line.isNotEmpty()) chat.insertText(line)
+                chat.layoutPhone(width, 740)
+                val editor = chat.descendants().filterIsInstance<ChatEditor>().first()
+                val send = chat.control("Steer this turn")
+                val mic = chat.control("Dictate message")
+                for (control in listOf(mic, editor)) {
+                    assertTrue(kotlin.math.abs(control.top + control.bottom - send.top - send.bottom) <= 1)
+                }
+                if (line.isEmpty()) assertTrue(editor.height >= send.height && editor.height < send.height + editor.lineHeight)
+            }
+        }
+    }
+
+    @Test fun voiceAndPrefixActionsDoNotSendAgentPrompts() {
+        val requests = Ledger()
+        val chat = ChatView(k, requests)
+        chat.reset("")
+        chat.render(catalog, session(), active(), false, "PC")
+        chat.layoutPhone()
+        assertTrue(chat.control("Dictate message").isClickable)
+        val send = chat.control("Steer this turn")
+        assertTrue(send.width >= k.dp(48) && send.height >= k.dp(48))
+        assertFalse(send.isEnabled)
+        assertTrue(chat.descendants().filterIsInstance<ChatEditor>().first().performLongClick())
+        chat.insertText("/re")
+        chat.layoutPhone()
+        assertTrue(chat.descendants().any { it.tag == "/resend" })
+        assertFalse(chat.descendants().any { it.tag == "/clear" })
+        chat.descendants().first { it.tag == "/resend" }.performClick()
+        assertTrue(requests.sends.isEmpty())
+        assertEquals("", chat.draftText())
     }
 
     private val k get() = Kit(RuntimeEnvironment.getApplication(), blue = false)

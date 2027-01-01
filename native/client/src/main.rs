@@ -113,6 +113,8 @@ struct State {
     recent: bool,
     discord: bool,
     reopen: Option<(String, bool)>,
+    replay: Option<(Target, String)>,
+    open_url: Option<String>,
 }
 
 impl State {
@@ -150,6 +152,8 @@ impl State {
             recent,
             discord: false,
             reopen: None,
+            replay: None,
+            open_url: None,
         }
     }
     fn row(&self) -> Option<&Value> {
@@ -378,7 +382,7 @@ impl State {
         };
         let draft = self.draft();
         // A clear request never becomes a message, including on older hosts.
-        if draft.text.trim() == "/clear" {
+        if draft.text.trim().eq_ignore_ascii_case("/clear") {
             draft.text.clear();
         }
         draft.writing = true;
@@ -391,7 +395,23 @@ impl State {
         if self.is_child() || self.row().is_none() || self.draft().writing {
             return;
         }
-        if !stop && self.draft().text.trim() == "/clear" {
+        if !stop && self.draft().text.trim().eq_ignore_ascii_case("/resend") {
+            self.draft().text.clear();
+            if let Some(row) = self.history.messages.iter().rev().find(|m| {
+                matches!(m.kind, history::Kind::Chat)
+                    && matches!(
+                        m.role.to_ascii_lowercase().as_str(),
+                        "codex" | "claude" | "claude code" | "koji" | "assistant"
+                    )
+                    && !m.text.trim().is_empty()
+            }) {
+                self.replay = Some((self.target.clone(), row.text.clone()));
+            } else {
+                self.draft().notice = "No agent reply loaded yet.".into();
+            }
+            return;
+        }
+        if !stop && self.draft().text.trim().eq_ignore_ascii_case("/clear") {
             self.clear_context();
             return;
         }
@@ -646,6 +666,19 @@ impl State {
 
     fn reply(&mut self, (job, result): Reply) {
         let op = field(&job.body, "op");
+        if op == "open_link" {
+            if self.target == job.target {
+                self.open_url=result.as_ref().and_then(|r|r["url"].as_str()).filter(|s|{
+                    url::Url::parse(s).is_ok_and(|u|u.scheme()=="http" && u.username().is_empty() && u.password().is_none() && matches!(u.host(),Some(url::Host::Ipv4(ip)) if matches!(ip.octets(),[100,64..=127,_,_])))
+                }).map(str::to_owned);
+                self.draft().notice = if self.open_url.is_none() {
+                    "File unavailable. Check Tailscale and the host path.".into()
+                } else {
+                    String::new()
+                };
+            }
+            return;
+        }
         if matches!(op, "phone_address" | "phone_pair") {
             self.phone_reply(job, result);
             return;
@@ -864,6 +897,9 @@ impl State {
     fn tick(&mut self, ctx: &Context) {
         while let Ok(reply) = self.transport.replies.try_recv() {
             self.reply(reply);
+        }
+        if let Some(url) = self.open_url.take() {
+            ctx.open_url(egui::OpenUrl::new_tab(url));
         }
         if self.machines.is_empty() {
             return;

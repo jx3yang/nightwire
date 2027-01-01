@@ -22,11 +22,13 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
     private val actions = chat.actions
     private val choices = ChatChoices()
     val agent get() = choices.agent
+    private val commands = k.column()
     private val card = k.column()
     private val editor = ChatEditor(k, actions::pasteImage, ::submit)
     private val attach = k.action("attach", "Attach images") {
         if (compactTray && hasImages()) reviewPhotos() else actions.pickImages()
     }
+    val voice = PhoneVoice(k, editor)
     private val imageCount = k.text("", 11, k.bg)
     // When the keyboard leaves no room for a separate row, keep the same
     // choices within reach beside the attachment button.
@@ -75,6 +77,13 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
         orientation = VERTICAL
         setPadding(k.dp(9), k.dp(4), k.dp(9), k.dp(8))
         addView(lead, MATCH_PARENT, WRAP_CONTENT)
+        addView(commands, MATCH_PARENT, WRAP_CONTENT)
+        for ((name, description) in listOf("/clear" to "Start fresh, keep history", "/resend" to "Show the latest reply again")) {
+            val row = k.button("$name   ·   $description") { editor.setText(name); editor.setSelection(name.length); submit() }
+            row.tag = name
+            commands.addView(row, MATCH_PARENT, k.dp(42))
+        }
+        commands.visibility = GONE
         addView(controls, MATCH_PARENT, WRAP_CONTENT)
         card.background = k.glass(21)
         card.setPadding(k.dp(5), k.dp(3), k.dp(5), k.dp(3))
@@ -85,7 +94,14 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
             addView(tray, WRAP_CONTENT, WRAP_CONTENT)
         }
         card.addView(previews, MATCH_PARENT, WRAP_CONTENT)
-        val box = k.row().apply { gravity = Gravity.BOTTOM }
+        val box = k.row().apply {
+            isBaselineAligned = false
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        for ((button, icon) in listOf(attach to "attach", voice.button to "mic", compactMenu to "tune",
+            stop to "stop", send to "send")) {
+            button.setImageDrawable(Glyph(icon, k.text, k.dp(25)))
+        }
         val attachments = FrameLayout(context).apply {
             addView(attach, MATCH_PARENT, MATCH_PARENT)
             imageCount.apply {
@@ -95,8 +111,8 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
             }
             addView(imageCount, FrameLayout.LayoutParams(k.dp(18), k.dp(18), Gravity.END or Gravity.TOP))
         }
-        box.addView(attachments, k.dp(42), k.dp(46))
-        box.addView(compactMenu, k.dp(42), k.dp(46))
+        box.addView(attachments, k.dp(44), k.dp(50))
+        box.addView(compactMenu, k.dp(48), k.dp(50))
         editor.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(value: Editable?) {
                 if (!silent) actions.draftChanged(value?.toString().orEmpty())
@@ -106,12 +122,30 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
             override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) {}
         })
         box.addView(editor, chatWeight())
+        box.addView(voice.button, k.dp(44), k.dp(50))
         stop.setColorFilter(k.danger)
         stop.background = k.touch(k.alpha(k.danger, .11), 22)
-        box.addView(stop, circle())
+        box.addView(stop, k.dp(48), k.dp(48))
+        editor.setOnLongClickListener {
+            if (editor.hasSelection() || busy) return@setOnLongClickListener false
+            editor.parent.requestDisallowInterceptTouchEvent(true)
+            voice.hold()
+            true
+        }
+        editor.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_UP -> voice.release(false)
+                android.view.MotionEvent.ACTION_CANCEL -> voice.release(true)
+            }
+            false
+        }
         send.setColorFilter(k.bg)
-        send.background = k.touch(k.accent, 22)
-        box.addView(send, circle())
+        // Preserve a generous tap target while matching the optical weight of the mic.
+        send.background = android.graphics.drawable.InsetDrawable(k.touch(k.accent, 19), k.dp(6))
+        send.setPadding(k.dp(12), k.dp(12), k.dp(12), k.dp(12))
+        box.addView(send, LayoutParams(k.dp(50), k.dp(50)).apply {
+            setMargins(k.dp(4), 0, k.dp(2), 0)
+        })
         card.addView(box, MATCH_PARENT, WRAP_CONTENT)
         provider.apply {
             setPadding(k.dp(2), 0, k.dp(2), 0)
@@ -130,6 +164,11 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
     }
 
     /** Keep the editor, send and stop reachable above a landscape keyboard. */
+    override fun onDetachedFromWindow() {
+        voice.cancel()
+        super.onDetachedFromWindow()
+    }
+
     fun fit(available: Int) {
         val compact = available < k.dp(182)
         val trayHidden = hasImages() && available < k.dp(260)
@@ -179,10 +218,6 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
         })
     }
 
-    private fun circle() = LayoutParams(k.dp(39), k.dp(39)).apply {
-        setMargins(k.dp(4), 0, k.dp(3), k.dp(4))
-    }
-
     private fun selector(clicked: () -> Unit) = k.text("", 13, k.text).apply {
         gravity = Gravity.CENTER
         background = k.touch(k.alpha(k.accent, .10), 12)
@@ -197,6 +232,7 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
     fun bind(identity: String, listResponse: JSONObject, session: JSONObject,
              agent: String, fresh: Boolean, child: Boolean, archive: Boolean, busy: Boolean,
              running: Boolean, steer: Boolean, canSend: Boolean, canStop: Boolean, canClear: Boolean) {
+        if (sessionKey != identity || child || archive) voice.cancel()
         if (sessionKey != identity) {
             sessionKey = identity
             replies = null
@@ -213,14 +249,15 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
         lead.visibility = if (child) VISIBLE else GONE
         card.visibility = if (child) GONE else VISIBLE
         if (child || archive) {
+            commands.visibility = GONE
             controls.visibility = GONE
             compactMenu.visibility = GONE
             return
         }
         val hint = when {
-            steering -> "Steer this turn…"
-            running && !writable -> "Draft for the next turn…"
-            else -> "Write a message…"
+            steering -> "Steer…"
+            running && !writable -> "Draft…"
+            else -> "Message…"
         }
         if (editor.hint != hint) editor.hint = hint
         stop.visibility = if (canStop) VISIBLE else GONE
@@ -294,8 +331,19 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
     }
 
     private fun updateAction() {
-        val clear = editor.text?.toString()?.trim() == "/clear"
+        val prefix = text().lowercase()
+        var shown = false
+        for (i in 0 until commands.childCount) {
+            val row = commands.getChildAt(i)
+            val match = !busy && !fresh && card.visibility == VISIBLE && prefix.startsWith("/") && (row.tag as String).startsWith(prefix)
+            row.visibility = if (match) VISIBLE else GONE
+            shown = shown || match
+        }
+        commands.visibility = if (shown) VISIBLE else GONE
+        val clear = prefix.trim() == "/clear"
+        val replay = prefix.trim() == "/resend"
         val label = when {
+            replay -> "Show latest reply"
             clear -> "Clear conversation context"
             steering -> "Steer this turn"
             else -> "Send message"
@@ -304,7 +352,7 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
             send.contentDescription = label
             send.tooltipText = label
         }
-        val enabled = !busy && (if (clear) clearable else writable) &&
+        val enabled = !busy && (if (replay) true else if (clear) clearable else writable) &&
             (hasImages() || !editor.text.isNullOrBlank())
         send.isEnabled = enabled
         send.alpha = if (enabled) 1f else .38f
@@ -313,7 +361,13 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
     private fun submit() {
         if (busy) return
         val original = text()
-        if (original.trim() == "/clear") {
+        voice.cancel()
+        if (original.trim().equals("/resend", true)) {
+            editor.setText("")
+            chat.resend()
+            return
+        }
+        if (original.trim().equals("/clear", true)) {
             if (!clearable) {
                 Toast.makeText(context, "Clear is available after the turn finishes.", Toast.LENGTH_SHORT).show()
                 return
@@ -383,6 +437,7 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
     }
 
     fun reset(draft: String) {
+        voice.cancel()
         lifted = false
         pending = null
         silent = true

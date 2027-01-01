@@ -103,6 +103,14 @@ internal class Glyph(name: String, color: Int, private val size: Int) : Drawable
                 circle(8, 9, 2f)
                 line(4, 20, 15, 10, 22, 17)
             }
+            "mic" -> {
+                box(9, 2, 15, 15, 3f)
+                line(5, 10, 5, 12)
+                shape.cubicTo(5f, 21f, 19f, 21f, 19f, 12f)
+                shape.lineTo(19f, 10f)
+                line(12, 19, 12, 22)
+                line(9, 22, 15, 22)
+            }
             "attach" -> {
                 line(20, 12, 12, 20)
                 shape.cubicTo(6f, 26f, -2f, 18f, 4f, 12f)

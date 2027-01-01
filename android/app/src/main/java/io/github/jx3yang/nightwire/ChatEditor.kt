@@ -26,7 +26,8 @@ internal class ChatEditor(k: Kit, private val paste: (Uri) -> Unit, private val 
             EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         gravity = Gravity.CENTER_VERTICAL
         background = null
-        minHeight = k.dp(46)
+        includeFontPadding = false
+        minimumHeight = k.dp(50)
         minLines = 1
         maxLines = 5
         textSize = 16f

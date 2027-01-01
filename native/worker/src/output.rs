@@ -4,6 +4,65 @@ mod format;
 pub(crate) use format::png as render_png;
 mod preview;
 mod proxy;
+
+// A client supplies a clicked destination. Re-resolve against a saved agent
+// response so the API cannot turn arbitrary paths into download capabilities.
+pub(crate) async fn remote_link(
+    page: &Value,
+    fallback: &std::path::Path,
+    dest: &str,
+) -> Result<Option<String>> {
+    use nightwire_mesh::documents::{html, route};
+    let root = page["cwd"]
+        .as_str()
+        .map(std::path::Path::new)
+        .unwrap_or(fallback);
+    let mut paths = Vec::new();
+    for row in page["messages"].as_array().into_iter().flatten() {
+        if !matches!(
+            row["role"].as_str(),
+            Some("Codex" | "Claude" | "Claude Code" | "Koji" | "Assistant" | "assistant")
+        ) {
+            continue;
+        }
+        let Some(text) = row["text"].as_str() else {
+            continue;
+        };
+        if dest.starts_with("http://") {
+            let url = reqwest::Url::parse(dest)?;
+            if proxy::targets(text).contains(&url) {
+                let (ip, peers) = phone::clients().await?;
+                return Ok(Some(proxy::remote(ip, peers, &url, None).await?));
+            }
+        } else {
+            files::links(root, text, &mut paths);
+        }
+    }
+    let Some(path) = files::resolve(root, dest) else {
+        return Ok(None);
+    };
+    let anchor = if html(&path) {
+        route(dest)
+    } else {
+        String::new()
+    };
+    if !paths.iter().any(|(p, a)| p == &path && *a == anchor) {
+        return Ok(None);
+    }
+    ensure!(files::allowed(root, &path, false) && files::regular(&path, false));
+    let (ip, peers) = phone::clients().await?;
+    if html(&path) {
+        let ports = proxy::pages(&path).await;
+        if let [port] = ports.as_slice() {
+            let url = reqwest::Url::parse(&format!("http://localhost:{port}/{anchor}"))?;
+            return Ok(Some(proxy::remote(ip, peers, &url, Some(&path)).await?));
+        }
+    }
+    Ok(Some(format!(
+        "{}{anchor}",
+        preview::remote(&path, ip, peers).await?
+    )))
+}
 use super::*;
 pub use preview::mobile_dashboard;
 use rusqlite::params;

@@ -89,6 +89,7 @@ open class MainActivity : Activity(), LibraryView.Actions, ChatView.Actions {
     }
     override fun onPause() {
         menus?.pauseScanner()
+        screen?.chat?.pauseVoice()
         saveDraft()
         foreground = false
         host?.pause()
@@ -98,6 +99,8 @@ open class MainActivity : Activity(), LibraryView.Actions, ChatView.Actions {
     @Deprecated("Platform permission callback")
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
+        if (code == PhoneVoice.REQUEST) screen?.chat?.micPermission(
+            results.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED)
         if (code == PhoneMenus.CAMERA_REQUEST) menus?.cameraPermissionResult()
     }
     override fun onDestroy() {
@@ -514,7 +517,24 @@ open class MainActivity : Activity(), LibraryView.Actions, ChatView.Actions {
 
     private var uploads = 0
     override fun picture(key: String, target: ImageView) { pictures?.load(key, target) }
-    override fun openLink(path: String) = followLink(path)
+    override fun openLink(path: String) {
+        val uri = browserLink(path)?.data
+        if (uri != null && uri.host?.lowercase() !in listOf("localhost", "127.0.0.1")) {
+            followLink(path)
+            return
+        }
+        val live = host ?: return
+        val target = live.location ?: return
+        val stamp = generation
+        live.request(operation("open_link", target.id).put("path", path)) { reply, _ ->
+            if (!foreground || generation != stamp || host !== live || live.location != target) return@request
+            val url = reply?.optString("url").orEmpty()
+            val dest = browserLink(url)?.data
+            if (dest?.scheme == "http" && dest.host?.matches(Regex("""100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}""")) == true)
+                followLink(url)
+            else message("Link unavailable. Check Tailscale and the file on the host.")
+        }
+    }
     @Suppress("DEPRECATION")
     override fun pickImages() {
         val live = host ?: return

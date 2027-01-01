@@ -239,10 +239,21 @@ pub(super) fn draw(ui: &mut Ui, label: &str, dest: &str) {
 
 fn interact(ui: &mut Ui, label: &str, dest: &str) -> Option<(PathBuf, FileAction, Id)> {
     let choice = destination(ui, dest);
-    let tooltip = match &choice {
-        Action::Browser(url) => url.clone(),
-        Action::File(path) => format!("Open   ·   Right-click for options\n{}", path.display()),
-        Action::Copy => format!("Copy link\n{dest}"),
+    let remote = !ui
+        .data(|d| d.get_temp::<bool>(Id::new("is this pc")))
+        .unwrap_or(false)
+        && (matches!(action(dest, true), Action::File(_))
+            || dest.starts_with("http://localhost:")
+            || dest.starts_with("http://127.0.0.1:")
+            || (!dest.contains(':') && !dest.starts_with(['#', '/', '\\'])));
+    let tooltip = if remote {
+        format!("Open on remote host\n{dest}")
+    } else {
+        match &choice {
+            Action::Browser(url) => url.clone(),
+            Action::File(path) => format!("Open   ·   Right-click for options\n{}", path.display()),
+            Action::Copy => format!("Copy link\n{dest}"),
+        }
     };
     let id = ui.next_auto_id().with(("open failed", dest));
     let text = if label.is_empty() { dest } else { label };
@@ -262,7 +273,10 @@ fn interact(ui: &mut Ui, label: &str, dest: &str) -> Option<(PathBuf, FileAction
         ui.small("Couldn’t open file");
     }
     let mut selected = None;
-    if r.clicked() {
+    if r.clicked() && remote {
+        ui.data_mut(|d| d.insert_temp(Id::new("remote-link"), dest.to_owned()));
+        ui.ctx().request_repaint();
+    } else if r.clicked() {
         match &choice {
             Action::Browser(url) => ui.ctx().open_url(OpenUrl::new_tab(url.clone())),
             Action::File(_) => selected = Some(FileAction::Open),

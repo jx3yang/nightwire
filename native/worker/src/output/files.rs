@@ -33,7 +33,7 @@ pub fn regular(path: &Path, dir: bool) -> bool {
 fn home() -> PathBuf {
     PathBuf::from(env::var_os("USERPROFILE").unwrap_or_default())
 }
-fn allowed(root: &Path, path: &Path, folder: bool) -> bool {
+pub(super) fn allowed(root: &Path, path: &Path, folder: bool) -> bool {
     allowed_in(root, path, folder, &home())
 }
 fn library_media(path: &Path, home: &Path) -> bool {
@@ -66,7 +66,7 @@ fn allowed_in(root: &Path, path: &Path, folder: bool, home: &Path) -> bool {
         && (among(&ext, MEDIA) || among(&ext, DOCS) || among(&ext, "html htm txt md zip"))
 }
 // Split URL syntax before decoding so %23 remains a literal filename character.
-fn resolve(root: &Path, value: &str) -> Option<PathBuf> {
+pub(super) fn resolve(root: &Path, value: &str) -> Option<PathBuf> {
     let raw = value.trim().trim_matches(['<', '>']);
     let raw = raw
         .strip_prefix("sandbox:")

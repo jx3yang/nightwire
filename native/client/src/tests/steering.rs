@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn resend_replays_locally_even_during_a_turn() {
+    let (mut s, mut rx) = fixture();
+    s.history.update(
+        &json!({"state":"Running","owned":true,"steer":"T","source":"provider","messages":[
+            {"mid":"work","role":"Codex","text":"Latest response"},
+            {"mid":"me","role":"You","text":"Follow-up"}
+        ]}),
+        "Codex",
+        false,
+    );
+    s.draft().text = "/resend".into();
+    s.write(false);
+    assert_eq!(s.replay.unwrap().1, "Latest response");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn async_button_immediately_steers_the_right_turn_without_the_draft() {
     for size in [vec2(420., 555.), vec2(1060., 720.)] {
         let (mut s, mut rx) = fixture();

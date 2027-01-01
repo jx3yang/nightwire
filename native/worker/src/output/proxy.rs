@@ -31,7 +31,7 @@ static LOCAL: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-fn targets(text: &str) -> Vec<reqwest::Url> {
+pub(super) fn targets(text: &str) -> Vec<reqwest::Url> {
     let mut out = vec![];
     for m in LOCAL.find_iter(text) {
         let rest = &text[m.end()..];
@@ -119,7 +119,11 @@ async fn prepare_page(
 ) -> Result<Option<(String, PathBuf, reqwest::Url)>> {
     let page = if let Some(path) = page {
         let text = tokio::fs::read_to_string(path).await?;
-        let assets = preview::listen(db, Some((tid, Path::new(root))), path, None).await?;
+        let assets = if tid.is_empty() {
+            preview::remote(path, Ipv4Addr::LOCALHOST, vec![Ipv4Addr::LOCALHOST]).await?
+        } else {
+            preview::listen(db, Some((tid, Path::new(root))), path, None).await?
+        };
         Some((
             rewrite(&text, host, port),
             path.to_owned(),
@@ -176,13 +180,45 @@ pub async fn open(
         start: url.as_str()[url.origin().ascii_serialization().len()..].to_string(),
         page,
     };
-    let link = serve(listener, peer, site);
+    let link = serve(listener, vec![peer], site);
     Ok(format!(
         "[Open on phone]({link}) · localhost:{port} · 1 hour"
     ))
 }
 
-fn serve(listener: TcpListener, peer: Ipv4Addr, site: Site) -> String {
+pub(super) async fn remote(
+    ip: Ipv4Addr,
+    peers: Vec<Ipv4Addr>,
+    url: &reqwest::Url,
+    page: Option<&Path>,
+) -> Result<String> {
+    ensure!(
+        url.scheme() == "http"
+            && matches!(url.host_str(), Some("localhost" | "127.0.0.1"))
+            && url.username().is_empty()
+            && url.password().is_none()
+    );
+    let port = url.port().context("explicit port")?;
+    ensure!(port != 0 && port != 8420);
+    let listener = TcpListener::bind((ip, 0)).await?;
+    let host = listener.local_addr()?.to_string();
+    let page = prepare_page(Path::new(""), "", "", &host, port, page).await?;
+    let site = Site {
+        db: PathBuf::new(),
+        tid: String::new(),
+        root: String::new(),
+        pin: String::new(),
+        host,
+        port,
+        page,
+        key: files::token()?,
+        cookie: format!("nw{}={}", listener.local_addr()?.port(), files::token()?),
+        start: url.as_str()[url.origin().ascii_serialization().len()..].to_string(),
+    };
+    Ok(serve(listener, peers, site))
+}
+
+fn serve(listener: TcpListener, peers: Vec<Ipv4Addr>, site: Site) -> String {
     let link = format!("http://{}/_nightwire/{}", site.host, site.key);
     let site = Arc::new(site);
     tokio::spawn(async move {
@@ -197,7 +233,7 @@ fn serve(listener: TcpListener, peer: Ipv4Addr, site: Site) -> String {
                 _=check.tick()=>if !site.valid(){break},
                 accepted=listener.accept()=>{
                     let Ok((socket,addr))=accepted else{break};
-                    if addr.ip()!=peer{continue}
+                    if !peers.iter().any(|peer|addr.ip()==*peer){continue}
                     let site=site.clone();
                     connections.spawn(async move{
                         let svc=service_fn(move|req|{
@@ -221,6 +257,9 @@ fn serve(listener: TcpListener, peer: Ipv4Addr, site: Site) -> String {
 
 impl Site {
     fn valid(&self) -> bool {
+        if self.tid.is_empty() && self.db.as_os_str().is_empty() {
+            return true;
+        }
         fs::read_to_string(self.db.with_file_name("phone.id"))
             .ok()
             .as_ref()
@@ -418,7 +457,7 @@ mod tests {
             start: "/studio?test=1".into(),
             page,
         };
-        Ok((format!("http://{host}"), serve(listener, ip, site)))
+        Ok((format!("http://{host}"), serve(listener, vec![ip], site)))
     }
 
     #[tokio::test]

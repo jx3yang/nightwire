@@ -36,6 +36,22 @@ internal class ChatAdapter(private val chat: ChatView) : BaseAdapter() {
     private data class Binding(val row: Row, val raw: Boolean, val selected: Boolean,
                                val locked: Boolean, val replies: Map<Int, String>?)
 
+    fun resend() {
+        val item = history.messages.lastOrNull {
+            it.role.lowercase() in setOf("codex", "claude", "claude code", "koji", "assistant") &&
+                it.kind != "tool" && it.text.isNotBlank()
+        }
+        if (item == null) {
+            android.widget.Toast.makeText(k.context, "No agent reply loaded yet.", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val body = k.column().apply { setPadding(k.dp(18), k.dp(12), k.dp(18), k.dp(16)); setBackgroundColor(k.bg) }
+        rich.append(body, item.text)
+        chat.present(android.app.AlertDialog.Builder(k.context).setTitle("Latest reply · " + item.role)
+            .setView(android.widget.ScrollView(k.context).apply { addView(body) })
+            .setPositiveButton("Close", null).create())
+    }
+
     val messageCount get() = history.messages.size
     val hasEarlier get() = history.earlier
 

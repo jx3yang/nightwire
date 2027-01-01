@@ -68,6 +68,7 @@ fn range(value: &str, size: u64) -> Option<(u64, u64)> {
 }
 
 struct Page {
+    remote: bool,
     host: String,
     key: String,
     db: PathBuf,
@@ -109,6 +110,10 @@ impl Page {
         let path = if name.is_empty() {
             self.path.clone()
         } else {
+            ensure!(matches!(
+                files::extension(&self.path).as_str(),
+                "htm" | "html"
+            ));
             asset(self.path.parent().context("parent")?, name).context("asset")?
         };
         if let Some((tid, root)) = &self.scope {
@@ -121,7 +126,7 @@ impl Page {
                     r.get::<_, String>(0)
                 })? == root.to_string_lossy()
             );
-        } else {
+        } else if !self.remote {
             ensure!(name.is_empty() && self.path == self.db.with_file_name("dashboard.html"));
         }
         ensure!(files::regular(&path, false));
@@ -142,12 +147,37 @@ impl Page {
             ("200 OK", 0, size, String::new())
         };
         let content = if name.is_empty() {
-            "text/html; charset=utf-8"
+            match files::extension(&path).as_str() {
+                "html" | "htm" => "text/html; charset=utf-8",
+                "pdf" => "application/pdf",
+                "txt" | "md" => "text/plain; charset=utf-8",
+                ext => mime(ext).unwrap_or("application/octet-stream"),
+            }
         } else {
             mime(&files::extension(&path)).context("mime")?
         };
+        let download = if name.is_empty()
+            && self.remote
+            && !matches!(files::extension(&path).as_str(), "html" | "htm")
+        {
+            let filename = path.file_name().context("name")?.to_string_lossy();
+            format!(
+                "Content-Disposition: {}; filename*=UTF-8''{}\r\n",
+                if content == "application/octet-stream" {
+                    "attachment"
+                } else {
+                    "inline"
+                },
+                percent_encoding::utf8_percent_encode(
+                    &filename,
+                    percent_encoding::NON_ALPHANUMERIC
+                )
+            )
+        } else {
+            String::new()
+        };
         let headers = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: {content}\r\nContent-Length: {}\r\n{r}Accept-Ranges: bytes\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: sandbox allow-scripts; default-src 'none'; base-uri 'none'; frame-ancestors 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self' data: blob:\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {status}\r\nContent-Type: {content}\r\nContent-Length: {}\r\n{download}{r}Accept-Ranges: bytes\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: sandbox allow-scripts; default-src 'none'; base-uri 'none'; frame-ancestors 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self' data: blob:\r\nConnection: close\r\n\r\n",
             hi - lo
         );
         stream.write_all(headers.as_bytes()).await?;
@@ -191,6 +221,21 @@ pub(super) async fn listen(
     phone: Option<(Ipv4Addr, Ipv4Addr, String)>,
 ) -> Result<String> {
     let ip = phone.as_ref().map_or(Ipv4Addr::LOCALHOST, |p| p.0);
+    let peers = phone.as_ref().map(|p| vec![p.1]);
+    launch(db, scope, path, ip, peers, phone.map(|p| p.2), false).await
+}
+pub(super) async fn remote(path: &Path, ip: Ipv4Addr, peers: Vec<Ipv4Addr>) -> Result<String> {
+    launch(Path::new(""), None, path, ip, Some(peers), None, true).await
+}
+async fn launch(
+    db: &Path,
+    scope: Option<(&str, &Path)>,
+    path: &Path,
+    ip: Ipv4Addr,
+    peers: Option<Vec<Ipv4Addr>>,
+    pin: Option<String>,
+    remote: bool,
+) -> Result<String> {
     let server = TcpListener::bind((ip, 0)).await?;
     let host = server.local_addr()?.to_string();
     let key = format!("/{}/", files::token()?);
@@ -200,13 +245,17 @@ pub(super) async fn listen(
         key,
         scope: scope.map(|(t, r)| (t.to_owned(), r.to_owned())),
         db: db.to_owned(),
-        pin: phone.as_ref().map(|p| p.2.clone()),
+        pin,
+        remote,
         path: path.to_owned(),
     });
     tokio::spawn(async move {
         let _ = tokio::time::timeout(Duration::from_secs(3600), async {
             while let Ok((mut stream, peer)) = server.accept().await {
-                if phone.as_ref().is_some_and(|p| peer.ip() != p.1) {
+                if peers
+                    .as_ref()
+                    .is_some_and(|list| !list.iter().any(|ip| peer.ip() == *ip))
+                {
                     continue;
                 }
                 let page = page.clone();
@@ -230,6 +279,31 @@ pub(super) async fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn remote_file_download_is_scoped_to_one_file() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("sample.txt");
+        fs::write(&file, b"abc")?;
+        fs::write(dir.path().join("other.png"), b"private")?;
+        let ip = Ipv4Addr::LOCALHOST;
+        let url = remote(&file, ip, vec![ip]).await?;
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        let r = client.get(&url).send().await?;
+        assert!(
+            r.headers()["content-disposition"]
+                .to_str()?
+                .contains("filename")
+        );
+        assert_eq!(r.text().await?, "abc");
+        assert!(
+            !client
+                .get(format!("{url}other.png"))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+        );
+        Ok(())
+    }
     #[tokio::test]
     async fn phone_preview_ranges_and_revocation() -> Result<()> {
         let tmp = tempfile::tempdir()?;

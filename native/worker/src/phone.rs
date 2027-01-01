@@ -31,6 +31,26 @@ async fn status() -> Result<Value> {
     Ok(status)
 }
 
+pub(crate) async fn clients() -> Result<(Ipv4Addr, Vec<Ipv4Addr>)> {
+    let state = status().await?;
+    let this = &state["Self"];
+    let user = this["UserID"]
+        .as_u64()
+        .filter(|u| *u != 0)
+        .context("No account")?;
+    let ip = address(this).context("No tailnet address")?;
+    let peers: Vec<_> = state["Peer"]
+        .as_object()
+        .context("No peers")?
+        .values()
+        .filter(|peer| peer["UserID"] == user)
+        .filter_map(address)
+        .filter(|p| *p != ip)
+        .collect();
+    ensure!(!peers.is_empty());
+    Ok((ip, peers))
+}
+
 fn select(status: &Value, pin: Option<&str>) -> Result<(String, Ipv4Addr, Ipv4Addr)> {
     let laptop = &status["Self"];
     let user = laptop["UserID"]

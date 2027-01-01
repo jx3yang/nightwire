@@ -377,6 +377,23 @@ impl Node {
             let node = self.clone();
             return tokio::task::spawn_blocking(move || android::build::handle(&node, &v)).await?;
         }
+        if op == "open_link" {
+            let id = field(&v, "id")?;
+            let dest = field(&v, "path")?;
+            ensure!(!dest.is_empty() && dest.len() < 8192);
+            let mut query = json!({"op":"read","id":id,"source":"provider","timeline":true});
+            for _ in 0..8 {
+                let page = self.process(query.clone()).await?;
+                if let Some(url) = output::remote_link(&page, &self.cwd, dest).await? {
+                    return Ok(json!({"url":url}));
+                }
+                let Some(before) = page["before"].as_str() else {
+                    break;
+                };
+                query["before"] = before.into();
+            }
+            return Ok(json!({"status":"unavailable"}));
+        }
         if op == "backend" {
             let linked = self
                 .service

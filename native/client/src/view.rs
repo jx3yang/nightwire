@@ -645,6 +645,28 @@ impl Desktop {
             && !crate::pictures::viewing(ctx)
     }
     pub fn show(&mut self, ctx: &Context, s: &mut State) {
+        if let Some(path) = ctx.data_mut(|d| d.remove_temp::<String>(Id::new("remote-link")))
+            && s.local != Some(s.target.0)
+        {
+            s.request(serde_json::json!({"op":"open_link","id":s.target.1,"path":path}));
+            s.draft().notice = "Opening remote link…".into();
+        }
+        if let Some((target, body)) = &s.replay {
+            let mut open = target == &s.target;
+            if open {
+                Window::new("Latest reply")
+                    .open(&mut open)
+                    .default_width(500.)
+                    .vscroll(true)
+                    .show(ctx, |ui| {
+                        crate::markdown::set_local(ui, s.local == Some(s.target.0));
+                        crate::markdown::render(ui, body);
+                    });
+            }
+            if !open {
+                s.replay = None;
+            }
+        }
         s.intake.collect(&mut s.drafts);
         s.poll_voice(
             ctx,
