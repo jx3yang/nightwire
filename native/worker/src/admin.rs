@@ -79,6 +79,7 @@ pub async fn close(app: &App, tid: &str) -> Result<String> {
             rusqlite::params![tid, app.store.owner]
         )? == 1
     );
+    tx.execute("DELETE FROM context_clears WHERE chat=?", [tid])?;
     for table in [
         "backlog",
         "transcript_cursor",

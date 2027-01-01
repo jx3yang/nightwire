@@ -727,6 +727,17 @@
     "integration_types": null
   },
   {
+    "name": "clear",
+    "description": "Start fresh context in this chat. Keep history, settings, staged files and schedules.",
+    "type": 1,
+    "options": [],
+    "nsfw": false,
+    "dm_permission": true,
+    "default_member_permissions": null,
+    "contexts": null,
+    "integration_types": null
+  },
+  {
     "name": "reset",
     "description": "Start fresh and clear the schedule, staged files and any undelivered answer.",
     "type": 1,

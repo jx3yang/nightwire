@@ -1323,3 +1323,125 @@ fn title_editor_can_create_a_folder_and_reset_the_original_name_without_a_sideba
     assert_eq!(s.draft().text, "no sends from this test");
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn clear_is_a_host_operation_and_preserves_new_drafts() {
+    let (mut state, mut jobs) = fixture();
+    state.draft().text = " /clear\n".into();
+    state.write(false);
+    let job = jobs.try_recv().unwrap();
+    assert_eq!(job.body["op"], "clear");
+    assert_eq!(job.body["id"], "linked:0");
+    assert!(job.body.get("prompt").is_none());
+    assert_eq!(job.body["request_id"].as_str().unwrap().len(), 32);
+    assert!(state.draft().text.is_empty());
+    state.draft().text = "next message".into();
+    state.reply((job, Some(json!({"status":"cleared"}))));
+    assert_eq!(state.draft().text, "next message");
+    assert!(state.draft().notice.contains("starts fresh"));
+    assert!(!state.draft().writing);
+    assert_eq!(jobs.try_recv().unwrap().body["op"], "read");
+}
+
+#[test]
+fn plus_in_each_folder_selects_the_right_destination_and_preserves_the_agent() {
+    let (mut s, mut rx) = fixture();
+    s.session_folders = true;
+    s.organize(library::Edit::Folder {
+        old: None,
+        name: "Experiments",
+    })
+    .unwrap();
+    s.organize(library::Edit::Toggle("Experiments")).unwrap();
+    let ctx = Context::default();
+    let mut desktop = view::Desktop::new(&ctx);
+    let mut paint =
+        |s: &mut State, events| painted(&ctx, &mut desktop, s, vec2(1110., 760.), events);
+    paint(&mut s, vec![]);
+    for folder in ["Experiments", "", "Experiments"] {
+        paint(&mut s, vec![]);
+        let button = Id::new(("start-in", s.target.0, folder));
+        let at = ctx
+            .read_response(button)
+            .expect("Visible folder action")
+            .rect
+            .center();
+        assert!(
+            at.x > 170. && at.x < 275. && at.y > 150.,
+            "Clipped button {folder} at {at:?}"
+        );
+        paint(&mut s, vec![Event::PointerMoved(at)]);
+        paint(&mut s, pointer(at, true));
+        paint(&mut s, pointer(at, false));
+        assert_eq!(s.draft().folder, folder, "Click at {at:?}");
+        let labels = paint(&mut s, vec![]);
+        assert!(s.is_new());
+        assert_eq!(s.draft().folder, folder);
+        assert!(labels.iter().any(|(t, _, _)| t == "What are we building?"));
+        assert!(!s.library.collapsed("Experiments"));
+        assert!(rx.try_recv().is_err());
+    }
+    s.settings.choose(view::AGENT, 1);
+    s.draft().text = "Start in this group".into();
+    s.write(false);
+    let job = rx.try_recv().unwrap();
+    assert_eq!(job.body["folder"], "Experiments");
+    assert_eq!(job.body["id"], "new:claude");
+    s.reply((job, Some(json!({"status":"accepted","id":"fresh"}))));
+    assert_eq!(s.target.1, "fresh");
+    assert_eq!(s.library.folder("fresh"), "Experiments");
+    assert!(s.draft().folder.is_empty());
+}
+
+#[test]
+fn folder_draft_survives_errors_and_never_moves_the_following_session() {
+    let (mut s, mut rx) = fixture();
+    s.session_folders = true;
+    s.organize(library::Edit::Folder {
+        old: None,
+        name: "Focus",
+    })
+    .unwrap();
+    s.start_in("Focus");
+    s.settings.choose(view::AGENT, 1);
+    s.draft().text = "Review the patch".into();
+    s.write(false);
+    let first = rx.try_recv().unwrap();
+    assert_eq!(first.body["id"], "new:claude");
+    assert_eq!(first.body["folder"], "Focus");
+    s.reply((first, Some(json!({"status":"folder unavailable"}))));
+    assert_eq!(s.draft().text, "Review the patch");
+    assert_eq!(s.draft().folder, "Focus");
+    assert!(s.draft().notice.contains("Folder changed"));
+    s.start_in("");
+    s.write(false);
+    let mut send = rx.try_recv().unwrap();
+    if send.body["op"] == "list" {
+        send = rx.try_recv().unwrap();
+    }
+    assert_eq!(send.body["op"], "send");
+    assert_eq!(send.body["prompt"], "Review the patch");
+    assert!(send.body.get("folder").is_none());
+}
+
+#[test]
+fn clear_cannot_be_steered_and_old_pages_do_not_replace_usage() {
+    let (mut state, mut jobs) = fixture();
+    state.history.update(&json!({"state":"Running","owned":true,"steer":"turn","context":{"used":231},"messages":[]}),"codex",false);
+    state.history.update(&json!({"context":{"used":997},"messages":[{"kind":"clear","text":"Context cleared","mid":"clear:1"}]}),"codex",true);
+    assert_eq!(state.history.context["used"], 231);
+    state.draft().text = "/clear".into();
+    state.write(false);
+    assert!(jobs.try_recv().is_err());
+    assert_eq!(state.draft().text, "/clear");
+    assert!(state.draft().notice.contains("stop"));
+    state
+        .history
+        .update(&json!({"state":"Done","messages":[]}), "codex", false);
+    assert!(state.history.context.is_null());
+    state.clear_context();
+    let job = jobs.try_recv().unwrap();
+    state.reply((job, Some(json!({"status":"busy"}))));
+    assert!(state.draft().notice.contains("unchanged"));
+    assert!(jobs.try_recv().is_err());
+}

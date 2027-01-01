@@ -103,7 +103,7 @@ pub(super) fn describe(path: &Path) -> Result<(PathBuf, String)> {
     Ok((cwd, title))
 }
 
-pub(super) fn page(lead: &Lead, before: Option<&str>) -> Result<Value> {
+fn read(lead: &Lead) -> Result<Value> {
     ensure!(valid(&lead.sid));
     let profile = PathBuf::from(env::var_os("USERPROFILE").context("Missing profile")?);
     let folder = format!(
@@ -115,7 +115,25 @@ pub(super) fn page(lead: &Lead, before: Option<&str>) -> Result<Value> {
         .join(format!("{}.json", lead.sid));
     let (cwd, data) = checkpoint(&path)?;
     ensure!(cwd == lead.cwd);
-    project(&data, before)
+    Ok(data)
+}
+
+fn snapshot(data: &Value) -> Value {
+    json!({"agent":"koji","model":data["model"].as_str().filter(|s|s.len()<=128 && s.bytes().all(|c|c.is_ascii_alphanumeric() || b"._-:/".contains(&c))),
+        "used":data["last_usage"]["input_tokens"].as_u64(),
+        "window":data["context_window"].as_u64(),
+        "cumulative_input":data["usage"]["input_tokens"].as_u64(),
+        "cumulative_output":data["usage"]["output_tokens"].as_u64()})
+}
+pub(super) fn usage(lead: &Lead) -> Result<Value> {
+    Ok(snapshot(&read(lead)?))
+}
+pub(super) fn page(lead: &Lead, before: Option<&str>) -> Result<Value> {
+    let data = read(lead)?;
+    context::attach(
+        project(&data, before),
+        before.is_none().then(|| snapshot(&data)),
+    )
 }
 
 fn project(data: &Value, before: Option<&str>) -> Result<Value> {

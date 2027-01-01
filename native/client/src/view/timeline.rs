@@ -4,7 +4,15 @@ use crate::markdown;
 
 // A message uses the same inset and colored header as Reality Marble's
 // conversation reader. Right-align and tint the author's side independently.
-fn card(ui: &mut Ui, message: &Message, t: &Theme, raw: bool, quote: &mut Option<String>) {
+fn card(
+    ui: &mut Ui,
+    message: &Message,
+    t: &Theme,
+    raw: bool,
+    suggest: bool,
+    reply: &mut Option<question::Reply>,
+    chosen: Option<&crate::history::DraftReplies>,
+) {
     crate::fonts::observe(ui.ctx(), &message.text);
     let user = message.role == "You";
     let width = ui.available_width();
@@ -69,6 +77,9 @@ fn card(ui: &mut Ui, message: &Message, t: &Theme, raw: bool, quote: &mut Option
                 .wrap()
                 .selectable(true),
         );
+    } else if suggest && !message.questions.is_empty() {
+        inside.visuals_mut().hyperlink_color = t.accent;
+        question::suggestions(&mut inside, message, t, reply, chosen);
     } else {
         inside.visuals_mut().hyperlink_color = t.accent;
         markdown::render(&mut inside, &message.text);
@@ -158,10 +169,10 @@ fn card(ui: &mut Ui, message: &Message, t: &Theme, raw: bool, quote: &mut Option
         ui.ctx().request_repaint();
     }
     if tool(&mut buttons, Icon::Reply, "Quote in reply", color).clicked() {
-        *quote = Some(format!(
+        *reply = Some(question::Reply::Quote(format!(
             "> {}\n\n",
             message.text.trim_end().replace('\n', "\n> ")
-        ));
+        )));
     }
     ui.advance_cursor_after_rect(Rect::from_min_max(
         pos2(left - x, y),
@@ -215,7 +226,9 @@ impl Timeline {
         let before = s.history.before.is_some();
         let mut older = false;
         let mut retry = false;
-        let mut quote = None;
+        let mut reply = None;
+        let suggestions =
+            !s.is_child() && !s.archive() && !s.discord && s.history.source != "discord";
         if s.history.error {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(t.accent, "Couldn’t load messages.");
@@ -245,12 +258,16 @@ impl Timeline {
         }
         // The pending bubble borrows the retry copy. A failed request returns
         // it to the draft without ever appending it to accepted history.
-        let pending = s
-            .drafts
-            .get_mut(&s.target)
-            .filter(|d| d.sending())
-            .and_then(|d| d.retry.as_mut())
-            .map(|(message, _)| message);
+        let (pending, chosen) = match s.drafts.get_mut(&s.target) {
+            Some(d) if d.sending() => (d.retry.as_mut().map(|(m, _)| m), None),
+            Some(d) => (
+                None,
+                d.replies
+                    .as_deref()
+                    .filter(|r| d.text.get(r.start..).is_some_and(|v| v == r.text())),
+            ),
+            None => (None, None),
+        };
         let history = &mut s.history;
         let jump = std::mem::take(&mut history.jump) | std::mem::take(&mut self.scroll_to_bottom);
         #[cfg(test)]
@@ -336,7 +353,10 @@ impl Timeline {
                     continue;
                 }
                 count += 1;
-                if m.kind == crate::history::Kind::Compaction {
+                if matches!(
+                    m.kind,
+                    crate::history::Kind::Compaction | crate::history::Kind::Clear
+                ) {
                     activity::marker(&mut column, m, t);
                     continue;
                 }
@@ -353,7 +373,9 @@ impl Timeline {
                     column.allocate_space(vec2(width, h));
                     continue;
                 }
-                let result = column.push_id(&m.key, |ui| card(ui, m, t, self.raw, &mut quote));
+                let result = column.push_id(&m.key, |ui| {
+                    card(ui, m, t, self.raw, suggestions, &mut reply, chosen)
+                });
                 let height = result.response.rect.height();
                 if let Some(old) = m.height.replace(height)
                     && top - above + old <= column.clip_rect().top()
@@ -437,14 +459,10 @@ impl Timeline {
                 ui.ctx().request_repaint();
             }
         }
-        if let Some(text) = quote
+        if let Some(reply) = reply
             && s.return_to_lead()
         {
-            let draft = &mut s.draft().text;
-            if !draft.is_empty() && !draft.ends_with('\n') {
-                draft.push('\n');
-            }
-            draft.push_str(&text);
+            reply.apply(s.draft());
             s.focus_editor = true;
         }
         if older || retry {

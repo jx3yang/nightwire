@@ -184,7 +184,7 @@ impl Resume {
             if (i, id) == (&s.target.0, &s.target.1) && selection.is_some() {
                 d.choices = selection.take();
             }
-            if d.has_content() || d.choices.is_some() || d.retry.is_some() {
+            if d.has_content() || !d.folder.is_empty() || d.choices.is_some() || d.retry.is_some() {
                 drafts.push((
                     s.endpoints.get(*i).context("Unknown host")?.clone(),
                     id.clone(),
@@ -547,6 +547,7 @@ mod tests {
             "nonce".into(),
         ));
         source.drafts.entry((1, NEW.into())).or_default().text = "second draft".into();
+        source.drafts.entry((0, NEW.into())).or_default().folder = "Design".into();
         let picture = crate::pictures::Upload::rgba(2, 1, &[255; 8])?;
         source
             .drafts
@@ -585,6 +586,7 @@ mod tests {
         assert_eq!(s.draft().text, "first draft for testing");
         assert_eq!(s.draft().retry.as_ref().unwrap().1, "nonce");
         assert_eq!(s.drafts[&(0, NEW.into())].text, "second draft");
+        assert_eq!(s.drafts[&(1, NEW.into())].folder, "Design");
         assert!(s.drafts[&(0, "photo".into())].images == vec![picture]);
         assert!(rx.try_recv().is_err());
         assert!(next.confirm());

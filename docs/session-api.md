@@ -98,6 +98,7 @@ Pair with the selected machine as in [Connect a remote client](machines.md#conne
 | `{"op":"list"}` | Host-local sessions, parent links, provider catalog, health, independent runner flag, release, library, revision and cursor |
 | `{"op":"home"}` | Available when `list.home` is 1. Returns `codex`, `claude` and `system` for the selected desktop host |
 | `{"op":"read","id":"…","source":"provider","timeline":true}` | Messages, state, progress, follow-ups, question and current steering token when available. Pass the returned `before` value to fetch older history |
+| `{"op":"clear","id":"…","request_id":"…"}` | Clear an idle lead's provider continuation. Re-read the chat after `cleared` or `duplicate`. `busy` leaves it unchanged |
 | `{"op":"send","id":"new:codex","prompt":"…","request_id":"…"}` | Starts a new session. Use a saved ID to resume an idle session. Optional model and effort apply to the next turn |
 | `{"op":"steer","id":"…","steer":"…","prompt":"…","request_id":"…"}` | Directs input to the exact turn returned by read. Never convert a stale steer into a new send |
 | `{"op":"answer","id":"…","steer":"…","question":"…","prompt":"…","request_id":"…"}` | Answers one Codex question using its current key |
@@ -115,6 +116,22 @@ On Home, provider `windows` contain `label`, `remaining` (percent), `minutes` an
 The layout contains four maps and an optional `folder_order` array. Include each custom folder and the empty string for Default exactly once when sending that array. `folders` maps each named folder to false, `members` maps lead IDs to folder names, `titles` maps IDs to custom titles and `order` maps each folder to an ordered array of lead IDs. Strip the `linked:` prefix only for layout keys. Missing membership means Default. Its order key is the empty string. Render child rows under their parent. Keep the full layout when editing, including sessions outside the current view.
 
 Subscribe with an authenticated WebSocket upgrade to `/v1/events?after=42` for an ongoing feed, or repeat the events request used by Windows. Start at the list cursor, advance to each returned cursor and reconnect with the last one after an update. Frames carry invalidations, never prompts or tool payloads. On `reset:true`, refetch list and the open conversation. Refresh list for library, started and finished events, and read the visible chat when its ID changes. Periodically refresh for terminal and Discord changes outside the journal. This API is per machine. It does not copy workspaces or sessions between PCs.
+
+### Replying to questions
+
+A provider timeline can include `questions` on a Codex message. Each entry contains a `title` and an array of string `options`. The original `text` remains readable for clients that do not render buttons. These are asynchronous suggestions. They can appear in scrollback after a turn ends. Put a selected option in the draft, let the user edit it and submit through the standard `steer` or `send` path. Do not turn ordinary Markdown lists into controls.
+
+The top-level `question` represents a pending field on an active turn. Use `answer` with its current question key and steering token. A suggestion in history never authorizes a tool or supplies that field.
+
+### Starting in a folder
+
+When `list.session_folders` is 1, a new `send` or `send_images` can include `"folder":"Games"`. Use an existing library folder name. Omit it for Default. This is a sidebar grouping and never selects an OS path. The host commits the session, membership, request receipt and runner claim together. A retry cannot move the session back after a later edit. If the host returns `folder unavailable`, refresh the library and let the user choose again with their draft intact.
+
+### Reading and clearing context
+
+The newest page can include a `context` object with `agent`, `model`, `used`, `window` (usable tokens), `total_window`, `percent`, `compact_at` (tokens) and `compact_source`. The source is `reported`, `configured`, `estimated`, `disabled`, `replay` (Koji trims by size) or `unknown`. Treat missing and null counts as unavailable. Mark estimates and never substitute cumulative session totals. Ignore usage on older pages.
+
+Send `clear` as its own operation with a fresh request ID. It does not send a model prompt or interrupt a turn. Keep the public chat ID, discard the old steering token and re-read the newest page. A `cleared` event tells other clients to refresh. When `context.cleared` is true, the next ordinary send starts the fresh conversation. A `kind: "clear"` timeline row marks the boundary. Pass each `before` cursor back unchanged, including when it refers to previous provider history. A linked chat needs the shared host or the Discord command.
 
 ## Agent messages
 

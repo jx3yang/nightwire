@@ -131,3 +131,151 @@ pub(super) fn dialog(ctx: &Context, s: &mut State, t: &Theme) {
         s.answer(text);
     }
 }
+
+// Async questions are public chat messages. They remain in scrollback and
+// have no RPC key. A suggestion edits the draft, never grants an approval.
+pub(super) enum Reply {
+    Quote(String),
+    Suggestion {
+        key: String,
+        field: usize,
+        text: String,
+    },
+}
+
+impl Reply {
+    pub(super) fn apply(self, draft: &mut crate::Draft) {
+        let line = &mut draft.text;
+        let previous = draft.replies.take().filter(|old| {
+            line.get(old.start..)
+                .is_some_and(|suffix| suffix == old.text())
+        });
+        if !line.is_empty() && !line.ends_with('\n') {
+            line.push('\n');
+        }
+        match self {
+            Self::Quote(quote) => line.push_str(&quote),
+            Self::Suggestion { key, field, text } => {
+                // Only replace a block inserted by these controls. A matching
+                // phrase typed by the owner is still their own draft.
+                let mut block = previous.filter(|old| old.key == key).unwrap_or_else(|| {
+                    Box::new(crate::history::DraftReplies {
+                        key,
+                        start: line.len(),
+                        selected: Default::default(),
+                    })
+                });
+                block.selected.insert(field, text);
+                line.truncate(block.start);
+                line.push_str(&block.text());
+                draft.replies = Some(block);
+            }
+        }
+    }
+}
+
+fn button(ui: &mut Ui, label: &str, t: &Theme, selected: bool) -> Response {
+    let width = ui.available_width();
+    let galley = ui.painter().layout(
+        label.to_owned(),
+        FontId::proportional(14.),
+        TEXT,
+        (width - 48.).max(1.),
+    );
+    let (r, response) = ui.allocate_exact_size(
+        vec2(width, (galley.size().y + 16.).max(36.)),
+        Sense::click(),
+    );
+    let active = if selected || response.has_focus() {
+        1.
+    } else {
+        hover(ui, &response)
+    };
+    let p = ui.painter();
+    p.rect(
+        r,
+        9,
+        t.accent.gamma_multiply(0.08 + active * 0.10),
+        Stroke::new(1_f32, t.accent.gamma_multiply(0.24 + active * 0.33)),
+        StrokeKind::Inside,
+    );
+    p.galley(
+        r.left_center() + vec2(12., -galley.size().y / 2.),
+        galley,
+        TEXT,
+    );
+    icon(
+        p,
+        r.right_center() - vec2(18., 0.),
+        if selected { Icon::Check } else { Icon::Reply },
+        t.accent,
+    );
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, label));
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+pub(super) fn suggestions(
+    ui: &mut Ui,
+    message: &crate::history::Message,
+    t: &Theme,
+    reply: &mut Option<Reply>,
+    chosen: Option<&crate::history::DraftReplies>,
+) {
+    // Codex also formats each question as Markdown in the text. Only
+    // replace that exact generated block. Preserve any surrounding prose.
+    let mut rest = message.text.as_str();
+    let many = message.questions.len() > 1;
+    for (n, q) in message.questions.iter().enumerate() {
+        let mut block = q.title.clone();
+        for option in &q.options {
+            block.push_str("\n- ");
+            block.push_str(option);
+        }
+        if let Some((prefix, suffix)) = rest
+            .split_once(&block)
+            .or_else(|| rest.split_once(&q.title))
+        {
+            if !prefix.trim().is_empty() {
+                crate::markdown::render(ui, prefix.trim());
+            }
+            rest = suffix;
+        } else if !rest.is_empty() {
+            crate::markdown::render(ui, rest);
+            rest = "";
+        }
+        if many {
+            ui.label(
+                RichText::new(format!("Question {}", n + 1))
+                    .small()
+                    .color(MUTED),
+            );
+        }
+        crate::markdown::render(ui, &q.title);
+        for option in &q.options {
+            let text = if many {
+                format!("{}. {option}", n + 1)
+            } else if option.trim() == "/clear" {
+                format!("My reply is {option}")
+            } else {
+                option.clone()
+            };
+            let selected =
+                chosen.is_some_and(|c| c.key == message.key && c.selected.get(&n) == Some(&text));
+            if button(ui, option, t, selected).clicked() {
+                *reply = Some(Reply::Suggestion {
+                    key: message.key.clone(),
+                    field: n,
+                    text,
+                });
+            }
+        }
+    }
+    if !rest.trim().is_empty() {
+        crate::markdown::render(ui, rest.trim());
+    }
+    ui.label(
+        RichText::new("Choose a reply, then press Enter to send.")
+            .size(12.)
+            .color(MUTED),
+    );
+}

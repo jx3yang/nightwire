@@ -47,6 +47,73 @@ pub(super) fn claude_workspace(path: &Path, sid: &str) -> Option<PathBuf> {
     None
 }
 
+/// Public Codex async prompts have no pending RPC. Copy only their display
+/// fields, never a tool's arguments or arbitrary Markdown from the message.
+pub(super) fn suggestions(
+    row: &mut Value,
+    item: &Value,
+    text: &mut String,
+    page_bytes: &mut usize,
+) {
+    if item["delivery"] != "async"
+        || !matches!(item["type"].as_str(), Some("agentMessage" | "AgentMessage"))
+    {
+        return;
+    }
+    let Some(items) = item["questions"].as_array() else {
+        return;
+    };
+    let mut questions = Vec::new();
+    let mut bytes = 0;
+    for q in items {
+        let Some(title) = q["title"].as_str().filter(|s| !s.trim().is_empty()) else {
+            return;
+        };
+        let options = match &q["options"] {
+            Value::Null => &[][..],
+            Value::Array(values) => values.as_slice(),
+            _ => return,
+        };
+        bytes += title.len() + 2;
+        for option in options {
+            let Some(label) = option.as_str().filter(|s| !s.trim().is_empty()) else {
+                return;
+            };
+            bytes += label.len() + 3;
+        }
+        // Keep malformed metadata from multiplying the bounded transcript page.
+        if bytes > 100_000 {
+            return;
+        }
+        questions.push(json!({"title":title,"options":options}));
+    }
+    if questions
+        .iter()
+        .any(|q| q["options"].as_array().is_some_and(|a| !a.is_empty()))
+    {
+        if text.trim().is_empty() {
+            text.clear();
+            for question in &questions {
+                if !text.is_empty() {
+                    text.push_str("\n\n");
+                }
+                text.push_str(question["title"].as_str().unwrap_or_default());
+                for option in question["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    text.push_str("\n- ");
+                    text.push_str(option);
+                }
+            }
+        }
+        *page_bytes += bytes;
+        row["questions"] = questions.into();
+    }
+}
+
 pub fn visible_message(
     agent: &str,
     sid: &str,

@@ -6,6 +6,7 @@ pub enum Kind {
     #[default]
     Chat,
     Compaction,
+    Clear,
     Tool {
         shell: bool,
         status: Outcome,
@@ -37,6 +38,7 @@ impl Kind {
                 exit: row["exit"].as_i64(),
             },
             "compaction" => Self::Compaction,
+            "clear" => Self::Clear,
             _ => Self::Chat,
         }
     }
@@ -45,8 +47,32 @@ impl Kind {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct Suggestion {
+    pub title: String,
+    pub options: Vec<String>,
+}
+
+#[derive(Clone)]
+pub struct DraftReplies {
+    pub key: String,
+    pub start: usize,
+    pub selected: std::collections::BTreeMap<usize, String>,
+}
+impl DraftReplies {
+    pub fn text(&self) -> String {
+        self.selected
+            .values()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Message {
+    #[serde(skip)]
+    pub questions: Vec<Suggestion>,
     #[serde(default)]
     pub uploads: Vec<crate::pictures::Upload>,
     #[serde(skip)]
@@ -63,6 +89,7 @@ pub struct Message {
 impl Message {
     pub fn outgoing(text: String, key: &str, stamp: &str) -> Self {
         Self {
+            questions: vec![],
             uploads: vec![],
             pictures: vec![],
             kind: Kind::Chat,
@@ -83,6 +110,11 @@ impl Message {
             .map(str::to_owned)
             .unwrap_or_else(|| format!("item-{index}"));
         Some(Self {
+            questions: if row["role"] == "Codex" && row["questions"].is_array() {
+                serde_json::from_value(row["questions"].clone()).unwrap_or_default()
+            } else {
+                Vec::new()
+            },
             uploads: vec![],
             pictures,
             key,
@@ -112,6 +144,7 @@ fn latest_action(v: &Value, page: &[Message]) -> Option<String> {
     let last = page.last()?;
     match last.kind {
         Kind::Compaction => Some("Context summarized".into()),
+        Kind::Clear => None,
         Kind::Tool {
             status: Outcome::Running,
             ..
@@ -147,6 +180,7 @@ pub struct Question {
 
 #[derive(Default)]
 pub struct History {
+    pub context: Value,
     pub workspace: Option<std::path::PathBuf>,
     pub messages: Vec<Message>,
     pub action: Option<String>,
@@ -288,6 +322,7 @@ impl History {
             self.messages = page;
             return;
         }
+        self.context = v["context"].clone();
         self.owned = v["owned"].as_bool().unwrap_or(false);
         self.steer = v["steer"]
             .as_str()
@@ -370,6 +405,7 @@ impl History {
             if new.key == old.key
                 && new.role == old.role
                 && new.text == old.text
+                && new.questions == old.questions
                 && new.kind == old.kind
                 && new.pictures == old.pictures
             {

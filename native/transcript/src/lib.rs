@@ -12,6 +12,7 @@ use std::{
 
 mod activity;
 pub mod compatible;
+pub mod context;
 pub mod discovery;
 pub mod history;
 pub mod koji;
@@ -317,21 +318,27 @@ pub fn lead_page(lead: Lead, before: Option<&str>, timeline: bool) -> Result<Val
 fn read_lead(lead: &Lead, before: Option<&str>, timeline: bool) -> Result<Value> {
     let mut file = lead_file(lead)?;
     let size = file.metadata()?.len();
+    let sample = before
+        .is_none()
+        .then(|| context::sample(&mut file, &lead.agent, &lead.sid, None, 0));
     if lead.agent == "codex" && before.is_none_or(|c| c.starts_with("item:")) {
         let result = projected(&lead.sid, 0, size, before, View::lead(timeline));
         if result.is_ok() || before.is_some() {
-            return result;
+            return context::attach(result, sample);
         }
     }
     let end = line_cursor(before, size)?;
-    page(
-        &mut file,
-        0,
-        end,
-        &lead.agent,
-        &lead.sid,
-        None,
-        View::lead(timeline),
+    context::attach(
+        page(
+            &mut file,
+            0,
+            end,
+            &lead.agent,
+            &lead.sid,
+            None,
+            View::lead(timeline),
+        ),
+        sample,
     )
 }
 
@@ -388,11 +395,17 @@ fn read_child(lead: &Lead, sid: &str, before: Option<&str>, timeline: bool) -> R
                 View::branch(timeline),
             );
             if result.is_ok() || before.is_some() {
-                return result;
+                let sample = if before.is_none() {
+                    let start = child_start(&mut file, &child.sid, header, inherited)?;
+                    Some(context::sample(&mut file, "codex", sid, None, start))
+                } else {
+                    None
+                };
+                return context::attach(result, sample);
             }
         }
         (
-            codex_start(&mut file, header, inherited)?,
+            child_start(&mut file, &child.sid, header, inherited)?,
             child.sid.as_str(),
             None,
         )
@@ -400,14 +413,20 @@ fn read_child(lead: &Lead, sid: &str, before: Option<&str>, timeline: bool) -> R
         (0, lead.sid.as_str(), Some(child.sid.as_str()))
     };
     let end = line_cursor(before, file.metadata()?.len())?;
-    page(
-        &mut file,
-        first,
-        end,
-        &lead.agent,
-        session,
-        side,
-        View::branch(timeline),
+    let sample = before
+        .is_none()
+        .then(|| context::sample(&mut file, &lead.agent, session, side, first));
+    context::attach(
+        page(
+            &mut file,
+            first,
+            end,
+            &lead.agent,
+            session,
+            side,
+            View::branch(timeline),
+        ),
+        sample,
     )
 }
 
@@ -425,6 +444,39 @@ fn codex_header(file: &mut File, child: &Child) -> Result<(u64, u64)> {
         header.len() as u64,
         meta["subagent_history_start_ordinal"].as_u64().unwrap_or(0),
     ))
+}
+
+// The prefix copied into a fork is immutable. Check the child header on every
+// read, but walk its potentially very large prefix only once per file.
+fn child_start(file: &mut File, sid: &str, header: u64, inherited: u64) -> Result<u64> {
+    use std::sync::{LazyLock, Mutex};
+    use std::time::SystemTime;
+    type Prefix = (String, SystemTime, u64, u64);
+    static STARTS: LazyLock<Mutex<HashMap<Prefix, u64>>> = LazyLock::new(Mutex::default);
+    if inherited == 0 {
+        return Ok(header);
+    }
+    let meta = file.metadata()?;
+    let Ok(created) = meta.created() else {
+        return codex_start(file, header, inherited);
+    };
+    let key = (sid.to_owned(), created, header, inherited);
+    if let Some(start) = STARTS
+        .lock()
+        .unwrap()
+        .get(&key)
+        .copied()
+        .filter(|n| *n <= meta.len())
+    {
+        return Ok(start);
+    }
+    let start = codex_start(file, header, inherited)?;
+    let mut saved = STARTS.lock().unwrap();
+    if saved.len() >= 256 {
+        saved.clear();
+    }
+    saved.insert(key, start);
+    Ok(start)
 }
 
 fn codex_start(file: &mut File, mut start: u64, inherited: u64) -> Result<u64> {
@@ -509,8 +561,11 @@ fn items(
         {
             row
         } else {
-            let (role, text) = match item["type"].as_str() {
-                Some("agentMessage") => ("Codex", field(&item, "text")?.to_string()),
+            let (role, mut text) = match item["type"].as_str() {
+                Some("agentMessage") => (
+                    "Codex",
+                    item["text"].as_str().unwrap_or_default().to_string(),
+                ),
                 Some("userMessage") => {
                     let text = item["content"]
                         .as_array()
@@ -524,7 +579,11 @@ fn items(
                 }
                 _ => continue,
             };
-            let mut row = json!({"role":role,"text":bounded(&text)});
+            let mut row = json!({"role":role});
+            if view.timeline && lead && role == "Codex" {
+                record::suggestions(&mut row, &item, &mut text, &mut bytes);
+            }
+            row["text"] = bounded(&text).into();
             if view.timeline && item["type"] == "userMessage" {
                 pictures::annotate(&mut row, &item["content"], None);
             }
@@ -697,10 +756,18 @@ fn page(
                 row["timestamp"] = timestamp.into();
                 row["mid"] = format!("line:{start}").into();
                 messages.push(row);
-            } else if let Some((user, text)) = record::visible_message(agent, sid, side, &v) {
+            } else if let Some((user, mut text)) = record::visible_message(agent, sid, side, &v) {
                 let mut row = json!({"timestamp":timestamp,"mid":format!("line:{start}")});
                 if view.timeline && user {
                     pictures::annotate(&mut row, pictures::content(&v), Some(&text));
+                }
+                if view.timeline
+                    && lead
+                    && agent == "codex"
+                    && !user
+                    && v["payload"]["type"] == "item_completed"
+                {
+                    record::suggestions(&mut row, &v["payload"]["item"], &mut text, &mut bytes);
                 }
                 if text.is_empty() && row.get("pictures").is_none() {
                     continue;
@@ -751,6 +818,54 @@ mod tests {
             name: "demo".into(),
             path: PathBuf::new(),
         }
+    }
+    #[test]
+    fn async_prompt_options_survive_both_history_sources_without_exposing_tool_data() -> Result<()>
+    {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE thread_items(thread_id,rollout_ordinal,created_at_ms,item_type,item_json);")?;
+        let mut file = tempfile::tempfile()?;
+        let choices = json!([{"title":"Format?","options":["HTML","CSV"]}]);
+        let text = "Format?\n- HTML\n- CSV";
+        for (i, delivery) in ["async", "normal"].into_iter().enumerate() {
+            let mut item = json!({"type":"agentMessage","delivery":delivery,"phase":"final_answer","text":text,"questions":choices});
+            item["questions"][0]["private"] = "excluded".into();
+            db.execute(
+                "INSERT INTO thread_items VALUES('s',?,12000,'agentMessage',?)",
+                params![i + 1, item.to_string()],
+            )?;
+            item["type"] = "AgentMessage".into();
+            item["content"] = json!([{"type":"Text","text":text}]);
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"event_msg","payload":{"thread_id":"s","type":"item_completed","item":item}})
+            )?;
+        }
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","arguments":"excluded"}})
+        )?;
+        let end = file.metadata()?.len();
+        for view in [View::lead(true), View::branch(true), View::lead(false)] {
+            for p in [
+                items(&db, "s", 0, None, view)?,
+                page(&mut file, 0, end, "codex", "s", None, view)?,
+            ] {
+                let rows = p["messages"].as_array().unwrap();
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[0]["text"], text);
+                assert!(!p.to_string().contains("excluded"));
+                if view.lead && view.timeline {
+                    assert_eq!(rows[0]["questions"], choices);
+                } else {
+                    assert!(rows[0].get("questions").is_none());
+                }
+                assert!(rows[1].get("questions").is_none());
+            }
+        }
+        Ok(())
     }
     #[test]
     fn projection_paging_filters_tools_and_inherited_history() -> Result<()> {

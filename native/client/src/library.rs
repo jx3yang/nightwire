@@ -423,6 +423,24 @@ pub(super) struct Shared {
 }
 
 impl State {
+    pub(super) fn place_created(&mut self, id: &str, folder: &str, committed: bool) {
+        if !self.library.folders.contains_key(folder) {
+            return;
+        }
+        if committed {
+            // The authoritative revision arrives on the next list. Show the
+            // acknowledged placement immediately without a second host write.
+            self.library.assign(id, folder);
+            self.list_version += 1;
+        } else if let Err(err) = self.organize(Edit::Place {
+            id,
+            folder,
+            anchor: None,
+            create: false,
+        }) {
+            self.draft().notice = format!("Session started. {err}");
+        }
+    }
     fn submit_library(&mut self, rev: u64) {
         let body =
             serde_json::json!({"op":"organize","revision":rev,"library":self.library.export()});
@@ -489,7 +507,7 @@ impl State {
                 for e in events {
                     list |= matches!(
                         field(e, "kind"),
-                        "started" | "finished" | "library" | "inbox" | "seen"
+                        "started" | "finished" | "cleared" | "library" | "inbox" | "seen"
                     );
                     read |= e["id"] == self.target.1 && e["kind"] != "seen";
                 }

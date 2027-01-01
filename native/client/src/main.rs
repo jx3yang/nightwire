@@ -38,8 +38,12 @@ fn field<'a>(v: &'a Value, key: &str) -> &'a str {
 
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Draft {
+    #[serde(skip)]
+    replies: Option<Box<history::DraftReplies>>,
     #[serde(default)]
     images: Vec<pictures::Upload>,
+    #[serde(default)]
+    folder: String,
     #[serde(skip)]
     loading: usize,
     text: String,
@@ -73,6 +77,7 @@ struct State {
     home: Home,
     intake: pictures::Intake,
     native_images: bool,
+    session_folders: bool,
     transport: Transport,
     machines: Vec<String>,
     endpoints: Vec<String>,
@@ -106,6 +111,7 @@ impl State {
             home: Home::default(),
             intake: Default::default(),
             native_images: false,
+            session_folders: false,
             transport,
             machines,
             endpoints: Vec::new(),
@@ -220,7 +226,10 @@ impl State {
         };
         if let Err(unsent) = self.transport.jobs.send(job) {
             self.online = false;
-            if matches!(field(&unsent.0.body, "op"), "send" | "steer" | "stop") {
+            if matches!(
+                field(&unsent.0.body, "op"),
+                "send" | "steer" | "stop" | "clear"
+            ) {
                 self.write_reply(unsent.0, None);
             } else if unsent.0.body["op"] == "answer" {
                 self.reply((unsent.0, None));
@@ -259,6 +268,14 @@ impl State {
         self.history = Default::default();
         self.read_job = None;
         self.read(false);
+    }
+    fn start_in(&mut self, folder: &str) {
+        self.home.open = false;
+        self.select(NEW);
+        self.focus_editor = true;
+        if !self.draft().writing {
+            self.draft().folder = folder.into();
+        }
     }
     fn select(&mut self, id: &str) {
         self.select_from(id, false);
@@ -302,6 +319,7 @@ impl State {
         };
         self.target = (index, String::new());
         self.native_images = false;
+        self.session_folders = false;
         self.shared = Default::default();
         self.library = self
             .endpoints
@@ -319,8 +337,46 @@ impl State {
         self.reset_history();
         self.refresh();
     }
+    fn clear_context(&mut self) {
+        if self.is_child() || self.archive() || self.row().is_none() || self.draft().writing {
+            return;
+        }
+        let notice = if self.is_new() || self.history.context["cleared"] == true {
+            "This chat already has a fresh context."
+        } else if self.active() || self.history.owned || self.status() == "External" {
+            "Finish or stop this turn first. Nothing was sent."
+        } else if self.draft().loading > 0 || !self.draft().images.is_empty() {
+            "Remove the attachments before clearing context."
+        } else if !self.online {
+            "Host offline. Context unchanged."
+        } else {
+            ""
+        };
+        if !notice.is_empty() {
+            self.draft().notice = notice.into();
+            return;
+        }
+        let Ok(key) = config::random() else {
+            self.draft().notice = "Could not create a request ID.".into();
+            return;
+        };
+        let draft = self.draft();
+        // A clear request never becomes a message, including on older hosts.
+        if draft.text.trim() == "/clear" {
+            draft.text.clear();
+        }
+        draft.writing = true;
+        draft.retry = None;
+        draft.retry_turn = None;
+        draft.notice = "Clearing context…".into();
+        self.request(json!({"op":"clear","id":self.target.1,"request_id":&key[..32]}));
+    }
     fn write(&mut self, stop: bool) {
         if self.is_child() || self.row().is_none() || self.draft().writing {
+            return;
+        }
+        if !stop && self.draft().text.trim() == "/clear" {
+            self.clear_context();
             return;
         }
         if !stop && !self.can_send() {
@@ -330,6 +386,17 @@ impl State {
         let mut body = json!({"op":if stop{"stop"}else{"send"},"id":self.target.1});
         if stop && let Some(token) = &turn {
             body["target_turn"] = token.clone().into();
+        }
+        if !stop && self.is_new() && !self.draft().folder.is_empty() {
+            let folder = self.draft().folder.clone();
+            if !self.library.folders.contains_key(&folder) {
+                self.draft().notice =
+                    "Folder changed. Choose a folder using +. Your draft is saved.".into();
+                return;
+            }
+            if self.session_folders {
+                body["folder"] = folder.into();
+            }
         }
         let draft = self.draft();
         if !stop && (!draft.has_content() || draft.loading > 0) {
@@ -356,6 +423,7 @@ impl State {
             // Clear the editor in this frame. Text typed while the host is
             // responding is the *next* draft, never part of this request.
             let prompt = std::mem::take(&mut draft.text);
+            draft.replies = None;
             body["prompt"] = prompt.clone().into();
             let mut bubble = history::Message::outgoing(prompt, &key, "Sending…");
             bubble.uploads = std::mem::take(&mut draft.images);
@@ -382,6 +450,29 @@ impl State {
         let stop = job.body["op"] == "stop";
         let result = reply.unwrap_or_default();
         let status = field(&result, "status");
+        if job.body["op"] == "clear" {
+            let draft = self.drafts.entry(job.target.clone()).or_default();
+            draft.writing = false;
+            draft.notice = match status {
+                "cleared" => "Context cleared. Your next message starts fresh.",
+                "duplicate" => "This clear request was already handled.",
+                "busy" => "Active or queued work remains. Context unchanged.",
+                "service required" => {
+                    "Clear this linked chat in Discord or update the shared host."
+                }
+                _ => "Clear unconfirmed. Check the chat and host version before retrying.",
+            }
+            .into();
+            if self.target == job.target {
+                self.focus_editor = true;
+                if matches!(status, "cleared" | "duplicate") {
+                    self.reset_history();
+                } else {
+                    self.next_read = Instant::now();
+                }
+            }
+            return;
+        }
         let ok = matches!(
             status,
             "accepted" | "started" | "steering" | "queued" | "held" | "duplicate"
@@ -399,9 +490,12 @@ impl State {
             draft.text = original;
             draft.images.splice(0..0, job.images.iter().cloned());
         }
-        if !stop && ok && job.target.1 == NEW {
+        let destination = if !stop && ok && job.target.1 == NEW {
             draft.choices = None;
-        }
+            std::mem::take(&mut draft.folder)
+        } else {
+            String::new()
+        };
         if !stop && !status.is_empty() {
             draft.retry = None;
             draft.retry_turn = None;
@@ -413,6 +507,7 @@ impl State {
             "image failed" => "Couldn’t prepare the images. Your draft is saved.",
             "images too large" => "Images too large for one send. Split them into smaller groups.",
             "busy" => "This session is working in another turn. Your draft is saved.",
+            "folder unavailable" => "Folder changed. Choose a folder using +. Your draft is saved.",
             "session unavailable" => {
                 "Check the saved session and its original folder. Your draft is saved."
             }
@@ -488,6 +583,12 @@ impl State {
                 self.history.jump = true;
                 self.read(false);
             }
+        }
+        if !destination.is_empty()
+            && status == "accepted"
+            && let Some(id) = result["id"].as_str()
+        {
+            self.place_created(id, &destination, job.body["folder"].is_string());
         }
         // Drop the result of any pre-write list. It cannot contain a new session.
         self.list_job = None;
@@ -579,7 +680,7 @@ impl State {
             }
             return;
         }
-        if matches!(op, "send" | "steer" | "stop") {
+        if matches!(op, "send" | "steer" | "stop" | "clear") {
             self.write_reply(job, result);
             return;
         }
@@ -604,6 +705,7 @@ impl State {
             }
             self.health = field(&v, "health").replace('\n', "   ·   ");
             self.native_images = v["pictures"] == 1;
+            self.session_folders = v["session_folders"] == 1;
             self.catalog = v["catalog"].take();
             let mut rows = v["sessions"]
                 .take()

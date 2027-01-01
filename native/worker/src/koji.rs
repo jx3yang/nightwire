@@ -220,6 +220,8 @@ async fn converse(
     let mut pipe = Pipe::spawn(bridge(), &req, commands, events)?;
     pipe.send(data).await?;
     let mut current = None;
+    let mut model = req.model;
+    let mut window = None;
     while let Some(v) = pipe.next().await? {
         match v["type"].as_str() {
             Some("started") if current.is_none() => {
@@ -227,9 +229,11 @@ async fn converse(
                 ensure!(valid(id) && req.session.as_deref().is_none_or(|s| s == id));
                 current = Some(id.to_owned());
                 pipe.emit(Event::Session(id.into()))?;
-                if let Some(model) = v["model"].as_str() {
+                window = v["context_window"].as_u64();
+                if let Some(name) = v["model"].as_str() {
+                    model = Some(name.to_owned());
                     pipe.emit(Event::AgentSettings(
-                        Some(model.to_owned()),
+                        model.clone(),
                         v["effort"].as_str().map(str::to_owned),
                     ))?;
                 }
@@ -248,6 +252,12 @@ async fn converse(
                     Some("shell") => None,
                     _ => bail!("invalid timing"),
                 };
+                if let (Some((input, _)), Some(sid)) = (api, current.as_deref())
+                    && input > 0
+                    && !cfg!(test)
+                {
+                    let _ = crate::context::save_koji(sid, model.as_deref(), input, window);
+                }
                 pipe.emit(Event::KojiTiming { elapsed, api })?;
             }
             Some("commentary") if current.is_some() => pipe.emit(Event::Commentary(

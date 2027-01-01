@@ -192,6 +192,24 @@ async fn resume_steer_question_and_final_message() {
             send(&mut reply,json!({"method":"item/agentMessage/delta","params":{"threadId":SID,"turnId":tid,"delta":delta}})).await.unwrap();
         }
         assert!(matches!(received.recv().await, Some(Event::TextStarted)));
+        send(&mut reply,json!({"method":"item/completed","params":{"threadId":SID,"turnId":"t","item":{
+            "type":"agentMessage","phase":"final_answer","delivery":"async","text":"Which format?\n- HTML\n- CSV",
+            "questions":[{"title":"Which format?","options":["HTML","CSV"]}]
+        }}})).await.unwrap();
+        assert!(
+            matches!(received.recv().await,Some(Event::Commentary(text)) if text=="Which format?\n- HTML\n- CSV")
+        );
+        tx.send(Command::Steer("CSV".into(), Some(-7))).unwrap();
+        let update = read(&mut lines).await;
+        assert_eq!(update["method"], "turn/steer");
+        assert_eq!(update["params"]["input"][0]["text"], "CSV");
+        send(
+            &mut reply,
+            json!({"id":update["id"],"result":{"turnId":"t"}}),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(received.recv().await,Some(Event::Steered(r)) if r.message==Some(-7)));
         for (tid, phase, body) in [
             ("unrelated", "commentary", "ignore"),
             ("t", "commentary", "progress"),
@@ -246,6 +264,29 @@ async fn resume_steer_question_and_final_message() {
     ));
     assert!(samples.try_recv().is_err());
     assert!(matches!(result,Ok(Event::Answer(answer)) if answer=="done"));
+}
+
+#[test]
+fn async_prompts_and_notices_cannot_overwrite_the_final_answer() {
+    let mut answer = "Actual result".to_owned();
+    for (item, expected) in [
+        (
+            json!({"type":"agentMessage","phase":"final_answer","delivery":"async","text":"Still working."}),
+            "Still working.",
+        ),
+        (
+            json!({"type":"agentMessage","phase":"final_answer","delivery":"async","questions":[{"title":"Ready?","options":["Yes","No"]}]}),
+            "Ready?\n- Yes\n- No",
+        ),
+        (
+            json!({"type":"agentMessage","phase":"final_answer","delivery":"async","text":"Ready?","questions":[{"title":"Ready?"}]}),
+            "Ready?",
+        ),
+    ] {
+        let event = public_update("item/completed", &json!({"item":item}), &mut answer);
+        assert!(matches!(event,Some(Event::Commentary(s)) if s==expected));
+        assert_eq!(answer, "Actual result");
+    }
 }
 
 #[tokio::test]

@@ -7,6 +7,7 @@ use nightwire_transcript::discovery::{Inventory, PREFIX};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::io::IsTerminal;
 
+pub(crate) mod clear;
 mod dispatch;
 pub(crate) mod durable;
 mod inbox;
@@ -290,6 +291,9 @@ impl Node {
         db.execute_batch(shared::SCHEMA)?;
         db.execute_batch(inbox::SCHEMA)?;
         db.execute_batch(mail::SCHEMA)?;
+        db.execute_batch(clear::SCHEMA)?;
+        db.execute_batch("CREATE TRIGGER IF NOT EXISTS finish_context_clear AFTER UPDATE OF sid ON sessions
+            WHEN NEW.sid IS NOT NULL BEGIN UPDATE context_clears SET fresh=0 WHERE chat=NEW.id AND fresh=1; END;")?;
         Ok(Self::from_db(db, cwd, full))
     }
     fn from_db(db: Connection, cwd: PathBuf, full: bool) -> Self {
@@ -339,6 +343,9 @@ impl Node {
         if op == "seen" {
             return inbox::seen(&self.db.lock().unwrap(), &v);
         }
+        if op == "clear" {
+            return clear::handle(self, &v).await;
+        }
         // Capture before loading the page. A concurrent reply must remain unread.
         let pending = if op == "read" && v.get("before").is_none() {
             inbox::pending(&self.db.lock().unwrap(), field(&v, "id")?)?
@@ -363,6 +370,24 @@ impl Node {
                 }
             }
             mail::overlay(&self.db.lock().unwrap(), &id, latest, &mut reply)?;
+            if latest {
+                if reply["context"].is_null()
+                    && !id.starts_with("child:")
+                    && !id.starts_with("new:")
+                {
+                    let node = self.clone();
+                    if let Ok(Some(snapshot)) =
+                        tokio::task::spawn_blocking(move || lineage::context(&node, &id)).await
+                    {
+                        reply["context"] = snapshot;
+                    }
+                }
+                if reply["context"].is_object() {
+                    commands::catalog::profiles()
+                        .await
+                        .context(&mut reply["context"]);
+                }
+            }
         }
         if let Some(version) = pending {
             reply["unread_version"] = version.into();
@@ -420,8 +445,9 @@ impl Node {
             if op == "read" {
                 // The desktop prefers original Markdown. Older clients and migrated
                 // sessions still use the Discord history (with its own cursor space).
-                let provider_page =
-                    before.is_some_and(|c| c.starts_with("item:") || c.starts_with("line:"));
+                let provider_page = before.is_some_and(|c| {
+                    c.starts_with("item:") || c.starts_with("line:") || c.starts_with("past:")
+                });
                 if v["source"] == "provider" && (before.is_none() || provider_page) {
                     dispatch::check(linked, id).await?;
                     let node = self.clone();
@@ -473,9 +499,17 @@ impl Node {
                     json!({"answer":"Send a prompt to start a session on this machine.","state":"New"}),
                 );
             }
-            let provider_page =
-                before.is_some_and(|c| c.starts_with("item:") || c.starts_with("line:"));
-            if (timeline || id.starts_with(PREFIX)) && (before.is_none() || provider_page) {
+            let provider_page = before.is_some_and(|c| {
+                c.starts_with("item:")
+                    || c.starts_with("line:")
+                    || c.starts_with("past:")
+                    || c.starts_with("saved:")
+            });
+            if (before.is_none() || provider_page)
+                && (timeline
+                    || id.starts_with(PREFIX)
+                    || clear::managed(&self.db.lock().unwrap(), id)?)
+            {
                 let node = self.clone();
                 let local = id.to_owned();
                 let cursor = before.map(str::to_owned);
@@ -598,7 +632,7 @@ impl Node {
             })
             .count();
         Ok(
-            json!({"sessions":sessions,"health":health(active),"catalog":menu,"pictures":1,"discovery":1,"home":1}),
+            json!({"sessions":sessions,"health":health(active),"catalog":menu,"session_folders":1,"pictures":1,"discovery":1,"home":1}),
         )
     }
     fn mutate(
@@ -626,6 +660,13 @@ impl Node {
         ensure!(!self.draining.load(Ordering::Acquire), "Backend replacing");
         let cwd = self.cwd.to_str().context("Workspace path unavailable")?;
         let new = target.strip_prefix("new:");
+        let folder = match v.get("folder") {
+            Some(f) => {
+                ensure!(new.is_some() && op == "send");
+                f.as_str().context("Folder name required")?
+            }
+            None => "",
+        };
         if let Some(a) = new {
             ensure!(AGENTS.contains(&a));
         }
@@ -694,18 +735,18 @@ impl Node {
                 "INSERT OR IGNORE INTO sessions(id,agent,cwd,sid,name) VALUES(?,?,?,?,?)",
                 params![external, lead.agent, lead.cwd.to_str(), lead.sid, name],
             )?;
-            ensure!(tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND agent=? AND cwd=? AND sid=?)",
-                params![external, lead.agent, lead.cwd.to_str(), lead.sid],
-                |r| r.get::<_, bool>(0)
-            )?);
-            (
-                external.to_string(),
-                lead.agent.clone(),
-                Some(lead.sid.clone()),
-            )
+            let saved: Option<String> = tx.query_row(
+                "SELECT sid FROM sessions WHERE id=? AND agent=? AND cwd=?",
+                params![external, lead.agent, lead.cwd.to_str()],
+                |r| r.get(0),
+            )?;
+            ensure!(saved.as_ref() == Some(&lead.sid) || clear::managed(&tx, external)?);
+            (external.to_string(), lead.agent.clone(), saved)
         } else if let Some(agent) = new {
             let id = config::random()?[..32].to_owned();
+            if !shared::place_new(&tx, &id, folder)? {
+                return Ok(json!({"status":"folder unavailable"}));
+            }
             let title = pictures::unpack(prompt).map_or(prompt, |(title, _)| title);
             let name = if title.is_empty() { "Image" } else { title }
                 .chars()
@@ -737,7 +778,7 @@ impl Node {
         if sid.as_ref().is_some_and(|s| history::occupied(&agent, s)) {
             return Ok(json!({"status":"busy"}));
         }
-        if new.is_none() && sid.is_none() {
+        if new.is_none() && sid.is_none() && !clear::fresh(&tx, &id)? {
             return Ok(json!({"status":"missing session, start a new one"}));
         }
         let saved = tx
@@ -1009,6 +1050,35 @@ mod tests {
                 .count(),
             1
         );
+        let clear = json!({"op":"clear","id":id,"request_id":"2".repeat(32)});
+        assert_eq!(node.handle(clear).await?["status"], "cleared");
+        let fresh = node.handle(json!({"op":"read","id":id})).await?;
+        assert_eq!(fresh["context"]["cleared"], true);
+        assert_eq!(fresh["before"], "past:1:");
+        let list = node.handle(json!({"op":"list"})).await?;
+        assert_eq!(
+            list["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["id"] == id)
+                .count(),
+            1
+        );
+        send["request_id"] = "3".repeat(32).into();
+        assert_eq!(node.handle(send.clone()).await?["status"], "accepted");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !node.turns.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        let after: (String, String) = node.db.lock().unwrap().query_row(
+            "SELECT sid,cwd FROM sessions WHERE id=?",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(after, ("fake-session".into(), cwd.to_str().unwrap().into()));
         fs::write(&path, b"changed")?;
         send["request_id"] = "b".repeat(32).into();
         assert_eq!(node.handle(send).await?["status"], "session unavailable");

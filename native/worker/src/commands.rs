@@ -2,7 +2,7 @@ use super::*;
 pub(crate) mod catalog;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{BufRead, BufReader},
     path::Path,
     sync::LazyLock,
 };
@@ -258,6 +258,10 @@ fn release_session(
         tx.execute(&format!("DELETE FROM {table} WHERE tid=?"), [tid])?;
     }
     tx.execute(
+        "UPDATE context_clears SET fresh=0 WHERE chat=? AND fresh=1",
+        [tid],
+    )?;
+    tx.execute(
         "UPDATE threads SET session=NULL,agent=coalesce(?,agent) WHERE id=?",
         params![next, tid],
     )?;
@@ -294,81 +298,7 @@ fn release_session(
 }
 use crate::providers::other;
 use nightwire_transcript::history::files;
-fn snapshot(path: &Path, detail: bool) -> Option<String> {
-    let mut file = fs::File::open(path).ok()?;
-    let offset = file.metadata().ok()?.len().saturating_sub(1 << 21);
-    file.seek(SeekFrom::Start(offset)).ok()?;
-    let mut data = vec![];
-    file.take(1 << 21).read_to_end(&mut data).ok()?;
-    let mut info = None;
-    let mut model = "Codex".to_string();
-    for line in data
-        .split(|&b| b == b'\n')
-        .skip(usize::from(offset > 0))
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-    {
-        if line.len() > 131072 {
-            continue;
-        }
-        let Ok(ev) = serde_json::from_slice::<Value>(line) else {
-            continue;
-        };
-        let p = &ev["payload"];
-        if ev["type"] == "compacted" {
-            break;
-        }
-        if ev["type"] == "turn_context" && info.is_some() {
-            if let Some(m) = p["model"].as_str().filter(|m| valid_model(m)) {
-                model = format!("Codex · {m}");
-            }
-            break;
-        }
-        if info.is_none()
-            && ev["type"] == "event_msg"
-            && p["type"] == "token_count"
-            && p["info"]["last_token_usage"]["total_tokens"].is_u64()
-        {
-            info = Some(p["info"].clone());
-        }
-    }
-    let i = info?;
-    let last = &i["last_token_usage"];
-    let used = last["total_tokens"].as_u64()?;
-    let Some(window) = i["model_context_window"].as_u64().filter(|n| *n > 0) else {
-        return Some(format!("{model} · {used} tokens · window unknown"));
-    };
-    let pct = used as f64 * 100. / window as f64;
-    let fill = (pct / 10.).round().min(10.) as usize;
-    let mut body = format!(
-        "{model} · {}{} {pct:.1}% used · {:.1}% left",
-        "█".repeat(fill),
-        "░".repeat(10 - fill),
-        (100. - pct).max(0.)
-    );
-    if detail {
-        body += &format!(
-            "\n{used} / {window} tokens · {} free",
-            window.saturating_sub(used)
-        );
-        for (key, label) in [
-            ("input_tokens", "input"),
-            ("cached_input_tokens", "cached"),
-            ("output_tokens", "output"),
-            ("reasoning_output_tokens", "reasoning"),
-        ] {
-            if let Some(n) = last[key].as_u64() {
-                body += &format!(" · {n} {label}");
-            }
-        }
-        if let Some(total) = i["total_token_usage"]["total_tokens"].as_u64() {
-            body += &format!("\nSession total · {total} tokens including repeated context");
-        }
-    }
-    Some(body)
-}
-fn inspect(s: &Store, tid: &str, page: usize) -> Result<String> {
+fn inspect(s: &Store, tid: &str, page: usize, profiles: &catalog::Profiles) -> Result<String> {
     let parent = tid == s.parent;
     let db = s.db()?;
     let mut query=db.prepare("SELECT t.id,t.agent,t.session,t.cwd FROM threads t LEFT JOIN activity a ON a.tid=t.id WHERE owner=? AND (? OR t.id=?) ORDER BY a.updated DESC,t.id LIMIT 8 OFFSET ?")?;
@@ -390,28 +320,16 @@ fn inspect(s: &Store, tid: &str, page: usize) -> Result<String> {
             },
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let paths = if rows.iter().any(|r| r.1 == "codex") {
-        files()?
-    } else {
-        vec![]
-    };
     let mut lines = vec![];
     for (id, agent, sid, cwd) in rows {
         let body = match sid {
-            None => format!("{agent} · Context pending the first saved turn."),
-            Some(sid) => if agent == "codex" {
-                paths
-                    .iter()
-                    .find(|(_, key, p)| {
-                        key == &sid && history::metadata(p, key).as_deref() == Some(Path::new(&cwd))
-                    })
-                    .and_then(|(_, _, p)| snapshot(p, !parent))
-            } else {
-                other(&[&agent, &sid, &cwd])
-                    .ok()
-                    .and_then(|v| v.as_str().map(String::from))
-            }
-            .unwrap_or_else(|| format!("{agent} · No recent context snapshot.")),
+            None => format!("{agent} · No active context. The next message starts fresh."),
+            Some(sid) => crate::context::read(&agent, &sid, Path::new(&cwd))
+                .map(|mut snapshot| {
+                    profiles.context(&mut snapshot);
+                    crate::context::describe(&snapshot, !parent)
+                })
+                .unwrap_or_else(|| format!("{agent} · No recent context snapshot.")),
         };
         lines.push(if parent {
             format!("<#{id}> · {}", clip(&body, 190))
@@ -434,8 +352,10 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str, cmd: &str) -> Result<S
             let a = app.clone();
             let id = tid.to_owned();
             let page = page_number(v);
+            let profiles = catalog::profiles().await;
             let context =
-                tokio::task::spawn_blocking(move || inspect(&a.store, &id, page)).await??;
+                tokio::task::spawn_blocking(move || inspect(&a.store, &id, page, &profiles))
+                    .await??;
             if cmd == "context" {
                 return Ok(context);
             }
@@ -556,7 +476,7 @@ fn discover(s: &Store, agent: &str, query: &str, max: usize) -> Result<Rows> {
     let query = query.trim().to_lowercase();
     let mut rows = Rows::new();
     if agent != "codex" {
-        let saved = other(&[agent])?;
+        let saved = other(agent)?;
         for row in saved.as_array().context("Invalid history")? {
             if let (Some(id), Some(folder)) = (row[0].as_str(), row[1].as_str())
                 && seen.insert(id.to_owned())
@@ -859,7 +779,10 @@ mod tests {
         let ev = json!({"type":"event_msg","payload":{"type":"token_count","info":{"model_context_window":2000,"last_token_usage":{"total_tokens":500},"total_token_usage":{"total_tokens":10000}}}});
         let model = json!({"type":"turn_context","payload":{"model":"sample-model"}});
         fs::write(&p, format!("{model}\n{ev}\nincomplete"))?;
-        let body = snapshot(&p, true).unwrap();
+        let mut sample =
+            nightwire_transcript::context::sample(&mut fs::File::open(&p)?, "codex", "", None, 0);
+        crate::context::Limits::default().enrich(&mut sample, None);
+        let body = crate::context::describe(&sample, true);
         assert!(
             body.contains("sample-model")
                 && body.contains("25.0% used")
@@ -867,7 +790,9 @@ mod tests {
                 && body.contains("10000 tokens")
         );
         fs::write(&p, format!("{ev}\n{}", json!({"type":"compacted"})))?;
-        assert!(snapshot(&p, false).is_none());
+        let sample =
+            nightwire_transcript::context::sample(&mut fs::File::open(&p)?, "codex", "", None, 0);
+        assert!(sample["used"].is_null() && sample["compacted"] == true);
         Ok(())
     }
     #[test]

@@ -81,6 +81,8 @@ Use the parent channel to start or find sessions. Use the task thread for follow
 | Save work for later | `/queue prompt:Run the tests` for the next turn or `/schedule` for a specific delay |
 | Clear pending replies in this thread | `/queue drop_all:True` leaves the active turn and schedules alone |
 | Change model, effort, or access | `/tune` and `/permissions` |
+| Check remaining context and auto-compaction | `/context` in a thread, or in the private channel for a page of sessions |
+| Start fresh in the same chat | `/clear` while idle keeps settings, history, staged files and schedules |
 | Compare approaches or request a review | `/swarm` |
 | Check work across threads | `/board` or `/board inbox:True` |
 | Stop work or close a thread | `/stop` or `/close` |
@@ -92,6 +94,12 @@ Use `/usage hourly:True` in the private channel to get hourly usage and system h
 ### Share a backend with Discord
 
 [Switch to one supervisor](docs/session-api.md#one-supervisor-for-discord-and-the-session-api) to steer linked Codex and Claude turns from Discord or the Windows client. Linked responses go to the original Discord thread. Local-only chats stay separate.
+
+In the Windows client, click **+** beside a [folder](docs/machines.md#folders-latest-and-unread-messages) to start a session there. Click the [context meter](docs/machines.md#session-context) in a chat header to see exact counts, the usable window and when the model may summarize its history. **Clear context** and typing `/clear` have the same effect.
+
+If Codex asks a question while it keeps working, pick a [suggested reply](docs/machines.md#steer-a-running-turn) in the desktop transcript. Edit it if needed and press **Enter** to send. For a paused turn, use **Answer** above the composer.
+
+Existing Discord installations need one command refresh after activating a version that adds `/clear`. Run `.\native\target\nightwire-ready\nightwire.exe register` from the repository root. The desktop command works without this step.
 
 ### Continue a linked session outside Discord
 

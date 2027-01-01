@@ -219,3 +219,35 @@ fn truncated_launch_receipts_require_matching_owners_and_times() -> Result<()> {
     assert!(rows[1]["parent"].is_null());
     Ok(())
 }
+
+#[test]
+fn cleared_chat_stays_in_place_when_a_new_provider_rollout_appears() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let db = database(home)?;
+    let inventory = Inventory::for_profile(home.into());
+    let mut rows = Vec::new();
+    inventory.append(vec![], &mut rows)?;
+    let original = field(&rows[0], "id")?.to_owned();
+    for next in [None, Some(THIRD.to_owned())] {
+        if next.is_some() {
+            db.execute("UPDATE threads SET archived=0 WHERE id=?", [THIRD])?;
+        }
+        let mut saved = Continuations::default();
+        saved.archived.insert(("codex".into(), FIRST.into()));
+        saved.external.insert(original.clone(), next.clone());
+        rows.clear();
+        let sources = inventory.current(vec![], &mut rows, saved)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], original);
+        assert_eq!(sources.contains_key(&original), next.is_some());
+        assert_eq!(inventory.resume(&original)?.0.cwd, home);
+    }
+    let mut saved = Continuations::default();
+    saved.archived.insert(("codex".into(), FIRST.into()));
+    rows.clear();
+    inventory.current(vec![], &mut rows, saved)?;
+    assert_eq!(rows.len(), 1);
+    assert_ne!(rows[0]["id"], original);
+    Ok(())
+}

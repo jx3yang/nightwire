@@ -3,6 +3,7 @@ use egui::*;
 use serde_json::Value;
 mod activity;
 mod composer;
+mod context;
 mod home;
 mod organize;
 mod preferences;
@@ -20,6 +21,7 @@ const LIVE: Color32 = Color32::from_rgb(141, 174, 218);
 
 pub struct Desktop {
     theme: Theme,
+    welcome_icon: Option<TextureHandle>,
     updates: crate::update::Updates,
     tree: tree::Tree,
     editor: organize::Editor,
@@ -56,6 +58,7 @@ impl Desktop {
         crate::fonts::apply(ctx, &mut fonts);
         Self {
             theme,
+            welcome_icon: None,
             fonts,
             tree: Default::default(),
             updates: Default::default(),
@@ -148,7 +151,7 @@ impl Desktop {
             && s.sessions.iter().any(|v| v["id"] == NEW)
         {
             s.home.open = false;
-            s.select(NEW);
+            s.start_in("");
             self.browsing = false;
             s.focus_editor = true;
         }
@@ -280,7 +283,7 @@ impl Desktop {
                 .clicked()
             {
                 s.home.open = false;
-                s.select(NEW);
+                s.start_in("");
                 self.browsing = false;
                 s.focus_editor = true;
             }
@@ -383,7 +386,7 @@ impl Desktop {
                 && tool(ui, Icon::Compose, "New session   Ctrl+N", self.theme.accent).clicked()
             {
                 s.home.open = false;
-                s.select(NEW);
+                s.start_in("");
                 s.focus_editor = true;
             }
             if s.home.open {
@@ -417,7 +420,30 @@ impl Desktop {
                     s.library.title(v)
                 });
             if s.is_new() || s.target.1.is_empty() {
-                label(&p, r, label_text, 21., TEXT);
+                if let Some(folder) = s
+                    .drafts
+                    .get(&s.target)
+                    .map(|d| d.folder.as_str())
+                    .filter(|f| !f.is_empty())
+                {
+                    let mut upper = r;
+                    upper.max.y -= 20.;
+                    label(&p, upper, label_text, 21., TEXT);
+                    let mut lower = r;
+                    lower.min.y = upper.bottom();
+                    icon(
+                        &p,
+                        lower.left_center() + vec2(9., 0.),
+                        Icon::Folder,
+                        self.theme.accent,
+                    );
+                    lower.min.x += 24.;
+                    label(&p, lower, folder, 13., self.theme.accent);
+                    ui.interact(lower, ui.id().with("destination"), Sense::hover())
+                        .on_hover_text(format!("Start in {folder}"));
+                } else {
+                    label(&p, r, label_text, 21., TEXT);
+                }
                 return;
             }
             let mut line = r;
@@ -454,12 +480,12 @@ impl Desktop {
                     _ => agent_color(&s.settings.label(AGENT)),
                 },
             );
-            label(
-                &p,
+            context::status(
+                ui,
+                s,
+                &self.theme,
                 Rect::from_min_max(r.left_bottom() + vec2(14., -22.), r.right_bottom()),
                 &text,
-                12.5,
-                MUTED,
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if tool(ui, Icon::Search, "Find in conversation   Ctrl+F", MUTED).clicked() {
@@ -520,12 +546,26 @@ impl Desktop {
             Stroke::new(1_f32, self.theme.accent.gamma_multiply(0.15)),
         );
     }
-    fn welcome(&self, ui: &mut Ui, s: &State) {
+    fn welcome(&mut self, ui: &mut Ui, s: &State) {
         let r = ui.max_rect();
         let c = r.center();
         if s.is_new() {
             let a = c - vec2(0., 39.);
-            paint_orb(ui, a, 39., &self.theme);
+            // Use the same robot as the taskbar, title bar and Explorer.
+            let logo = self.welcome_icon.get_or_insert_with(|| {
+                let bytes = include_bytes!("nightwire.ico");
+                let rgba = image::load_from_memory_with_format(bytes, image::ImageFormat::Ico)
+                    .expect("bundled Nightwire icon")
+                    .into_rgba8();
+                let pixels = ColorImage::from_rgba_unmultiplied(
+                    [rgba.width() as usize, rgba.height() as usize],
+                    &rgba,
+                );
+                ui.ctx()
+                    .load_texture("nightwire", pixels, TextureOptions::LINEAR)
+            });
+            let icon = Rect::from_center_size(a, Vec2::splat(78.));
+            Image::new((logo.id(), icon.size())).paint_at(ui, icon);
             ui.painter().text(
                 c + vec2(0., 38.),
                 Align2::CENTER_CENTER,
@@ -760,44 +800,4 @@ impl Desktop {
             }
         }
     }
-}
-
-fn blend(a: Color32, b: Color32, k: f32) -> Color32 {
-    let f = |i: usize| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * k.clamp(0., 1.)) as u8;
-    Color32::from_rgb(f(0), f(1), f(2))
-}
-fn crystal(x: f32, y: f32, a: Color32, b: Color32) -> Color32 {
-    let r = x * x + y * y;
-    let edge = (1. - r).max(0.).sqrt();
-    let light = ((x + 0.38).powi(2) + (y + 0.55).powi(2)).sqrt();
-    let band = (y + 0.45 * x + 0.16 * (x * 5.).sin()).abs();
-    let base = blend(Color32::from_rgb(9, 29, 47), b, 0.35 + 0.55 * y);
-    let base = blend(
-        base,
-        a,
-        (-band * 6.).exp() + 0.44 * (-y) + 0.28 * (1. - edge),
-    );
-    blend(
-        base,
-        Color32::WHITE,
-        (-light * 8.).exp() + 0.52 * (-edge * 6.).exp() + 0.55 * (-band * 35.).exp(),
-    )
-}
-
-fn paint_orb(ui: &Ui, c: Pos2, r: f32, w: &Theme) {
-    let mut m = Mesh::default();
-    let n = 48;
-    for j in 0..=n {
-        for i in 0..=n {
-            let angle = std::f32::consts::TAU * i as f32 / n as f32;
-            let v = Vec2::angled(angle) * (j as f32 / n as f32);
-            m.colored_vertex(c + v * r, crystal(v.x, v.y, w.accent, w.secondary));
-            if j * i != 0 {
-                let k = j * (n + 1) + i;
-                m.add_triangle(k - n - 2, k - n - 1, k);
-                m.add_triangle(k - n - 2, k, k - 1);
-            }
-        }
-    }
-    ui.painter().add(m);
 }

@@ -140,7 +140,7 @@ impl Sessions {
     fn node(&self) -> Option<Arc<Node>> {
         self.host.get()?.upgrade()
     }
-    fn notify(&self, tid: &str, kind: &str) {
+    pub(super) fn notify(&self, tid: &str, kind: &str) {
         if let Some(node) = self.node() {
             let _ = node.db.lock().unwrap().execute(
                 "INSERT INTO mesh_events(session,kind) VALUES(?,?)",
@@ -314,8 +314,16 @@ impl Sessions {
             Event::Commentary(_) | Event::Answer(_) | Event::Stopped | Event::FiveHourLimit(_) => {
                 if let Some(t) = self.active.lock().unwrap().get_mut(tid) {
                     t.progress = None;
-                    t.question = None;
+                    // An asynchronous update does not consume a live choice.
+                    // Its explicit answer or close event will remove the key.
+                    if t.question
+                        .as_ref()
+                        .is_some_and(|q| q["options"].as_array().is_none_or(Vec::is_empty))
+                    {
+                        t.question = None;
+                    }
                     if !matches!(event, Event::Commentary(_)) {
+                        t.question = None;
                         t.stopping = true;
                     }
                 }
@@ -393,7 +401,7 @@ pub(super) async fn input(host: &Node, app: &Arc<App>, tid: &str, v: Value) -> R
     tx.execute("INSERT INTO sent VALUES(?,?)", params![key, public])?;
     if op == "send" {
         ensure!(v.get("steer").is_none());
-        if binding.sid.is_none() {
+        if binding.sid.is_none() && !clear::fresh(&s.db()?, tid)? {
             return Ok(json!({"status":"missing session, start a new one"}));
         }
         if live.contains_key(tid) || binding.busy || s.pending(tid)? > 0 {
@@ -543,6 +551,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn clear_is_shared_across_clients_and_only_resets_an_idle_provider() -> Result<()> {
+        let (_dir, app, node) = fixture()?;
+        let db = app.store.db()?;
+        db.execute_batch(
+            "INSERT INTO schedules VALUES('100',123,2);
+            INSERT INTO peers VALUES('100','old-peer');
+            UPDATE prefs SET effort='high' WHERE tid='100';
+            UPDATE discord_cursor SET last_id=721 WHERE tid='100';",
+        )?;
+        app.store.save("100", "previous answer")?;
+        let slash = json!({"id":"42","data":{"name":"clear"}});
+        app.store.enqueue("100", "queued")?;
+        assert_eq!(node.handle(input("clear", 1)).await?["status"], "busy");
+        assert!(app.command(&slash, "100").await?.contains("pending"));
+        assert_eq!(app.store.take("100")?.as_deref(), Some("queued"));
+        app.live
+            .lock()
+            .unwrap()
+            .insert("100".into(), mpsc::unbounded_channel().0);
+        assert_eq!(node.handle(input("clear", 2)).await?["status"], "busy");
+        app.live.lock().unwrap().clear();
+        let terminal = &app.api.mock.as_ref().unwrap().session_busy;
+        terminal.store(true, Ordering::Release);
+        assert_eq!(node.handle(input("clear", 6)).await?["status"], "busy");
+        terminal.store(false, Ordering::Release);
+        assert_eq!(
+            dispatch::binding(&app.store, "100")?.sid.as_deref(),
+            Some("test-session")
+        );
+        assert!(
+            app.command(&slash, "100")
+                .await?
+                .contains("Context cleared")
+        );
+        assert!(dispatch::binding(&app.store, "100")?.sid.is_none());
+        assert_eq!(app.store.last("100")?, "previous answer");
+        assert!(db.query_row("SELECT last_id=721 AND remaining=2 AND effort='high' AND NOT EXISTS(SELECT 1 FROM peers) FROM discord_cursor JOIN schedules USING(tid) JOIN prefs USING(tid) WHERE tid='100'",[], |r| r.get::<_,bool>(0))?);
+        let read = json!({"op":"read","id":"linked:100","source":"provider","timeline":true});
+        let fresh = node.handle(read.clone()).await?;
+        assert_eq!(fresh["context"]["cleared"], true);
+        assert_eq!(fresh["messages"][0]["kind"], "clear");
+        assert_eq!(fresh["before"], "past:1:");
+        assert_eq!(node.handle(input("clear", 5)).await?["status"], "cleared");
+        assert_eq!(node.handle(read.clone()).await?["before"], "past:1:");
+        *app.api.mock.as_ref().unwrap().script.lock().unwrap() = Some(Box::new(|_rx, tx| {
+            Box::pin(async move {
+                tx.send(Event::Session("new-provider".into())).unwrap();
+                tx.send(Event::Answer("new reply".into())).unwrap();
+                Ok(())
+            })
+        }));
+        assert_eq!(node.handle(input("send", 3)).await?["status"], "accepted");
+        done(&app).await?;
+        assert_eq!(app.store.last("100")?, "new reply");
+        assert_eq!(node.handle(input("clear", 5)).await?["status"], "duplicate");
+        assert!(
+            app.command(&slash, "100")
+                .await?
+                .contains("already handled")
+        );
+        assert_eq!(
+            dispatch::binding(&app.store, "100")?.sid.as_deref(),
+            Some("new-provider")
+        );
+        assert!(!clear::fresh(&db, "100")?);
+        assert_eq!(node.handle(input("clear", 4)).await?["status"], "cleared");
+        assert_eq!(node.handle(input("clear", 4)).await?["status"], "duplicate");
+        assert_eq!(node.handle(read).await?["before"], "past:3:");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn desktop_cutover_preserves_existing_linked_turn_and_steering() -> Result<()> {
         let (_dir, app, node) = fixture()?;
         let id = dispatch::binding(&app.store, "100")?.key;
@@ -553,6 +633,7 @@ mod tests {
         let view = page(&node).await?;
         assert_eq!(view["owned"], true);
         assert_eq!(view["steer"], "original-token");
+        assert_eq!(node.handle(input("clear", 97)).await?["status"], "busy");
         assert_eq!(node.handle(input("send", 1)).await?["status"], "busy");
         let mut steer = input("steer", 2);
         steer["steer"] = "original-token".into();
@@ -663,6 +744,10 @@ mod tests {
         })
         .await?;
         assert_eq!(result["steer"], q["steer"]);
+        app.runners
+            .sessions
+            .event("100", &Event::Commentary("Still checking".into()));
+        assert_eq!(page(&node).await?["question"], q["question"]);
         let mut answer = input("answer", 5);
         answer["steer"] = q["steer"].clone();
         answer["prompt"] = "Blue".into();

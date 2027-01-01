@@ -18,7 +18,7 @@ egui = { version = "0.33.3", features = ["accesskit"] }
 egui-winit = { version = "0.33.3", default-features = false, features = ["clipboard", "links", "accesskit"] }
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 egui_software_backend = { version = "0.0.2", default-features = false, features = ["std"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }

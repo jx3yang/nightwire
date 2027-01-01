@@ -86,6 +86,9 @@ fn render_synthetic_conversations() {
     let path = std::path::PathBuf::from(path);
     for (name, size, dpi) in [
         ("chat", vec2(1170., 800.), 1.),
+        ("context", vec2(1170., 800.), 1.),
+        ("context-popup", vec2(1170., 800.), 1.),
+        ("context-narrow", vec2(420., 555.), 1.5),
         ("home", vec2(1140., 800.), 1.),
         ("home-compact", vec2(390., 630.), 1.5),
         ("images", vec2(1140., 866.), 1.),
@@ -102,10 +105,13 @@ fn render_synthetic_conversations() {
         ("live", vec2(1060., 720.), 1.),
         ("live-compact", vec2(420., 555.), 1.5),
         ("live-question", vec2(990., 680.), 1.),
+        ("suggestions", vec2(1060., 720.), 1.),
+        ("suggestions-narrow", vec2(420., 555.), 1.5),
         ("live-answer", vec2(420., 555.), 1.5),
         ("compact", vec2(690., 510.), 1.),
         ("scaled", vec2(930., 690.), 1.5),
         ("welcome", vec2(1110., 760.), 1.),
+        ("new-in-folder", vec2(1110., 760.), 1.),
         ("picker", vec2(1030., 750.), 1.),
         ("long", vec2(1170., 800.), 1.),
         ("code", vec2(1040., 760.), 1.),
@@ -203,6 +209,23 @@ fn render_synthetic_conversations() {
         if matches!(name, "welcome" | "picker") {
             s.select(NEW);
         }
+        if name.starts_with("suggestions") {
+            s.history.update(&json!({"state":"Running","owned":true,"steer":"fixture","source":"provider",
+                "messages":[
+                    {"role":"You","text":"Compare the startup times for these builds and prepare a report."},
+                    {"role":"Codex","text":"I’ve collected 80 samples. The warm start is faster in every run so far."},
+                    {"role":"Codex","text":"How should I share the comparison?\n- Save an interactive report locally\n- Export the measurements as a spreadsheet with a separate tab for each build",
+                     "questions":[{"title":"How should I share the comparison?","options":["Save an interactive report locally","Export the measurements as a spreadsheet with a separate tab for each build"]}]}
+                ],"progress":{"age":2,"text":"Checking the remaining samples"}}),"Codex",false);
+        }
+        if name == "new-in-folder" {
+            s.organize(library::Edit::Folder {
+                old: None,
+                name: "Experiments",
+            })
+            .unwrap();
+            s.start_in("Experiments");
+        }
         if name == "sending" {
             s.select(NEW);
             s.draft().text = "Can you explain how this works?".into();
@@ -234,7 +257,12 @@ fn render_synthetic_conversations() {
             );
             s.history.owned = true;
         }
+        if name.starts_with("context") {
+            s.history.context = json!({"agent":"codex","used":144640,"window":258400,"total_window":272000,
+                "percent":55.975,"compact_at":244800,"compact_source":"estimated"});
+        }
         let click = match name {
+            "context-popup" => Some(pos2(546., 58.)),
             "latest" => Some(pos2(120., 136.)),
             "images-zoom" => Some(pos2(370., 568.)),
             "source" => Some(pos2(915., 44.)),

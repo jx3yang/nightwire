@@ -584,16 +584,42 @@ fn public_update(method: &str, p: &Value, answer: &mut String) -> Option<Event> 
         }
         ("item/completed", "agentMessage") => {
             let mut message = item["text"].as_str().unwrap_or_default().trim().to_owned();
-            if let Some(questions) = item["questions"].as_array() {
+            // request_user_input_async and send_message_to_user_async can
+            // carry phase=final_answer while the turn is still running.
+            // They are public updates, not a blocking request or a final.
+            let questions = item["questions"].as_array().filter(|a| !a.is_empty());
+            if let Some(questions) = questions {
                 for q in questions {
-                    if let Some(title) = q["title"].as_str() {
-                        message.push('\n');
+                    let Some(title) = q["title"].as_str().filter(|s| !s.trim().is_empty()) else {
+                        continue;
+                    };
+                    if !message.contains(title) {
+                        if !message.is_empty() {
+                            message.push_str("\n\n");
+                        }
                         message.push_str(title);
+                    }
+                    for option in q["options"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                    {
+                        if !message
+                            .lines()
+                            .any(|line| line.strip_prefix("- ") == Some(option))
+                        {
+                            message.push_str("\n- ");
+                            message.push_str(option);
+                        }
                     }
                 }
             }
             if !message.is_empty() {
-                if item["phase"] == "commentary" {
+                if item["phase"] == "commentary"
+                    || item["delivery"] == "async"
+                    || questions.is_some()
+                {
                     return Some(Event::Commentary(message));
                 }
                 *answer = message;

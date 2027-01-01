@@ -59,6 +59,21 @@ class Fake {
             if (Read()["result"]["answers"]["field"]["answers"][0]!="blue") return;
         }
         string first=start["params"]["input"][0]["text"];
+        if(first=="suggestions"){
+            // Same public shape in the Codex rollout and on app-server stdout.
+            var source=Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"),@".codex\sessions\2026\01\01");
+            Directory.CreateDirectory(source);
+            var file=Path.Combine(source,"rollout-test-"+sid+".jsonl");
+            string body="Format?\n- HTML\n- CSV";
+            var choices=new[]{new{title="Format?",options=new[]{"HTML","CSV"},privateField="excluded"}};
+            var item=new{type="AgentMessage",phase="final_answer",delivery="async",content=new[]{new{type="Text",text=body}},questions=choices};
+            File.WriteAllLines(file,new[]{
+                json.Serialize(new{type="session_meta",payload=new{id=sid,cwd=Directory.GetCurrentDirectory()}}),
+                json.Serialize(new{type="event_msg",payload=new{type="token_count",info=new{last_token_usage=new{total_tokens=10000},model_context_window=50000,auto_compact_token_limit=45000}}}),
+                json.Serialize(new{type="event_msg",payload=new{thread_id=sid,type="item_completed",item=item}})
+            });
+            Send(new{method="item/completed",@params=new{threadId=sid,turnId="turn",item=new{type="agentMessage",text=body,phase="final_answer",delivery="async",questions=choices}}});
+        }
         if(first.StartsWith("contact ")){
             string destination=first.Substring(8);
             var roster=Agent("list",null);
@@ -128,6 +143,10 @@ $project=New-Item -ItemType Directory -Path (Join-Path $tmp '.claude\projects\sa
 $log=Join-Path $project.FullName "$sid.jsonl"
 function Add-TestMessage($role,$content){
     $row=@{type=$role;sessionId=$sid;isSidechain=$false;cwd=$tmp;timestamp=[DateTime]::UtcNow.ToString('o');message=@{role=$role;content=$content}}
+    if ($role -eq 'assistant' -and $content -is [string]) {
+        $row.message.model='test-model'
+        $row.message.usage=@{input_tokens=2000;cache_read_input_tokens=16000;cache_creation_input_tokens=2000;output_tokens=700;context_window_size=200000;auto_compact_token_limit=160000}
+    }
     [IO.File]::AppendAllText($log,($row|ConvertTo-Json -Depth 8 -Compress)+"`n")
 }
 Add-TestMessage 'user' 'from the terminal'
@@ -170,6 +189,9 @@ try{
     if (!$reply.unread -or $reply.activity_ms -le $external.activity_ms){throw 'Terminal reply missing from inbox'}
     $terminalPage=Invoke-DesktopApi @{op='read';id=$external.id;timeline=$true}
     if ($terminalPage.unread_version -ne $reply.version -or $terminalPage.messages[-1].text -ne 'after startup'){throw 'Unread reply does not match terminal history'}
+    if ($terminalPage.context.used -ne 20000 -or $terminalPage.context.percent -ne 10 -or
+        $terminalPage.context.window -ne 200000 -or $terminalPage.context.compact_at -ne 160000 -or
+        $terminalPage.context.compact_source -ne 'reported') {throw 'Incorrect terminal context or compaction reading'}
     $initialEvents=Invoke-DesktopApi @{op='events';after=$catalog.cursor}
     if (!($initialEvents.events | Where-Object { $_.id -eq $external.id -and $_.kind -eq 'inbox' })) {throw 'Missing terminal inbox notification'}
     $unpaired=[Net.WebSockets.ClientWebSocket]::new()
@@ -197,6 +219,11 @@ try{
         $before=Invoke-DesktopApi @{op='read';id=$a.id}
     }
     if(!$before.question.key){throw 'Provider question missing'}
+    if ((Invoke-DesktopApi @{op='clear';id=$a.id;request_id=(New-RequestId)}).status -ne 'busy') {throw 'Clear accepted on a running session'}
+    $clearRequest=@{op='clear';id=$external.id;request_id=(New-RequestId)}
+    if ((Invoke-DesktopApi $clearRequest).status -ne 'cleared') {throw 'Failed to clear idle terminal chat'}
+    $cleared=Invoke-DesktopApi @{op='read';id=$external.id;timeline=$true}
+    if (!$cleared.context.cleared -or $cleared.context.used -ne 0 -or $cleared.messages[0].kind -ne 'clear' -or !$cleared.before) {throw 'Missing clear boundary'}
     $library=@{folders=@{Games=$false};titles=@{};members=@{};order=@{};folder_order=@('','Games')}
     $library.members[$a.id]='Games'
     $saved=Invoke-DesktopApi @{op='organize';revision=0;library=$library}
@@ -216,6 +243,9 @@ try{
     $newList=Invoke-DesktopApi @{op='list'}
     if($newList.library.members.($a.id) -ne 'Games'){throw 'Folder lost'}
     if ($newList.library.folder_order[1] -ne 'Games'){throw 'Custom folder order lost'}
+    if ((Invoke-DesktopApi $clearRequest).status -ne 'duplicate') {throw 'Clear receipt lost on API replacement'}
+    $oldHistory=Invoke-DesktopApi @{op='read';id=$external.id;timeline=$true;before=$cleared.before}
+    if ($oldHistory.messages[-1].text -ne 'after startup' -or $oldHistory.context) {throw 'Clear lost scrollback or returned stale context'}
     $initial=$newList.sessions | Where-Object id -eq $a.id
     if (!$initial.unread -or !$initial.activity_ms -or $initial.version -ne $before.unread_version){throw 'Unread reply lost on update'}
     $after=Invoke-DesktopApi @{op='read';id=$a.id}
@@ -223,7 +253,10 @@ try{
     if($after.question.key -ne $before.question.key){throw 'Question lost during handoff'}
     $response=Invoke-DesktopApi @{op='answer';id=$a.id;steer=$after.steer;prompt='blue';question=$after.question.key;request_id=(New-RequestId)}
     if($response.status -ne 'answered'){throw 'Answer was not saved'}
-    $b=Invoke-DesktopApi @{op='send';id='new:codex';prompt='other';request_id=(New-RequestId)}
+    if ($newList.session_folders -ne 1) {throw 'Folder-aware session creation not advertised'}
+    $startInFolder=@{op='send';id='new:codex';prompt='other';folder='Games';request_id=(New-RequestId)}
+    $b=Invoke-DesktopApi $startInFolder
+    if ((Invoke-DesktopApi $startInFolder).status -ne 'duplicate') {throw 'Folder send retry did not deduplicate'}
     $other=Wait-Answer $b.id 'working'
     $runners=@(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id)"| Where-Object CommandLine -Match ' runner ')
     if($runners.Count -ne 2 -or !($runners.ExecutablePath -like "*\$old\*") -or !($runners.ExecutablePath -like "*\$next\*")){throw 'Expected two independent releases'}
@@ -251,10 +284,15 @@ try{
         try {$reconnected=Invoke-DesktopApi @{op='read';id=$b.id};break} catch {}
     }
     if ($reconnected.steer -ne $other.steer -or !$reconnected.steer){throw 'Lost turn after crash'}
+    $null=Invoke-DesktopApi @{op='list'}
+    $fresh=Invoke-DesktopApi @{op='read';id=$external.id;timeline=$true}
+    if (!$fresh.context.cleared -or $fresh.before -ne $cleared.before) {throw 'Fresh context lost after rollback and API crash'}
+    Write-Host 'PASS. Context, active-turn protection, clear, replay and scrollback survived host replacement, rollback and API crash.'
     $null=Invoke-DesktopApi @{op='steer';id=$b.id;steer=$other.steer;prompt='rollback';request_id=(New-RequestId)}
     $result=Wait-Answer $b.id 'done'
     if ($result.answer -ne "done-$($other.answer.Split('-')[1])-rollback"){throw 'Rollback lost provider'}
     $lastList=Invoke-DesktopApi @{op='list'}
+    if ($lastList.library.members.($b.id) -ne 'Games') {throw 'New chat folder lost after rollback or API crash'}
     $oldRow=$lastList.sessions | Where-Object id -eq $a.id
     $newRow=$lastList.sessions | Where-Object id -eq $b.id
     if (!$newRow.unread -or $oldRow.unread -or $newRow.activity_ms -le $oldRow.activity_ms) {throw 'Wrong shared read state or activity order'}
@@ -273,6 +311,20 @@ try{
         $inbound[0].mid -ne $outbound[0].mid -or $inbound[0].sender -ne $outbound[0].sender -or
         $inbound[0].sender -notlike ('*'+$sender.id.Substring(26))) {throw 'Agent message attribution or deduplication failed'}
     Write-Host 'PASS. Two provider processes, real agent CLI, sender identification, live agent steering, retry and both histories verified.'
+    $asyncPrompt=Invoke-DesktopApi @{op='send';id='new:codex';prompt='suggestions';request_id=(New-RequestId)}
+    for($i=0;$i -lt 60;$i++){
+        $pending=Invoke-DesktopApi @{op='read';id=$asyncPrompt.id}
+        if($pending.answer -eq "Format?`n- HTML`n- CSV"){break}
+        Start-Sleep -Milliseconds 100
+    }
+    if($pending.answer -ne "Format?`n- HTML`n- CSV"){throw 'Async question was held for the final answer or duplicated'}
+    $promptPage=Invoke-DesktopApi @{op='read';id=$asyncPrompt.id;source='provider';timeline=$true}
+    if(!$promptPage.steer -or $promptPage.question -or $promptPage.context.percent -ne 20 -or
+        $promptPage.context.compact_at -ne 45000 -or $promptPage.messages[-1].questions[0].options[1] -ne 'CSV' -or
+        ($promptPage | ConvertTo-Json -Depth 10) -match 'excluded'){throw 'Missing or unsafe async reply choices on the session API'}
+    $reply=Invoke-DesktopApi @{op='steer';id=$asyncPrompt.id;steer=$promptPage.steer;prompt=$promptPage.messages[-1].questions[0].options[1];request_id=(New-RequestId)}
+    if($reply.status -ne 'steering' -or (Wait-Answer $asyncPrompt.id 'done').answer -notlike 'done-*-CSV'){throw 'Selected reply failed to steer'}
+    Write-Host 'PASS. Codex async prompts appeared before completion, retained their choices and accepted a live reply.'
     Write-Host 'PASS. Home quotas, caching, filtering and Windows resource samples verified. Original provider PIDs survived API replacement, rollback and crash recovery. WebSocket, questions, ordered folders, terminal messages, unread state, activity order, cross-client steering, recorded receipt, deduplication and catch-up verified.'
 }finally{
     if(!$process.HasExited){$process.Kill();$null=$process.WaitForExit(5000)}

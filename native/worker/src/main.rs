@@ -3,6 +3,7 @@ mod card;
 use card::{Card, State};
 mod claude;
 mod commands;
+mod context;
 mod dashboard;
 mod delivery;
 mod handover;
@@ -537,6 +538,7 @@ impl App {
                 }
                 Event::Session(id) => {
                     self.runners.sessions.session(self, tid, &id)?;
+                    card.bound();
                     continue;
                 }
                 Event::Progress(text) => {
@@ -648,6 +650,15 @@ impl App {
         self.api.check(s, tid).await?;
         let cmd = field(&v["data"], "name")?;
         match cmd {
+            "clear" if tid != s.parent => {
+                let key = format!("discord-{}", field(v, "id")?);
+                Ok(match node::clear::linked(self,tid,&key).await? {
+                    "busy"=>"This chat is active or has pending input. Finish or stop that work before using /clear.",
+                    "duplicate"=>"This clear request was already handled.",
+                    _=>"Context cleared. Your next message starts fresh. History, settings, staged files and schedules are kept."
+                }.into())
+            }
+            "clear" => Ok("Use /clear inside a session thread.".into()),
             "recover" => recovery::scan(self).await,
             "health" => Ok(format!(
                 "**Discord app** · {} supervisor · `{}`\n{}\n{}",

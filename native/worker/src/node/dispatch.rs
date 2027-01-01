@@ -96,6 +96,17 @@ fn turn(row: &rusqlite::Row<'_>, agent: &str) -> rusqlite::Result<Vec<Value>> {
 }
 
 pub(super) fn page(db: &Connection, id: &str, cwd: &str, before: Option<&str>) -> Result<Value> {
+    history_page(db, id, cwd, before, 0, i64::MAX)
+}
+
+pub(super) fn history_page(
+    db: &Connection,
+    id: &str,
+    cwd: &str,
+    before: Option<&str>,
+    after_turn: i64,
+    last_turn: i64,
+) -> Result<Value> {
     let (agent, state): (String, String) = db.query_row(
         "SELECT agent,state FROM sessions WHERE id=? AND cwd=?",
         params![id, cwd],
@@ -105,8 +116,11 @@ pub(super) fn page(db: &Connection, id: &str, cwd: &str, before: Option<&str>) -
         .map(str::parse::<i64>)
         .transpose()?
         .unwrap_or(i64::MAX);
-    let mut q=db.prepare("SELECT seq,prompt,answer,created,updated FROM desktop_history WHERE id=? AND seq<? ORDER BY seq DESC LIMIT 51")?;
-    let mut rows = q.query(params![id, cursor])?;
+    let mut q = db.prepare(
+        "SELECT seq,coalesce(prompt,''),coalesce(answer,''),coalesce(created,0),coalesce(updated,0)
+         FROM desktop_history WHERE id=? AND seq<? AND seq>? AND seq<=? ORDER BY seq DESC LIMIT 51",
+    )?;
+    let mut rows = q.query(params![id, cursor, after_turn, last_turn])?;
     let mut turns = Vec::new();
     let mut last = None;
     let mut bytes = 0;
@@ -125,11 +139,12 @@ pub(super) fn page(db: &Connection, id: &str, cwd: &str, before: Option<&str>) -
     let mut reply =
         json!({"messages":messages,"before":next,"state":state,"owned":state=="Running","cwd":cwd});
     // Preserve the single-turn fields for already running older clients.
-    if before.is_none() {
-        let (prompt, answer): (String, String) =
-            db.query_row("SELECT prompt,answer FROM sessions WHERE id=?", [id], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?;
+    if before.is_none() && last_turn == i64::MAX && (after_turn == 0 || !messages.is_empty()) {
+        let (prompt, answer): (String, String) = db.query_row(
+            "SELECT coalesce(prompt,''),coalesce(answer,'') FROM sessions WHERE id=?",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         reply["prompt"] = match pictures::unpack(&prompt) {
             Some(("", _)) => "Image".into(),
             Some((caption, _)) => caption.into(),

@@ -4,13 +4,13 @@ const TOPICS: &[(&str, &str, &str, &str, &str)] = &[
         r#"Session status and context"#,
         r#"status context usage tune"#,
         r#"notify pings statusline model effort tokens window limits quota autoresume pace weekly hourly billing api credits renewal"#,
-        r#"In a **task thread**, use `/status` for the closest thing to a terminal status line. It shows the agent, permissions, activity, configured model and effort, plus a compact context meter.
+        r#"In a **task thread**, `/status` shows the agent, permissions, activity, model, effort and context meter.
 
-`/context` shows the last recorded model when available, token counts, context used and free, and session totals. A session total includes repeated context and can exceed the window. Estimates can lag during a turn or after compaction. In the **private parent**, use `/context page:2` to browse five linked threads per page.
+`/context` shows usage, usable and total window sizes and the auto-compaction threshold. ≈ marks estimates. Totals count repeated input. In the private channel, `/context page:2` browses eight threads per page. Use `/clear` while idle to start fresh with history and settings intact.
 
 Final answers mention you once by default. Use `/tune notify:False` to mute this thread or `/tune notify:True` to enable mentions.
 
-In an idle thread, choose the model first in `/tune`. Claude suggests models and efforts from its local catalog. Codex suggests efforts from its local model list, including `persistent` when supported. Try `/tune model:gpt-6.3-astra effort:persistent`. Use `effort:default` or `model:default` to clear an override. Switching models clears an incompatible effort.
+Choose a model first in `/tune`. Claude and Codex suggest supported effort levels. Try `/tune model:gpt-6.3-astra effort:persistent` when available. Use `effort:default` or `model:default` to clear an override. Switching models clears incompatible effort.
 
 `/usage` shows live Codex limits and the latest Claude Code quota snapshot, with reset times and weekly pacing. Claude reads the shared status line snapshot. Check its age. `/usage hourly:True` posts usage and system health in the private parent. Use `hourly:False` to turn them off.
 
@@ -55,15 +55,16 @@ If the agent cannot take a text follow-up mid-turn and confirms it was never acc
     ),
     (
         r#"handoff"#,
-        r#"Switch, reset or close"#,
-        r#"handback switch reset close"#,
+        r#"Clear, switch, reset or close"#,
+        r#"handback switch clear reset close"#,
         r#"terminal archive release"#,
         r#"Use these in the **task thread**.
 `/handback` releases an idle session and gives you the terminal resume command.
 `/switch agent:codex brief:Continue the test plan` changes the lead. Only the brief goes to the new agent. Session links, model, effort and schedule are cleared.
-`/reset` starts fresh on the next reply and clears the schedule. Discord history remains.
+`/clear` starts fresh model context on the next message. History, settings, staged files and schedules stay in place. Finish active or queued work first.
+`/reset` also clears the schedule, staged files and saved answers. Discord history remains.
 `/close` ends the session, clears queued and scheduled work and tries to archive the thread. Local CLI history remains.
-All four commands discard unsent staged files and any undelivered answer. Use `/resend` first to recover it."#,
+Only `/handback`, `/switch`, `/reset` and `/close` discard staged files and undelivered answers. Use `/resend` first if needed."#,
     ),
     (
         r#"overview"#,

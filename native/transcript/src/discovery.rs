@@ -17,6 +17,14 @@ mod tests;
 
 pub const PREFIX: &str = "external-";
 
+/// A cleared session keeps its desktop ID even when the provider assigns a
+/// different one. Do not advertise the old transcript as another new chat.
+#[derive(Default)]
+pub struct Continuations {
+    pub archived: HashSet<(String, String)>,
+    pub external: HashMap<String, Option<String>>,
+}
+
 #[derive(Default)]
 pub struct Inventory {
     profile: Option<PathBuf>,
@@ -114,7 +122,15 @@ impl Inventory {
     pub fn append(&self, known: Vec<Lead>, rows: &mut Vec<Value>) -> Result<()> {
         self.tracked(known, rows).map(|_| ())
     }
-    pub fn tracked(&self, mut known: Vec<Lead>, rows: &mut Vec<Value>) -> Result<Sources> {
+    pub fn tracked(&self, known: Vec<Lead>, rows: &mut Vec<Value>) -> Result<Sources> {
+        self.current(known, rows, Continuations::default())
+    }
+    pub fn current(
+        &self,
+        mut known: Vec<Lead>,
+        rows: &mut Vec<Value>,
+        saved: Continuations,
+    ) -> Result<Sources> {
         let Some(profile) = &self.profile else {
             super::append(known, rows, true)?;
             return Ok(Sources::new());
@@ -126,14 +142,24 @@ impl Inventory {
             .map(|l| (l.agent.clone(), l.sid.clone()))
             .collect();
         let mut visible = HashMap::new();
+        bound.extend(saved.archived);
+        // Reserve new IDs first. Discovery order is by file modification time,
+        // so the continuation can be encountered before its original entry.
+        for entry in &entries {
+            if let Some(Some(sid)) = saved.external.get(&desktop_id(&entry.lead)) {
+                bound.insert((entry.lead.agent.clone(), sid.clone()));
+            }
+        }
         entries.sort_by_key(|e| std::cmp::Reverse(e.modified));
         for e in &entries {
-            let lead = &e.lead;
-            if !bound.insert((lead.agent.clone(), lead.sid.clone())) {
+            let mut lead = e.lead.clone();
+            let id = desktop_id(&lead);
+            if let Some(sid) = saved.external.get(&id) {
+                lead.sid = sid.clone().unwrap_or_default();
+            } else if !bound.insert((lead.agent.clone(), lead.sid.clone())) {
                 continue;
             }
-            let id = desktop_id(lead);
-            let state = if history::occupied(&lead.agent, &lead.sid) {
+            let state = if !lead.sid.is_empty() && history::occupied(&lead.agent, &lead.sid) {
                 "External"
             } else {
                 "Saved"
@@ -142,7 +168,9 @@ impl Inventory {
                 json!({"id":id,"name":e.name,"agent":lead.agent,"external":true,"state":state}),
             );
             visible.insert(id, e.clone());
-            known.push(lead.clone());
+            if !lead.sid.is_empty() {
+                known.push(lead);
+            }
         }
         let mut sources = Sources::new();
         let files: HashMap<_, _> = entries

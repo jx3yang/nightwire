@@ -6,12 +6,10 @@ use std::path::Path;
 struct Saved {
     cwd: PathBuf,
     id: String,
-    usage: Option<String>,
     modified: std::time::SystemTime,
 }
 
-fn claude(path: &Path, id: &str, detail: bool) -> Result<(PathBuf, Option<String>)> {
-    use std::io::{Seek, SeekFrom};
+fn claude(path: &Path, id: &str) -> Result<PathBuf> {
     let file = fs::File::open(path)?;
     let mut cwd = None;
     for line in BufReader::new((&file).take(2 * 1024 * 1024))
@@ -25,63 +23,7 @@ fn claude(path: &Path, id: &str, detail: bool) -> Result<(PathBuf, Option<String
             break;
         }
     }
-    let cwd = cwd.context("No session metadata")?;
-    let mut usage = None;
-    let mut last = None;
-    if detail {
-        let mut file = file;
-        file.seek(SeekFrom::Start(
-            file.metadata()?.len().saturating_sub(2048 * 1024),
-        ))?;
-        for line in BufReader::new(file).lines().map_while(Result::ok) {
-            let Ok(event) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            if event["type"] != "assistant"
-                || event["sessionId"] != id
-                || event["isSidechain"] == true
-            {
-                continue;
-            }
-            let msg = &event["message"];
-            let data = &msg["usage"];
-            if data["input_tokens"].as_u64().is_none() {
-                continue;
-            }
-            let used = [
-                "input_tokens",
-                "cache_read_input_tokens",
-                "cache_creation_input_tokens",
-                "output_tokens",
-            ]
-            .iter()
-            .fold(0u64, |n, k| {
-                n.saturating_add(data[*k].as_u64().unwrap_or(0))
-            });
-            let model = msg["model"]
-                .as_str()
-                .filter(|s| {
-                    s.len() <= 64
-                        && s.bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || b"._:-+".contains(&c))
-                })
-                .unwrap_or("Claude");
-            let effort = event["perTurnEffort"]
-                .as_str()
-                .or_else(|| event["effort"].as_str())
-                .filter(|s| crate::claude::level(s))
-                .map(|v| format!(" / {v} effort"))
-                .unwrap_or_default();
-            last = Some((model.to_string(), effort, used));
-        }
-        if let Some((model, effort, used)) = last {
-            let context = crate::commands::catalog::Catalog::window(&model)
-                .map(|max| format!("~{:.1}% of {max} context", 100.0 * used as f64 / max as f64))
-                .unwrap_or_else(|| "window unknown".to_owned());
-            usage = Some(format!("{model}{effort} / {used} tokens / {context}"));
-        }
-    }
-    Ok((cwd, usage))
+    cwd.context("No session metadata")
 }
 fn scan(agent: &str, target: Option<&str>) -> Result<Vec<Saved>> {
     let home = PathBuf::from(env::var_os("USERPROFILE").context("home")?);
@@ -107,14 +49,13 @@ fn scan(agent: &str, target: Option<&str>) -> Result<Vec<Saved>> {
                 continue;
             }
             let result = match agent {
-                "koji" if koji::valid(id) => koji::metadata(&path),
-                "claude" if history::valid(id) => claude(&path, id, target.is_some()),
+                "koji" if koji::valid(id) => koji::metadata(&path).map(|(cwd, _)| cwd),
+                "claude" if history::valid(id) => claude(&path, id),
                 _ => continue,
             };
-            if let Ok((cwd, usage)) = result {
+            if let Ok(cwd) = result {
                 rows.push(Saved {
                     cwd,
-                    usage,
                     id: id.into(),
                     modified: entry.metadata()?.modified()?,
                 });
@@ -129,31 +70,22 @@ pub fn locate(sid: &str, agent: &str) -> Result<PathBuf> {
     ensure!(rows.len() == 1);
     Ok(rows.remove(0).cwd)
 }
-pub fn other(args: &[&str]) -> Result<Value> {
-    match args {
-        [agent] => Ok(Value::Array(
-            scan(agent, None)?
-                .into_iter()
-                .map(|r| {
-                    json!([
-                        r.id,
-                        r.cwd.file_name().unwrap_or_default().to_string_lossy(),
-                        r.modified
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .ok()
-                            .map(|t| t.as_secs())
-                    ])
-                })
-                .collect(),
-        )),
-        [agent, sid, cwd] => Ok(json!(
-            scan(agent, Some(sid))?
-                .into_iter()
-                .find(|r| r.cwd == Path::new(cwd))
-                .and_then(|r| r.usage)
-        )),
-        _ => anyhow::bail!("Invalid history request"),
-    }
+pub fn other(agent: &str) -> Result<Value> {
+    Ok(Value::Array(
+        scan(agent, None)?
+            .into_iter()
+            .map(|r| {
+                json!([
+                    r.id,
+                    r.cwd.file_name().unwrap_or_default().to_string_lossy(),
+                    r.modified
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .map(|t| t.as_secs())
+                ])
+            })
+            .collect(),
+    ))
 }
 #[cfg(test)]
 mod tests {
@@ -164,13 +96,17 @@ mod tests {
         let path = dir.path().join("log");
         let row = json!({"cwd":dir.path(),"type":"assistant","sessionId":"expected","message":{"model":"local","usage":{"input_tokens":5,"output_tokens":3}}});
         fs::write(&path, row.to_string())?;
-        assert!(claude(&path, "other", true).is_err());
-        assert!(
-            claude(&path, "expected", true)?
-                .1
-                .unwrap()
-                .contains("8 tokens")
+        assert!(claude(&path, "other").is_err());
+        assert_eq!(claude(&path, "expected")?, dir.path());
+        let snapshot = nightwire_transcript::context::sample(
+            &mut fs::File::open(&path)?,
+            "claude",
+            "expected",
+            None,
+            0,
         );
+        assert_eq!(snapshot["used"], 5);
+        assert_eq!(snapshot["output"], 3);
         Ok(())
     }
 }

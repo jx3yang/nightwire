@@ -5,7 +5,7 @@ use std::{collections::HashMap, env};
 
 #[derive(Default)]
 pub(crate) struct Catalog {
-    windows: HashMap<String, u64>,
+    limits: crate::context::Limits,
     aliases: HashMap<String, String>,
     efforts: HashMap<String, String>,
     models: Vec<(String, Vec<String>)>,
@@ -61,6 +61,7 @@ pub(crate) async fn load(agent: &str) -> Catalog {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         let mut cat = Catalog::parse(&data, configured.filter(|m| valid_model(m)));
+        cat.limits.configure_codex(config.as_ref());
         cat.default_effort = config
             .as_ref()
             .and_then(|v| card::config_value(v, "model_reasoning_effort"))
@@ -75,13 +76,6 @@ pub(crate) async fn load(agent: &str) -> Catalog {
 }
 
 impl Catalog {
-    pub(crate) fn window(model: &str) -> Option<u64> {
-        if cfg!(test) {
-            return None;
-        }
-        let root = PathBuf::from(env::var_os("USERPROFILE")?).join(".claude");
-        Self::local(&root)?.windows.get(model).copied()
-    }
     fn local(root: &Path) -> Option<Self> {
         let settings: Value = fs::read(root.join("settings.json"))
             .ok()
@@ -118,6 +112,7 @@ impl Catalog {
     }
     fn claude(c: &Value, settings: &Value) -> Self {
         let mut cat = Self::default();
+        cat.limits.configure_claude(settings);
         let config = &c["config"];
         for m in config["models"].as_array().into_iter().flatten() {
             let Some(id) = m["id"].as_str().filter(|s| valid_model(s)) else {
@@ -138,7 +133,7 @@ impl Catalog {
                 })
                 .collect();
             if let Some(window) = m["runtime"]["max_input_tokens"].as_u64().filter(|n| *n > 0) {
-                cat.windows.insert(id.into(), window);
+                cat.limits.claude(id, window, settings);
             }
             if let Some(e) = m["runtime"]["default_effort"]
                 .as_str()
@@ -226,10 +221,12 @@ impl Catalog {
             .map(str::to_owned);
         let mut models = vec![];
         let mut efforts = HashMap::new();
+        let mut limits = crate::context::Limits::default();
         for m in data["models"].as_array().into_iter().flatten() {
             let Some(slug) = m["slug"].as_str().filter(|s| valid_model(s)) else {
                 continue;
             };
+            limits.codex(slug, m);
             let mut levels = vec![];
             for l in m["supported_reasoning_levels"]
                 .as_array()
@@ -253,6 +250,7 @@ impl Catalog {
             models.push((slug.to_owned(), levels));
         }
         Self {
+            limits,
             models,
             configured,
             efforts,
@@ -394,6 +392,20 @@ impl Catalog {
     }
 }
 impl Profiles {
+    pub(crate) fn context(&self, sample: &mut Value) {
+        let cat = match sample["agent"].as_str() {
+            Some("codex" | "koji") => &self.codex,
+            Some("claude") => &self.claude,
+            _ => return,
+        };
+        let fallback = if sample["agent"] == "koji" {
+            None
+        } else {
+            cat.effective(None, None).0
+        };
+        cat.limits.enrich(sample, fallback);
+    }
+
     pub fn resolve(
         &self,
         agent: &str,
@@ -460,7 +472,9 @@ mod tests {
         fs::create_dir_all(&dir)?;
         fs::write(dir.join("test.json"),json!({"catalog":{"surface":"cc","state":{"model":"claude-test","thinking":{"effort":"medium"}},"config":{"provider_alias_targets":{"opus":{"default":"claude-test"}},"models":[{"id":"claude-test","runtime":{"max_input_tokens":100000},"thinking":{"effort_options":[{"id":"medium"},{"id":"max"}]}},{"id":"simple"},{"id":"retired","section":"deprecated"}]}}}).to_string())?;
         let cat = Catalog::local(root.path()).unwrap();
-        assert_eq!(cat.windows["claude-test"], 100000);
+        let mut snapshot = json!({"agent":"claude","model":"claude-test"});
+        cat.limits.enrich(&mut snapshot, None);
+        assert_eq!(snapshot["window"], 100000);
         assert_eq!(
             cat.effective(None, None),
             (Some("claude-test"), Some("medium"))

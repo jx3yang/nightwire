@@ -24,7 +24,7 @@ pub(crate) fn fixture() -> (tempfile::TempDir, Store) {
  CREATE TABLE events(tid TEXT,outcome TEXT,stamp INTEGER);
  CREATE TABLE power_preferences(owner TEXT PRIMARY KEY,enabled INTEGER);
  INSERT INTO power_preferences VALUES('10000000000000001',0);
- CREATE TABLE peers(session TEXT);
+ CREATE TABLE peers(tid TEXT PRIMARY KEY,session TEXT UNIQUE);
  CREATE TABLE native_answers(tid TEXT PRIMARY KEY,owner TEXT,answer TEXT);
  ").unwrap();
     db.execute_batch("CREATE TABLE usage_reports(owner TEXT,guild TEXT,channel TEXT,enabled INTEGER,next_due INTEGER,PRIMARY KEY(owner,guild,channel))").unwrap();

@@ -56,7 +56,11 @@ Opening a chat reads history without starting an agent. Sending resumes its save
 
 During a Codex or Claude turn started on the desktop host, type a follow-up or paste an image and press **Enter**. The arrow sends to that turn. The separate red square stops it. New model and effort choices apply when a new turn starts.
 
-If Codex asks a question, click **Answer** above the composer. Select an option or type your own answer. The normal composer stays separate. A follow-up sent while Codex is waiting goes to the turn after the question is answered. Tool approvals keep their existing permissions.
+When Codex asks a question and keeps working, the **Transcript** view shows suggested replies inside the message. Click one to add it to your draft, edit it if needed, then press **Enter** to send. For several questions, choose an answer for each. You can change your choices before sending. After the turn ends, a reply starts another turn in that session.
+
+![Two suggested replies in a Codex message](desktop-suggestions.png)
+
+When Codex pauses for an answer, click **Answer** above the composer. Select an option or type your own answer. The normal composer stays separate. A follow-up sent while Codex is waiting goes to the turn after the question is answered. Tool approvals keep their existing permissions.
 
 ![A working Codex turn with a recorded follow-up, linked files and separate Stop and Send controls](desktop-live.png)
 
@@ -111,6 +115,12 @@ Home requests fresh readings about every 15 seconds while visible. F5 refreshes 
 
 ### Folders, Latest and unread messages
 
+Click **+** on a folder row to open a new composer there, including in **Default**. The header shows the destination. Choose the agent, model and effort normally. Nightwire creates the chat and assigns it to the folder together on the first send. Clicking **+** alone never launches an agent. The regular **New session** button and **Ctrl+N** start in Default.
+
+Folders group chats across clients on the same host. They do not change the agent's working directory or permissions. If someone removes the selected folder before you send, choose another **+** to keep writing with the same draft.
+
+![New session in Experiments with a plus next to each folder](desktop-new-in-folder.png)
+
 **Folders** keeps your custom order. Drag a heading to move a folder. The list temporarily collapses so you can drop it between other folders. **Latest** shows leads sorted by the newest activity anywhere in their branch. Expand a lead to open its subagents. Switching views preserves the current conversation, draft and folder order.
 
 A **blue dot** means a chat has a new reply. It also appears on the parent and folder, even when collapsed. Bring the conversation into focus and scroll to the latest message to clear it on all paired clients of that host. Opening a parent leaves unread children marked. Background refreshes, searching history and tool calls alone do not mark chats read. Existing history starts read. Terminal changes appear on the next inventory refresh. Reading a transcript directly in a terminal or in Discord does not send a read receipt.
@@ -159,6 +169,22 @@ Open **Transcript** in a linked Codex or Claude chat. Click a command or tool gr
 *Example data from the client’s rendering tests.*
 
 **Older context was summarized** marks a provider compaction. Hover the marker for the full local date and time. Earlier messages remain available by scrolling. Activity rows use short descriptions and filenames. Raw shell arguments, tool output, private reasoning and summary contents stay out of these rows. Discord history and Koji retain their ordinary message view.
+
+### Session context
+
+The bar in the conversation header shows the last reported context usage as a percentage of the usable window. The vertical tick marks the compaction threshold. Hover for details or click the percentage to open **Session context**. Narrow windows keep the percentage and the same controls.
+
+![Sample context details showing the total window, usable window and estimated compaction threshold](desktop-context.png)
+
+The numbers in the screenshot come from a test conversation. With 144,640 tokens in use and 258,400 usable, the chat is 56% full. The provider's raw capacity is 272,000. In this example the estimated threshold is 244,800, so the chat has about 100,160 tokens before compaction. A provider can summarize earlier or later.
+
+- **Codex** uses the latest token count from the session. A session total includes repeated context across requests. The model catalog and local overrides supply window and compaction settings when the session omits them. See [Codex model limits](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models.rs).
+- **Claude Code** counts input plus cache reads and writes. Its automatic compaction window may be smaller than the model's full capacity. See [Claude context fields](https://code.claude.com/docs/en/statusline#context-window-fields) and [auto-compaction settings](https://code.claude.com/docs/en/model-config#default-auto-compact-thresholds).
+- **Koji** reports the latest bridge input when available. It trims older tool output by size. A checkpoint with only lifetime totals cannot supply a current percentage.
+
+**≈** marks an estimate. A missing reading, a recent summary or an unknown window can leave the percentage unavailable until the agent reports usage. Checking the meter does not submit a prompt.
+
+To start with empty conversation context, type `/clear` by itself or choose **Clear context** on the lead chat. Finish or stop active work and resolve any pending replies first. The next message starts a fresh provider session in the same chat, using the same folder, working directory, access and model settings. Scroll past **Context cleared** to read earlier messages while the original provider logs remain available. Old messages are not sent to the new session. Saved files, repository instructions, provider memory and account usage remain in place.
 
 ### Update the client while agents work
 

@@ -37,6 +37,25 @@ pub(super) fn snapshot(db: &Connection) -> Result<Value> {
     Ok(json!({"revision":rev,"library":serde_json::from_str::<Value>(&body)?,"cursor":cursor}))
 }
 
+/// Called inside the first send's transaction. Merge just the new membership
+/// into the current library so a stale sidebar cannot overwrite another edit.
+pub(super) fn place_new(db: &Connection, id: &str, folder: &str) -> Result<bool> {
+    if folder.is_empty() {
+        return Ok(true);
+    }
+    let mut book = snapshot(db)?["library"].take();
+    if book["folders"].get(folder).is_none() {
+        return Ok(false);
+    }
+    book["members"][id] = folder.into();
+    validate(&book)?;
+    db.execute(
+        "UPDATE mesh_library SET body=?,rev=rev+1 WHERE singleton=1",
+        [book.to_string()],
+    )?;
+    Ok(true)
+}
+
 fn validate(book: &Value) -> Result<()> {
     let valid = |s: &str| !s.trim().is_empty() && !s.chars().any(char::is_control);
     ensure!(
@@ -155,6 +174,49 @@ pub(super) async fn handle(node: &Node, v: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn new_session_and_folder_are_committed_once_even_after_a_retry() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let n = Arc::new(Node::open(
+            Connection::open_in_memory()?,
+            tmp.path().into(),
+            false,
+        )?);
+        let body = json!({"op":"organize","revision":0,"library":{"folders":{"Games":false},"titles":{"x":"Renamed"},"members":{"x":"Games"},"order":{"Games":["x"]},"folder_order":["","Games"]}});
+        n.handle(body.clone()).await?;
+        let mut input = json!({"op":"send","id":"new:codex","prompt":"test","folder":"Deleted","request_id":"a".repeat(32)});
+        assert_eq!(
+            n.handle(input.clone()).await?["status"],
+            "folder unavailable"
+        );
+        assert_eq!(
+            n.db.lock()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get::<_, i64>(0))?,
+            0
+        );
+        assert!(n.turns.lock().unwrap().is_empty());
+        input["folder"] = "Games".into();
+        let result = n.handle(input.clone()).await?;
+        assert_eq!(result["status"], "accepted");
+        let id = field(&result, "id")?;
+        assert_eq!(n.handle(input.clone()).await?["status"], "duplicate");
+        let list = n.handle(json!({"op":"list"})).await?;
+        assert_eq!(list["session_folders"], 1);
+        assert_eq!(list["revision"], 2);
+        assert_eq!(list["library"]["members"][id], "Games");
+        assert_eq!(list["library"]["order"], body["library"]["order"]);
+        assert_eq!(list["library"]["titles"], body["library"]["titles"]);
+        assert_eq!(
+            list["library"]["folder_order"],
+            body["library"]["folder_order"]
+        );
+        input["id"] = id.into();
+        input["request_id"] = "b".repeat(32).into();
+        assert!(n.handle(input).await.is_err());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn simultaneous_folder_edits_conflict_and_late_subscribers_resync() -> Result<()> {
         let node = Node::open(Connection::open_in_memory()?, PathBuf::new(), false)?;

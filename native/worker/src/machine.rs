@@ -180,7 +180,7 @@ pub(crate) async fn handle(app: Arc<App>, request: Value) -> Result<Value> {
     }
     ensure!(matches!(
         op,
-        "read" | "send" | "send_images" | "picture" | "stop"
+        "read" | "send" | "send_images" | "picture" | "stop" | "clear"
     ));
     let id = field(&request, "id")?;
     if op == "picture" {
@@ -201,7 +201,7 @@ pub(crate) async fn handle(app: Arc<App>, request: Value) -> Result<Value> {
         let tid = child.split_once(':').context("Invalid child")?.0;
         scoped(s, tid)?;
         app.api.check(s, tid).await?;
-        return tokio::task::spawn_blocking(move || {
+        let mut page = tokio::task::spawn_blocking(move || {
             node::lineage::read(
                 Some(&app.store),
                 None,
@@ -210,15 +210,28 @@ pub(crate) async fn handle(app: Arc<App>, request: Value) -> Result<Value> {
                 request["timeline"] == true,
             )
         })
-        .await?;
+        .await??;
+        if page["context"].is_object() {
+            commands::catalog::profiles()
+                .await
+                .context(&mut page["context"]);
+        }
+        return Ok(page);
     }
     scoped(s, id)?;
     app.api.check(s, id).await?;
+    if op == "clear" {
+        let key = request_key(field(&request, "request_id")?)?;
+        let status = node::clear::linked(&app, id, &key).await?;
+        return Ok(json!({"id":id,"status":status}));
+    }
     if op == "read"
         && let Some(source) = request["source"].as_str()
     {
         let before = request["before"].as_str();
-        let indexed = before.is_some_and(|v| v.starts_with("line:") || v.starts_with("item:"));
+        let indexed = before.is_some_and(|v| {
+            v.starts_with("line:") || v.starts_with("item:") || v.starts_with("past:")
+        });
         let mut transcript = None;
         if source == "provider" && (before.is_none() || indexed) {
             let host = app.clone();
@@ -255,6 +268,11 @@ pub(crate) async fn handle(app: Arc<App>, request: Value) -> Result<Value> {
         };
         scoped(s, id)?;
         page["state"] = state(&app, id, saved).into();
+        if page["context"].is_object() {
+            commands::catalog::profiles()
+                .await
+                .context(&mut page["context"]);
+        }
         return Ok(page);
     }
     let owned_id = id.to_owned();

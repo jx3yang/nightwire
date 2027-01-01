@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn async_buttons_compose_an_editable_reply_and_enter_steers_the_right_turn() {
+    for size in [vec2(420., 555.), vec2(1060., 720.)] {
+        let (mut s, mut rx) = fixture();
+        s.history.update(&json!({"state":"Running","owned":true,"steer":"T","source":"provider","messages":[
+            {"mid":"q","role":"Codex","text":"Format?\n- HTML\n- CSV","questions":[{"title":"Format?","options":["HTML","CSV"]}]},
+            {"mid":"work","role":"Codex","text":"Still checking."}
+        ]}),"Codex",false);
+        s.draft().text = "Include data.".into();
+        let ctx = Context::default();
+        let mut ui = view::Desktop::new(&ctx);
+        for label in ["HTML", "CSV"] {
+            let mut paint = |events| painted(&ctx, &mut ui, &mut s, size, events);
+            paint(vec![]);
+            let labels = paint(vec![]);
+            let at = point(&labels, label);
+            assert!(at.x < size.x && at.y < size.y);
+            paint(pointer(at, true));
+            paint(pointer(at, false));
+            assert_eq!(s.draft().text, format!("Include data.\n{label}"));
+            assert!(rx.try_recv().is_err());
+        }
+        painted(
+            &ctx,
+            &mut ui,
+            &mut s,
+            size,
+            vec![press(Key::Enter, Modifiers::NONE)],
+        );
+        let job = rx.try_recv().unwrap();
+        assert_eq!(job.body["op"], "steer");
+        assert_eq!(job.body["prompt"], "Include data.\nCSV");
+        assert_eq!(job.body["steer"], "T");
+        assert!(job.body.get("question").is_none());
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[test]
 fn answer_card_responds_to_option_click_or_typed_enter_and_leaves_a_steering_draft_alone() {
     for (size, option) in [(vec2(420., 555.), true), (vec2(1060., 720.), false)] {
         let (mut s, mut rx) = fixture();
@@ -203,4 +241,42 @@ fn older_hosts_and_other_writers_never_receive_a_new_turn_as_a_steer() {
         assert!(rx.try_recv().is_err());
         assert_eq!(s.draft().text, "keep");
     }
+}
+
+#[test]
+fn async_buttons_keep_authored_text_support_multiple_questions_and_never_run_commands() {
+    let (mut s, mut rx) = fixture();
+    let mut row = json!({"role":"Codex","mid":"prompts","text":"Format?\n- CSV\n- HTML\n\nLocation?\n- Here\n- There","questions":[
+        {"title":"Format?","options":["CSV","HTML"]},{"title":"Location?","options":["Here","There"]}
+    ]});
+    let ctx = Context::default();
+    let mut ui = view::Desktop::new(&ctx);
+    let mut pick = |s: &mut super::super::State, label: &str| {
+        let mut paint = |events| painted(&ctx, &mut ui, s, vec2(1060., 720.), events);
+        paint(vec![]);
+        let at = point(&paint(vec![]), label);
+        paint(pointer(at, true));
+        paint(pointer(at, false));
+    };
+    s.history
+        .update(&json!({"messages":[row],"state":"Done"}), "Codex", false);
+    s.draft().text = "CSV".into();
+    pick(&mut s, "There");
+    pick(&mut s, "HTML");
+    pick(&mut s, "Here");
+    assert_eq!(s.draft().text, "CSV\n1. HTML\n2. Here");
+    s.draft().text.push_str(" please");
+    pick(&mut s, "There");
+    assert_eq!(s.draft().text, "CSV\n1. HTML\n2. Here please\n2. There");
+    row["questions"] = json!([{"title":"Which example?","options":["/clear","/status"]}]);
+    row["text"] = "Which example?\n- /clear\n- /status".into();
+    s.history
+        .update(&json!({"messages":[row],"state":"Done"}), "Codex", false);
+    s.draft().text.clear();
+    pick(&mut s, "/clear");
+    assert!(rx.try_recv().is_err());
+    s.write(false);
+    let job = rx.try_recv().unwrap();
+    assert_eq!(job.body["op"], "send");
+    assert_eq!(job.body["prompt"], "My reply is /clear");
 }

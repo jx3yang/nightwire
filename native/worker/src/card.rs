@@ -99,8 +99,14 @@ fn payload(
     json!({"content":content,"components":components,"allowed_mentions":{"parse":[]}})
 }
 
+struct Details {
+    line: String,
+    bound: bool,
+}
+
 struct Surface {
-    settings: watch::Receiver<String>,
+    settings: watch::Receiver<Details>,
+    context: Option<(Instant, Option<String>)>,
     title: String,
     summary: String,
     id: Option<String>,
@@ -110,7 +116,7 @@ struct Surface {
 pub struct Card {
     model: Option<String>,
     effort: Option<String>,
-    settings: watch::Sender<String>,
+    settings: watch::Sender<Details>,
     surface: Arc<AsyncMutex<Surface>>,
     updates: Option<watch::Sender<String>>,
     active: Instant,
@@ -173,10 +179,14 @@ impl Card {
             _ => lead.to_owned(),
         };
         let started = Instant::now();
-        let (settings, current) = watch::channel(if matches!(agent, "codex" | "claude") {
+        let line = if matches!(agent, "codex" | "claude") {
             model_line(req.model.as_deref(), req.effort.as_deref())
         } else {
             String::new()
+        };
+        let (settings, current) = watch::channel(Details {
+            line,
+            bound: req.session.is_some(),
         });
         Self {
             model: req.model.clone(),
@@ -184,6 +194,7 @@ impl Card {
             settings,
             surface: Arc::new(AsyncMutex::new(Surface {
                 settings: current,
+                context: None,
                 title,
                 summary: summary(req, approval),
                 id: None,
@@ -222,8 +233,11 @@ impl Card {
         if let Some(e) = effort.filter(|e| commands::valid_model(e)) {
             self.effort = Some(e.to_owned());
         }
-        self.settings
-            .send_replace(model_line(self.model.as_deref(), self.effort.as_deref()));
+        let line = model_line(self.model.as_deref(), self.effort.as_deref());
+        self.settings.send_modify(|v| v.line = line);
+    }
+    pub fn bound(&self) {
+        self.settings.send_modify(|v| v.bound = true);
     }
     pub fn touch(&mut self) {
         self.active = Instant::now();
@@ -302,10 +316,40 @@ impl Surface {
     async fn render(&mut self, app: &App, tid: &str, state: State, activity: &str) -> Result<()> {
         app.api.check(&app.store, tid).await?;
         let path = format!("channels/{tid}/messages");
+        // Piggyback on an existing status edit. Never delay first dispatch,
+        // schedule extra Discord updates, or walk logs on the async executor.
+        if self.id.is_some()
+            && self.settings.borrow().bound
+            && (state != State::Working
+                || self
+                    .context
+                    .as_ref()
+                    .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(30)))
+        {
+            let store = app.store.clone();
+            let thread = tid.to_owned();
+            let mut snapshot =
+                tokio::task::spawn_blocking(move || crate::context::for_thread(&store, &thread))
+                    .await
+                    .ok()
+                    .flatten();
+            if let Some(sample) = snapshot.as_mut() {
+                commands::catalog::profiles().await.context(sample);
+            }
+            self.context = Some((
+                Instant::now(),
+                snapshot.as_ref().and_then(crate::context::card_line),
+            ));
+        }
+        let mut settings = self.settings.borrow().line.clone();
+        if let Some((_, Some(line))) = &self.context {
+            settings.push_str("\n> ");
+            settings.push_str(line);
+        }
         let mut data = payload(
             &self.title,
             &self.summary,
-            &self.settings.borrow(),
+            &settings,
             state,
             self.started.elapsed().as_secs(),
             activity,

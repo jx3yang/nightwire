@@ -221,7 +221,10 @@ impl Store {
     }
 
     pub fn init(&self) -> Result<()> {
+        self.db()?.execute_batch(crate::node::clear::SCHEMA)?;
         self.db()?.execute_batch("
+            CREATE TRIGGER IF NOT EXISTS finish_context_clear AFTER UPDATE OF session ON threads
+            WHEN NEW.session IS NOT NULL BEGIN UPDATE context_clears SET fresh=0 WHERE chat=NEW.id AND fresh=1; END;
             CREATE TABLE IF NOT EXISTS transcript_cursor(tid TEXT PRIMARY KEY,owner TEXT NOT NULL,sid TEXT NOT NULL,pos INTEGER);
             CREATE TABLE IF NOT EXISTS quota_resume(tid TEXT PRIMARY KEY,owner TEXT NOT NULL,session TEXT,agent TEXT,due INTEGER);
             CREATE TABLE IF NOT EXISTS native_answers(tid TEXT PRIMARY KEY,owner TEXT,answer TEXT);

@@ -206,7 +206,8 @@ fn heading(
     machine: usize,
     t: &Theme,
     editor: &mut Editor,
-) -> (bool, Option<std::sync::Arc<Dragged>>) {
+    can_create: bool,
+) -> (bool, bool, Option<std::sync::Arc<Dragged>>) {
     let Entry::Heading {
         folder: name,
         count,
@@ -219,8 +220,18 @@ fn heading(
     let folded = *folded;
     let options = Rect::from_center_size(area.right_center() - vec2(16., 0.), vec2(29., 29.));
     let mut hit = area;
-    let editing = !name.is_empty() && !DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx());
-    if editing {
+    let dragging = DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx())
+        || DragAndDrop::has_payload_of_type::<FolderDrag>(ui.ctx());
+    let editing = !name.is_empty() && !dragging;
+    let can_create = can_create && !dragging;
+    let add = if editing {
+        options.translate(vec2(-30., 0.))
+    } else {
+        options
+    };
+    if can_create {
+        hit.max.x = add.left();
+    } else if editing {
         hit.max.x = options.left();
     }
     let r = ui.interact(hit, ui.id().with(("group", name)), Sense::click_and_drag());
@@ -253,7 +264,7 @@ fn heading(
         unread_dot(p, left + vec2(40., -8.), t);
     }
     let count_text = p.text(
-        options.left_center() - vec2(5., 0.),
+        hit.right_center() - vec2(7., 0.),
         Align2::RIGHT_CENTER,
         count.to_string(),
         FontId::proportional(12.),
@@ -269,6 +280,24 @@ fn heading(
         14.,
         TEXT,
     );
+    let mut create = false;
+    if can_create {
+        let plus = ui
+            .interact(add, Id::new(("start-in", machine, name)), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let tip = format!("New session in {label_text}");
+        plus.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &tip));
+        let hot = hover(ui, &plus);
+        p.rect_filled(add, 8, t.accent.gamma_multiply(0.13 * hot));
+        icon(
+            p,
+            add.center(),
+            Icon::New,
+            if plus.hovered() { TEXT } else { t.accent },
+        );
+        create = plus.clicked();
+        plus.on_hover_text(tip);
+    }
     if editing {
         let more = ui
             .interact(
@@ -297,7 +326,7 @@ fn heading(
         } else {
             "Collapse · Drag to reorder"
         });
-    (toggle, moved)
+    (toggle, create, moved)
 }
 
 // A non-interactive preview follows the pointer, including when scrolling
@@ -600,6 +629,8 @@ impl Tree {
             pick = Some(field(&s.sessions[row.item], "id").to_owned());
             self.reveal = true;
         }
+        let can_create = s.sessions.iter().any(|row| row["id"] == NEW);
+        let mut new_in = None;
         let mut toggle = None;
         let mut collapse = None;
         let mut reorder = None;
@@ -630,7 +661,11 @@ impl Tree {
                 let (_, mut area) = ui.allocate_space(vec2(ui.available_width() - 7., 55.));
                 let info = match &self.rows[i] {
                     entry @ Entry::Heading { folder, .. } => {
-                        let (flip, drop) = heading(ui, area, entry, s.target.0, t, editor);
+                        let (flip, create, drop) =
+                            heading(ui, area, entry, s.target.0, t, editor, can_create);
+                        if create {
+                            new_in = Some(folder.clone());
+                        }
                         if let Some(src) = &sorting {
                             if &src.name == folder {
                                 ui.painter().rect_stroke(
@@ -908,6 +943,16 @@ impl Tree {
             self.reveal = !self.search.is_empty() && id == s.target.1;
             self.search.clear();
             ui.ctx().request_repaint();
+        }
+        if let Some(folder) = new_in {
+            if s.library.collapsed(&folder) {
+                self.error = s.organize(Edit::Toggle(&folder)).err();
+            }
+            self.search.clear();
+            self.dirty = true;
+            s.start_in(&folder);
+            ui.ctx().request_repaint();
+            return true;
         }
         let picked = pick.is_some();
         if let Some(id) = pick {

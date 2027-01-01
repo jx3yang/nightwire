@@ -27,7 +27,7 @@ Nightwire requests optional Koji events with `KOJI_NIGHTWIRE_EVENTS=1` on the br
 
 `client/src/platform.rs` hosts one winit window. egui lays out the controls, a software renderer caches tiles and Windows presents the pixels through GDI. The event loop waits for input, a network response or a scheduled repaint. It skips rendering when minimized. The client needs neither a browser runtime nor a dedicated GPU context.
 
-`view` draws the session tree, transcript and composer. The sidebar gear opens color settings and keyboard shortcuts. Nightwire keeps its own palette and can use Reality Marble’s glass material. The Windows client embeds the idle Agents mark as a multi-resolution icon using the Windows SDK resource compiler.
+`view` draws the session tree, transcript and composer. The sidebar gear opens color settings and keyboard shortcuts. Nightwire keeps its own palette and can use Reality Marble’s glass material. The official Nightwire icon is the robot from Reality Marble’s Agents tab. The welcome screen, title bar, taskbar and Explorer all use `client/src/nightwire.ico`.
 
 Only the selected conversation is paged into the reader. Screen positions are anchored as older pages arrive or text wraps again. `transport.rs` runs network requests on a separate thread. Changing machines can cancel reads while sends retain their original destination and request ID.
 
@@ -42,6 +42,8 @@ The standalone host advertises `discovery: 1`. `transcript/src/discovery` matche
 The host advertises `pictures: 1` on the session list. The authenticated `/v1/pictures` route accepts `send_images`, `steer_images` and `picture` with a 64 MiB JSON envelope. Ordinary requests retain the original limits. The standalone host stores sent originals by content hash under `mesh/pictures`. The Discord service stages images with its existing uploads. Older paired hosts keep unsupported sends as drafts. The local fallback and retention details are in [Send and view images](../docs/machines.md#send-and-view-images).
 
 `transcript` is shared by the host and client. A history request with `timeline: true` includes compact tool records and compaction markers for Codex and Claude. The host can also report the age of the last live action. For an older local host, `transcript/src/compatible.rs` adds activity only to an authorized linked transcript whose message identities, roles and text match the local page. The Discord transcript mirror continues to use the message-only reader.
+
+`transcript/src/context.rs` reads the latest usage from a validated lead or child transcript and caches bounded metadata. `worker/src/context.rs` applies local provider settings and model limits. Desktop reads, Discord cards and `/context` use the same accounting. `worker/src/node/clear.rs` journals the old provider ID and an idempotency key in the store that owns the chat. There is no new agent process until the next send. `worker/src/node/shared.rs` assigns a new session to its requested library folder inside that send transaction.
 
 `client/src/update.rs` handles [client restarts](../docs/machines.md#update-the-client-while-agents-work). A successful local verification publishes a versioned client under `native/target/desktop`. The current client checks its digest and asks Explorer to start the replacement. The replacement acknowledges the handoff after drawing its first frame. Host processes, active agents and the service release pointer stay in place.
 

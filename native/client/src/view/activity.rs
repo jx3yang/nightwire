@@ -14,7 +14,11 @@ pub(super) fn marker(ui: &mut Ui, message: &Message, t: &Theme) {
     }
     let p = ui.painter();
     let when = time(&message.stamp);
-    let mut text = String::from("Older context was summarized");
+    let mut text = String::from(if message.kind == Kind::Clear {
+        "Context cleared"
+    } else {
+        "Older context was summarized"
+    });
     if !when.is_empty() {
         text.push_str("   ·   ");
         text.push_str(when);

@@ -55,7 +55,8 @@ pub(crate) fn append(
     };
     if let Some(node) = node {
         all.extend(local_leads(&node.db.lock().unwrap(), &node.cwd)?);
-        let sources = node.inventory.tracked(all, rows)?;
+        let saved = clear::continuations(store, node)?;
+        let sources = node.inventory.current(all, rows, saved)?;
         super::inbox::decorate(node, rows, sources)?;
         let db = node.db.lock().unwrap();
         let mut settings = db.prepare_cached(
@@ -84,10 +85,12 @@ fn resolve(store: Option<&Store>, node: Option<&Node>, tid: &str) -> Result<Lead
     let catalog = if let Some(id) = tid.strip_prefix("local-") {
         let host = node.context("Local session missing")?;
         if id.starts_with(PREFIX) {
-            return host
+            let mut lead = host
                 .inventory
                 .lookup(id)
-                .context("Unknown external session");
+                .context("Unknown external session")?;
+            clear::external(&host.db.lock().unwrap(), id, &mut lead)?;
+            return Ok(lead);
         }
         local_leads(&host.db.lock().unwrap(), &host.cwd)?
     } else {
@@ -150,12 +153,17 @@ pub(crate) fn picture(store: Option<&Store>, node: Option<&Node>, req: &Value) -
         ensure!(exists);
         return Ok(json!({"data":STANDARD.encode(pictures::read(&node.picture_dir()?,stored)?)}));
     }
-    let lead = resolve(store, node, &root)?;
+    let mid = field(req, "mid")?;
+    let (lead, mid) = if child.is_none() && mid.starts_with("past:") {
+        clear::picture(store, node, &root, mid)?
+    } else {
+        (resolve(store, node, &root)?, mid)
+    };
     let index = req["index"]
         .as_u64()
         .context("Image index required")?
         .try_into()?;
-    let bytes = nightwire_transcript::pictures::read(lead, child, field(req, "mid")?, index)?;
+    let bytes = nightwire_transcript::pictures::read(lead, child, mid, index)?;
     ensure!(bytes.len() <= pictures::MAX_BYTES);
     Ok(json!({"data":STANDARD.encode(bytes)}))
 }
@@ -166,37 +174,59 @@ pub(crate) fn lead(
     before: Option<&str>,
     timeline: bool,
 ) -> Result<Value> {
-    let lead = leads(store)?
-        .into_iter()
-        .find(|l| l.tid == tid)
-        .context("Unknown lead")?;
-    lead_page(lead, before, timeline)
+    clear::page(Some(store), None, tid, before, timeline, || {
+        let lead = leads(store)?
+            .into_iter()
+            .find(|l| l.tid == tid)
+            .context("Unknown lead")?;
+        provider_page(lead, before, timeline)
+    })
+}
+
+fn provider_page(lead: Lead, before: Option<&str>, timeline: bool) -> Result<Value> {
+    let koji = (lead.agent == "koji" && before.is_none()).then(|| lead.sid.clone());
+    let mut page = lead_page(lead, before, timeline)?;
+    if let Some(sid) = koji {
+        crate::context::load_koji(&mut page["context"], &sid);
+    }
+    Ok(page)
+}
+
+pub(super) fn context(node: &Node, id: &str) -> Option<Value> {
+    if let Some(tid) = id.strip_prefix("linked:") {
+        return crate::context::for_thread(&node.linked.as_ref()?.store, tid);
+    }
+    let lead = resolve(None, Some(node), &format!("local-{id}")).ok()?;
+    crate::context::read(&lead.agent, &lead.sid, &lead.cwd)
 }
 
 pub(super) fn local(node: &Node, id: &str, before: Option<&str>) -> Result<Value> {
-    let lead = resolve(None, Some(node), &format!("local-{id}"))?;
-    let mut state: String = node
-        .db
-        .lock()
-        .unwrap()
-        .query_row("SELECT state FROM sessions WHERE id=?", [id], |r| r.get(0))
-        .optional()?
-        .unwrap_or_else(|| "Saved".into());
-    if state != "Running" && id.starts_with(PREFIX) && history::occupied(&lead.agent, &lead.sid) {
-        state = "External".into();
-    }
-    let mut result = lead_page(lead, before, true)?;
-    // A terminal can create its rollout before it receives any input.
-    // These sessions have no desktop history to fall back to yet.
-    ensure!(
-        before.is_some()
-            || matches!(state.as_str(), "Saved" | "External")
-            || result["messages"].as_array().is_some_and(|m| !m.is_empty())
-    );
-    result["owned"] = (state == "Running").into();
-    result["state"] = state.into();
-    result["source"] = "provider".into();
-    Ok(result)
+    clear::page(None, Some(node), id, before, true, || {
+        let lead = resolve(None, Some(node), &format!("local-{id}"))?;
+        let mut state: String = node
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT state FROM sessions WHERE id=?", [id], |r| r.get(0))
+            .optional()?
+            .unwrap_or_else(|| "Saved".into());
+        if state != "Running" && id.starts_with(PREFIX) && history::occupied(&lead.agent, &lead.sid)
+        {
+            state = "External".into();
+        }
+        let mut result = provider_page(lead, before, true)?;
+        // A terminal can create its rollout before it receives any input.
+        // These sessions have no desktop history to fall back to yet.
+        ensure!(
+            before.is_some()
+                || matches!(state.as_str(), "Saved" | "External")
+                || result["messages"].as_array().is_some_and(|m| !m.is_empty())
+        );
+        result["owned"] = (state == "Running").into();
+        result["state"] = state.into();
+        result["source"] = "provider".into();
+        Ok(result)
+    })
 }
 
 pub(crate) fn read(

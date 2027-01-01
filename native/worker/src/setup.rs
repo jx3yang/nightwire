@@ -137,7 +137,8 @@ mod tests {
             .iter()
             .map(|item| item["name"].as_str().unwrap())
             .collect::<std::collections::HashSet<_>>();
-        assert_eq!(names.len(), 33);
+        assert_eq!(names.len(), 34);
+        assert!(names.contains("clear") && names.contains("reset"));
         let dispatch = include_str!("main.rs").to_owned() + include_str!("maintenance.rs");
         for name in names {
             assert!(dispatch.contains(&format!("\"{name}\"")), "missing {name}");
