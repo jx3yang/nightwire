@@ -608,6 +608,13 @@ impl Desktop {
     }
     pub fn show(&mut self, ctx: &Context, s: &mut State) {
         s.intake.collect(&mut s.drafts);
+        s.poll_voice(
+            ctx,
+            self.accepts_images(ctx)
+                && !Popup::is_any_open(ctx)
+                && !self.timeline.find
+                && !s.history.question.as_ref().is_some_and(|q| q.open),
+        );
         crate::pictures::scope(ctx, s);
         let done = self.updates.tick(
             ctx,

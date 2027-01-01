@@ -13,6 +13,7 @@ mod settings;
 mod transport;
 mod update;
 mod view;
+mod voice;
 
 use egui::{self, Context};
 use nightwire_mesh::config;
@@ -81,6 +82,7 @@ struct Home {
     data: Value,
 }
 struct State {
+    voice: voice::Voice,
     home: Home,
     phone: Option<pairing::Panel>,
     intake: pictures::Intake,
@@ -120,6 +122,7 @@ impl State {
             home: Home::default(),
             phone: None,
             intake: Default::default(),
+            voice: Default::default(),
             native_images: false,
             session_folders: false,
             transport,

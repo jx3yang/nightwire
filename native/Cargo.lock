@@ -2034,6 +2034,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "speech",
  "tempfile",
  "tokio",
  "url",
@@ -3254,9 +3255,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.157"
+version = "1.0.158"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+checksum = "32677bed4724cf5acfc0a6e253be59bdf934239bd35e0e5f7c67966db69bf39a"
 dependencies = [
  "foldhash 0.2.0",
  "indexmap",
@@ -3482,6 +3483,16 @@ checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "speech"
+version = "0.1.0"
+source = "git+https://github.com/jx3yang/speech?rev=95f247c8f991081e1fed934b986071bb084b13cc#95f247c8f991081e1fed934b986071bb084b13cc"
+dependencies = [
+ "serde_json",
+ "windows",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

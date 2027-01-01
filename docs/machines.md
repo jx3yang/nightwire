@@ -16,6 +16,16 @@ Each host has one endpoint. The standalone host can start Codex, Claude or Koji 
 
 *The screenshot uses synthetic sessions and example measurements.*
 
+## Dictate on Windows
+
+Click the microphone to start and click again to finish, or hold **F8** while speaking.
+**Esc** cancels. The preview changes as you speak. The final words are appended to
+your draft. Review them and press Enter to send or steer.
+
+Install [Speech](https://github.com/jx3yang/speech) with its `setup.ps1` on the
+computer running the window. Audio stays on that PC even when the chat runs on a
+remote machine. Switching chats or leaving the window cancels dictation.
+
 ## Try it locally
 
 Build with `.\build.cmd` in the Nightwire checkout on each PC. Wait for READY. The client is a separate Windows executable in the release directory. The [desktop supervisor](session-api.md) can keep turns alive through local API updates. It runs independently of the Discord service.

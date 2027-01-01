@@ -14,6 +14,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("PgUp / PgDn", "Scroll history"),
     ("Ctrl+End", "Jump to latest"),
     ("Enter", "Send or steer the current turn"),
+    ("Hold F8", "Dictate locally · Esc cancels"),
     ("Right-click file", "Open or show in Explorer"),
     ("Shift+Enter", "Insert a new line"),
     ("Ctrl+V", "Paste text or images"),

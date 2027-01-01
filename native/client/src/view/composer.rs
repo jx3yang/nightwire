@@ -147,9 +147,9 @@ const FOOTER: f32 = 30.;
 
 fn action_space(s: &State) -> f32 {
     if s.history.owned && !s.service_session() && s.history.steer.is_some() {
-        104.
+        144.
     } else {
-        60.
+        100.
     }
 }
 
@@ -165,7 +165,7 @@ pub(super) fn height(ui: &Ui, s: &State, size: Vec2) -> f32 {
     let Some(d) = s
         .drafts
         .get(&s.target)
-        .filter(|d| !d.text.is_empty() || !d.images.is_empty())
+        .filter(|d| !d.text.is_empty() || !d.images.is_empty() || s.voice.active())
     else {
         return settings + MIN_HEIGHT;
     };
@@ -173,9 +173,16 @@ pub(super) fn height(ui: &Ui, s: &State, size: Vec2) -> f32 {
     let max_height = ((size.y - settings) * 0.42).clamp(MIN_HEIGHT, 280.);
     // Match the editor's wrap width. A short draft keeps the composer compact.
     let text_height = ui.fonts_mut(|f| {
-        f.layout(d.text.clone(), FontId::proportional(15.5), TEXT, width)
-            .size()
-            .y
+        f.layout(
+            s.voice
+                .preview(&s.target, &d.text)
+                .unwrap_or_else(|| d.text.clone()),
+            FontId::proportional(15.5),
+            TEXT,
+            width,
+        )
+        .size()
+        .y
     });
     let pictures = if d.images.is_empty() { 0. } else { TRAY };
     settings + (text_height + FOOTER + 28.).clamp(MIN_HEIGHT, max_height) + pictures
@@ -240,6 +247,8 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
     let mut editor = ui.new_child(UiBuilder::new().max_rect(field_rect).id_salt("composer"));
     editor.set_clip_rect(ui.clip_rect().intersect(field_rect.expand(2.)));
     let mut send = false;
+    let mut preview = s.voice.preview(&s.target, &s.drafts[&s.target].text);
+    let dictating = preview.is_some();
     let focus = std::mem::take(&mut s.focus_editor);
     let hint = if s.history.steer.is_some() {
         "Steer this turn…"
@@ -250,12 +259,14 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
     };
     let response = ScrollArea::vertical()
         .id_salt(edit_id)
+        .stick_to_bottom(dictating)
         .auto_shrink([false, false])
         .show(&mut editor, |ui| {
-            send = submit_key(ui, edit_id) && !writing;
+            send = !dictating && submit_key(ui, edit_id) && !writing;
             let width = ui.available_width() - 5.;
             ui.add(
-                TextEdit::multiline(&mut s.draft().text)
+                TextEdit::multiline(preview.as_mut().unwrap_or_else(|| &mut s.draft().text))
+                    .interactive(!dictating)
                     .id(edit_id)
                     .hint_text(hint)
                     .desired_width(width)
@@ -336,7 +347,8 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
             if show_send { 44. } else { 0. },
             "Stop desktop turn",
         );
-    let enabled = !writing && s.can_send() && s.draft().has_content() && s.draft().loading == 0;
+    let enabled =
+        !dictating && !writing && s.can_send() && s.draft().has_content() && s.draft().loading == 0;
     if show_send {
         send |= action(
             false,
@@ -348,6 +360,55 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
                 "Send   Enter"
             },
         );
+    }
+    if !s.archive() {
+        let center = rect.right_bottom() - vec2(action_space(s) - 12., 30.);
+        let hit = ui.interact(
+            Rect::from_center_size(center, Vec2::splat(34.)),
+            ui.id().with("dictate"),
+            Sense::click(),
+        );
+        let ink = if dictating { LIVE } else { t.accent };
+        let p = ui.painter();
+        p.circle_filled(
+            center,
+            16. + s.voice.level() * 2.,
+            ink.gamma_multiply(if dictating {
+                0.22
+            } else {
+                0.06 + hover(ui, &hit) * 0.1
+            }),
+        );
+        let stroke = Stroke::new(1.6_f32, ink);
+        p.rect_stroke(
+            Rect::from_center_size(center - vec2(0., 3.), vec2(7., 12.)),
+            4,
+            stroke,
+            StrokeKind::Inside,
+        );
+        p.add(Shape::line(
+            (0..=16)
+                .map(|i| {
+                    let a = i as f32 * std::f32::consts::PI / 16.;
+                    center + vec2(6.4 * a.cos(), 6.4 * a.sin() - 1.)
+                })
+                .collect(),
+            stroke,
+        ));
+        p.line_segment([center + vec2(0., 5.), center + vec2(0., 9.)], stroke);
+        let title = if dictating {
+            "Finish dictation"
+        } else {
+            "Dictate locally · Hold F8"
+        };
+        hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, title));
+        if hit
+            .on_hover_text(title)
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .clicked()
+        {
+            s.dictate(ui.ctx(), false);
+        }
     }
     if stop || (send && enabled) {
         s.write(stop);
@@ -367,8 +428,11 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
     let question = s.history.question.is_some();
     let archive = s.archive();
     let koji = s.row().is_some_and(|r| r["agent"] == "koji");
+    let status = s.voice.status();
     let notice = &s.draft().notice;
-    let msg = if loading {
+    let msg = if let Some(status) = status {
+        status
+    } else if loading {
         "Preparing images…"
     } else if !notice.is_empty() {
         notice.as_str()
