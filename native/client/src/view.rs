@@ -1,574 +1,468 @@
-use anyhow::{Result, ensure};
-use std::ptr::{null, null_mut};
-use windows_sys::{
-    Win32::{
-        Foundation::*,
-        Graphics::Gdi::*,
-        System::LibraryLoader::GetModuleHandleW,
-        UI::{
-            Controls::EM_SETLIMITTEXT, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*,
-        },
-    },
-    core::w,
-};
-
-pub const MACHINE: usize = 1;
-pub const SESSIONS: usize = 2;
-pub const REFRESH: usize = 3;
-pub const SEND: usize = 4;
-pub const TITLE: usize = 5;
-pub const CHAT: usize = 6;
-pub const INPUT: usize = 7;
-pub const HEALTH: usize = 8;
-pub const STATUS: usize = 9;
+use crate::{NEW, State, field, glass::Theme};
+use eframe::egui::*;
+use serde_json::Value;
+mod composer;
+mod timeline;
+mod tree;
+mod widgets;
+use widgets::*;
 pub const AGENT: usize = 13;
 pub const MODEL: usize = 14;
 pub const EFFORT: usize = 15;
-pub const NEW_SESSION: usize = 16;
-pub const STOP: usize = 12;
-const BRAND: usize = 10;
-const LABEL: usize = 11;
-const ACTION: u32 = WM_APP + 1;
-const READY: u32 = WM_APP + 2;
+const TEXT: Color32 = Color32::from_rgb(239, 237, 246);
+const MUTED: Color32 = Color32::from_rgb(176, 170, 188);
+const MINT: Color32 = Color32::from_rgb(118, 227, 188);
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain([0]).collect()
-}
-fn px(n: i32) -> i32 {
-    // SAFETY: process-wide DPI query, no input pointers.
-    unsafe { n * GetDpiForSystem() as i32 / 96 }
+pub struct Desktop {
+    theme: Theme,
+    tree: tree::Tree,
+    pub(crate) timeline: timeline::Timeline,
+    hidden: bool,
+    last: crate::Target,
+    sidebar_width: f32,
+    logo: TextureHandle,
+    closing: bool,
+    discard: bool,
+    fonts: u8,
 }
 
-mod conversation;
-mod hover;
-mod paint;
-mod picker;
-pub(crate) use conversation::Conversation;
-const PICKER: usize = 17;
-
-fn column(w: i32) -> (i32, i32) {
-    let width = (w - px(248 + 56)).min(px(840));
-    ((w + px(248) - width) / 2, width)
+fn panel(parent: &mut Ui, rect: Rect, salt: &str) -> Ui {
+    let mut ui = parent.new_child(
+        UiBuilder::new()
+            .max_rect(rect)
+            .id_salt(salt)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    ui.set_clip_rect(parent.clip_rect().intersect(rect));
+    ui
 }
-fn layout(hwnd: HWND) {
-    // SAFETY: called synchronously from the parent window, with live child handles.
-    unsafe {
-        let mut rect = RECT::default();
-        GetClientRect(hwnd, &mut rect);
-        let (w, h) = (rect.right, rect.bottom);
-        let (x, right) = column(w);
-        let p = px(16);
-        let left = px(216);
-        let place = |id: usize, x, y, width: i32, height: i32| {
-            MoveWindow(
-                GetDlgItem(hwnd, id as i32),
-                x,
-                y,
-                width.max(1),
-                height.max(1),
-                1,
+
+impl Desktop {
+    pub fn new(ctx: &Context) -> Self {
+        let theme = Theme::current();
+        theme.configure(ctx);
+        let icon = crate::icon();
+        let image = ColorImage::from_rgba_unmultiplied(
+            [icon.width as usize, icon.height as usize],
+            &icon.rgba,
+        );
+        let logo = ctx.load_texture("Nightwire", image, TextureOptions::LINEAR);
+        let mut fonts = 0;
+        crate::fonts::apply(ctx, &mut fonts);
+        Self {
+            theme,
+            fonts,
+            tree: Default::default(),
+            timeline: Default::default(),
+            hidden: false,
+            last: (0, String::new()),
+            sidebar_width: 279.,
+            logo,
+            closing: false,
+            discard: false,
+        }
+    }
+    fn shortcuts(&mut self, ctx: &Context, s: &mut State) {
+        if s.is_child() && ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowLeft)) {
+            s.return_to_lead();
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N))
+            && s.sessions.iter().any(|v| v["id"] == NEW)
+        {
+            s.select(NEW);
+            s.focus_editor = true;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
+            self.hidden = false;
+            self.tree.focus();
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
+            self.hidden = !self.hidden;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) && !s.is_new() {
+            self.timeline.find = true;
+            self.timeline.focus = true;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) {
+            s.refresh();
+            s.read(false);
+        }
+    }
+    fn sidebar(&mut self, ui: &mut Ui, s: &mut State, rect: Rect) {
+        let t = &self.theme;
+        t.paint(ui.painter(), rect, "sidebar", 20.);
+        let mut inside = rect.shrink2(vec2(12., 14.));
+        let footer =
+            Rect::from_min_max(inside.left_bottom() - vec2(0., 53.), inside.right_bottom());
+        inside.max.y = footer.top() - 10.;
+        let mut side = panel(ui, inside, "sidebar");
+        side.spacing_mut().item_spacing.y = 9.;
+        let (brand, _) = side.allocate_exact_size(vec2(inside.width(), 40.), Sense::hover());
+        let logo = Rect::from_center_size(brand.left_center() + vec2(21., 0.), Vec2::splat(34.));
+        Image::new((self.logo.id(), logo.size()))
+            .corner_radius(10)
+            .paint_at(&side, logo);
+        side.painter().text(
+            logo.right_center() + vec2(10., 0.),
+            Align2::LEFT_CENTER,
+            "Nightwire",
+            FontId::proportional(21.),
+            TEXT,
+        );
+        let available = s.sessions.iter().any(|v| v["id"] == NEW);
+        if available {
+            let (rect, r) = side.allocate_exact_size(vec2(inside.width(), 39.), Sense::click());
+            r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "New session"));
+            let h = hover(&side, &r);
+            side.painter()
+                .rect_filled(rect, 11, t.accent.lerp_to_gamma(Color32::WHITE, h * 0.18));
+            icon(
+                side.painter(),
+                rect.left_center() + vec2(20., 0.),
+                Icon::New,
+                t.bg,
             );
+            side.painter().text(
+                rect.left_center() + vec2(37., 0.),
+                Align2::LEFT_CENTER,
+                "New session",
+                FontId::proportional(14.5),
+                t.bg,
+            );
+            side.painter().text(
+                rect.right_center() - vec2(12., 0.),
+                Align2::RIGHT_CENTER,
+                "Ctrl+N",
+                FontId::proportional(12.),
+                t.bg.gamma_multiply(0.72),
+            );
+            if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                s.select(NEW);
+                s.focus_editor = true;
+            }
+        }
+        self.tree.show(&mut side, s, t);
+        let p = ui.painter();
+        p.hline(
+            footer.x_range(),
+            footer.top() - 2.,
+            Stroke::new(1_f32, t.accent.gamma_multiply(0.21)),
+        );
+        let r = ui
+            .interact(footer, ui.id().with("machine"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        p.rect_filled(
+            footer,
+            11,
+            Color32::from_white_alpha((hover(ui, &r) * 16.) as u8),
+        );
+        let a = footer.left_center() + vec2(18., 0.);
+        icon(p, a, Icon::Screen, MUTED);
+        p.circle_filled(
+            a + vec2(7., 5.),
+            4.,
+            if s.online { MINT } else { Color32::LIGHT_RED },
+        );
+        let title = s
+            .machines
+            .get(s.target.0)
+            .map_or("No machine", String::as_str);
+        label(
+            p,
+            Rect::from_min_max(a + vec2(22., -20.), footer.right_center() - vec2(19., 0.)),
+            title,
+            14.5,
+            TEXT,
+        );
+        let status = if s.online {
+            &s.health
+        } else if s.list_job.is_some() {
+            "Connecting…"
+        } else {
+            "Offline"
         };
-        place(BRAND, px(58), px(18), px(180), px(36));
-        place(MACHINE, p, px(74), left, px(42));
-        place(LABEL, px(24), px(150), px(190), px(24));
-        place(SESSIONS, p, px(181), left, h - px(265));
-        place(REFRESH, p, h - px(62), left, px(38));
-        let mode = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-        let stop = mode == 0;
-        ShowWindow(GetDlgItem(hwnd, PICKER as i32), SW_HIDE);
-        place(STOP, x + right - px(154), px(21), px(154), px(38));
-        place(
-            TITLE,
-            x,
-            px(15),
-            right - if stop { px(162) } else { 0 },
-            px(30),
-        );
-        place(
-            HEALTH,
-            x,
-            px(48),
-            right - if stop { px(162) } else { 0 },
-            px(24),
-        );
-        place(
-            CHAT,
-            x,
-            px(108),
-            right,
-            h - px(if mode == 2 { 168 } else { 300 }),
-        );
-        place(INPUT, x + px(18), h - px(129), right - px(36), px(50));
-        place(
-            STATUS,
-            x,
-            h - px(if mode == 2 { 43 } else { 173 }),
-            right,
-            px(23),
-        );
-        let compact = right < px(560);
-        let y = h - px(72);
-        let a = if compact { px(84) } else { px(112) };
-        let e = if compact { px(84) } else { px(120) };
-        let b = if compact { px(68) } else { px(96) };
-        let m = (right - a - e - b - px(52)).min(px(220));
-        place(AGENT, x + px(12), y, a, px(36));
-        place(MODEL, x + px(20) + a, y, m, px(36));
-        place(EFFORT, x + px(28) + a + m, y, e, px(36));
-        place(SEND, x + right - b - px(12), y, b, px(36));
-        InvalidateRect(hwnd, null(), 0);
+        let line = Rect::from_min_max(a + vec2(22., 1.), footer.right_bottom() - vec2(16., 0.));
+        label(p, line, &status.replace(" | ", "   ·   "), 11.5, MUTED);
+        icon(p, footer.right_center() - vec2(10., 0.), Icon::Down, MUTED);
+        let r = r.on_hover_text(format!("{title}\n{}", status.replace(" | ", "\n")));
+        if let Some(i) = popup(ui, &r, &s.machines, s.target.0, t.accent) {
+            s.switch(i);
+            self.tree = tree::Tree::default();
+        }
     }
-}
-
-unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    // SAFETY: Win32 supplies parameters for this window and message. No Rust
-    // references cross this callback, which can be re-entered by child controls.
-    unsafe {
-        match msg {
-            WM_SIZE if w != SIZE_MINIMIZED as usize => {
-                if !GetDlgItem(hwnd, SEND as i32).is_null() {
-                    layout(hwnd);
-                }
-                0
+    fn header(&mut self, ui: &mut Ui, s: &mut State, rect: Rect) {
+        let mut title = panel(ui, rect, "heading");
+        title.horizontal_centered(|ui| {
+            if tool(ui, Icon::Sidebar, "Toggle sessions   Ctrl+B", MUTED).clicked() {
+                self.hidden = !self.hidden;
             }
-            WM_GETMINMAXINFO => {
-                (*(l as *mut MINMAXINFO)).ptMinTrackSize = POINT {
-                    x: px(740),
-                    y: px(500),
-                };
-                0
+            if self.hidden
+                && s.sessions.iter().any(|v| v["id"] == NEW)
+                && tool(ui, Icon::Compose, "New session   Ctrl+N", self.theme.accent).clicked()
+            {
+                s.select(NEW);
+                s.focus_editor = true;
             }
-            WM_COMMAND => {
-                let id = w & 0xffff;
-                let code = (w >> 16) as u32;
-                if id == PICKER && code == LBN_KILLFOCUS {
-                    ShowWindow(l as HWND, SW_HIDE);
-                }
-                if id == INPUT && (code == EN_SETFOCUS || code == EN_KILLFOCUS) {
-                    InvalidateRect(hwnd, null(), 0);
-                }
-                if matches!(
-                    (id, code),
-                    (MACHINE | AGENT | MODEL | EFFORT, BN_CLICKED)
-                        | (STOP, BN_CLICKED)
-                        | (SESSIONS, LBN_SELCHANGE)
-                        | (SEND, BN_CLICKED)
-                        | (REFRESH, BN_CLICKED)
-                ) {
-                    PostMessageW(hwnd, ACTION, id, 0);
-                }
-                0
-            }
-            WM_ERASEBKGND => 1,
-            WM_PAINT => {
-                paint::background(hwnd);
-                0
-            }
-            WM_MEASUREITEM => {
-                let item = &mut *(l as *mut windows_sys::Win32::UI::Controls::MEASUREITEMSTRUCT);
-                if item.CtlID as usize == PICKER {
-                    item.itemHeight = px(36) as u32;
-                } else {
-                    item.itemHeight = px(44) as u32;
-                }
-                1
-            }
-            WM_DRAWITEM => {
-                paint::draw(&*(l as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT));
-                1
-            }
-            WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
-                let dc = w as HDC;
-                let id = GetDlgCtrlID(l as HWND) as usize;
-                let bg = paint::rgb(match id {
-                    BRAND | LABEL | SESSIONS => paint::SIDE,
-                    INPUT => paint::PANEL,
-                    PICKER => paint::POPUP,
-                    _ => paint::BG,
+            let p = ui.painter().clone();
+            let right = if s.is_new() {
+                0.
+            } else if s.is_linked() {
+                194.
+            } else {
+                80.
+            };
+            let (r, _) = ui.allocate_exact_size(
+                vec2((ui.available_width() - right).max(60.), 53.),
+                Sense::hover(),
+            );
+            let label_text = s
+                .row()
+                .map_or(if s.online { "Sessions" } else { "Nightwire" }, |v| {
+                    field(v, "name")
                 });
-                SetBkColor(dc, bg);
-                SetDCBrushColor(dc, bg);
-                SetTextColor(
-                    dc,
-                    paint::rgb(if matches!(id, LABEL | HEALTH | STATUS) {
-                        paint::MUTED
+            if s.is_new() || s.target.1.is_empty() {
+                label(&p, r, label_text, 21., TEXT);
+                return;
+            }
+            let mut line = r;
+            line.max.y -= 20.;
+            label(&p, line, label_text, 20., TEXT);
+            let state = tree::short_state(s.status());
+            let text = format!("{}   ·   {}", s.settings.label(AGENT), state);
+            p.circle_filled(
+                r.left_bottom() + vec2(4., -11.),
+                3.,
+                match state {
+                    "Working" => MINT,
+                    "Failed" => Color32::LIGHT_RED,
+                    _ => agent_color(&s.settings.label(AGENT)),
+                },
+            );
+            p.text(
+                r.left_bottom() + vec2(14., -11.),
+                Align2::LEFT_CENTER,
+                text,
+                FontId::proportional(12.5),
+                MUTED,
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if tool(ui, Icon::Search, "Find in conversation   Ctrl+F", MUTED).clicked() {
+                    self.timeline.find = !self.timeline.find;
+                    self.timeline.focus = self.timeline.find;
+                }
+                if tool(
+                    ui,
+                    Icon::Code,
+                    "Toggle original Markdown",
+                    if self.timeline.raw {
+                        self.theme.accent
                     } else {
-                        paint::WHITE
-                    }),
-                );
-                GetStockObject(DC_BRUSH) as isize
-            }
-            WM_DESTROY => {
-                PostQuitMessage(0);
-                0
-            }
-            _ => DefWindowProcW(hwnd, msg, w, l),
-        }
-    }
-}
-
-pub struct View {
-    hwnd: HWND,
-    fonts: [HFONT; 3],
-    machines: std::cell::RefCell<Vec<String>>,
-    machine: std::cell::Cell<usize>,
-}
-#[derive(Debug, PartialEq)]
-pub enum Event {
-    Click(usize),
-    Chosen(usize, usize),
-    Ready,
-    Tick,
-    Quit,
-}
-
-pub fn alert() {
-    // SAFETY: constant UTF-16 strings.
-    unsafe {
-        MessageBoxW(
-            null_mut(),
-            w!(
-                "No usable machines found. Pair a machine first with nightwire.exe pair NAME URL and reopen Nightwire."
-            ),
-            w!("Nightwire"),
-            MB_OK | MB_ICONINFORMATION,
+                        MUTED
+                    },
+                )
+                .clicked()
+                {
+                    self.timeline.raw = !self.timeline.raw;
+                    s.history.invalidate();
+                }
+                if s.is_linked() {
+                    let discord = s.discord || s.history.source == "discord";
+                    let options = ["Transcript".to_string(), "Discord".to_string()];
+                    let selected = usize::from(discord);
+                    let (area, r) = ui.allocate_exact_size(vec2(102., 29.), Sense::click());
+                    let r = r.on_hover_cursor(CursorIcon::PointingHand);
+                    r.widget_info(|| {
+                        WidgetInfo::labeled(WidgetType::ComboBox, true, "Conversation source")
+                    });
+                    let ink = self.theme.accent;
+                    p.rect_filled(area, 9, ink.gamma_multiply(0.09 + hover(ui, &r) * 0.09));
+                    label(
+                        &p,
+                        area.shrink2(vec2(12., 0.)),
+                        &options[selected],
+                        13.5,
+                        ink,
+                    );
+                    icon(&p, area.right_center() - vec2(15., 0.), Icon::Down, ink);
+                    let r = r.on_hover_text(if discord && !s.discord {
+                        "No local transcript found. Showing Discord messages."
+                    } else {
+                        "Choose a conversation source"
+                    });
+                    if let Some(i) = popup(ui, &r, &options, selected, ink)
+                        && (i != selected || s.discord != discord)
+                    {
+                        s.discord = i == 1;
+                        s.reset_history();
+                    }
+                }
+            });
+        });
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom(),
+            Stroke::new(1_f32, self.theme.accent.gamma_multiply(0.15)),
         );
     }
-}
-pub fn wake(handle: usize) {
-    // SAFETY: asynchronous notification carries no pointers or message data.
-    unsafe {
-        PostMessageW(handle as HWND, READY, 0, 0);
-    }
-}
-
-impl View {
-    pub fn new() -> Result<Self> {
-        // SAFETY: all strings are NUL terminated and copied synchronously. Fonts
-        // live as long as the parent and all child windows.
-        unsafe {
-            SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_SYSTEM_AWARE);
-            let module = GetModuleHandleW(null());
-            let class = WNDCLASSW {
-                hInstance: module,
-                lpszClassName: w!("Nightwire.Client"),
-                lpfnWndProc: Some(proc),
-                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-                style: CS_HREDRAW | CS_VREDRAW,
-                ..Default::default()
-            };
-            RegisterClassW(&class);
-            let hwnd = CreateWindowExW(
-                0,
-                class.lpszClassName,
-                w!("Nightwire"),
-                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                px(1040),
-                px(710),
-                null_mut(),
-                null_mut(),
-                module,
-                null(),
+    fn welcome(&self, ui: &mut Ui, s: &State) {
+        let r = ui.max_rect();
+        let c = r.center();
+        if s.is_new() {
+            let a = c - vec2(0., 39.);
+            paint_orb(ui, a, 39., &self.theme);
+            ui.painter().text(
+                c + vec2(0., 38.),
+                Align2::CENTER_CENTER,
+                "What are we building?",
+                FontId::proportional(26.),
+                TEXT,
             );
-            ensure!(!hwnd.is_null());
-            let font = |size, bold| {
-                CreateFontW(
-                    -px(size),
-                    0,
-                    0,
-                    0,
-                    bold,
-                    0,
-                    0,
-                    0,
-                    DEFAULT_CHARSET as u32,
-                    0,
-                    0,
-                    CLEARTYPE_QUALITY as u32,
-                    0,
-                    w!("Segoe UI"),
-                )
-            };
-            let fonts = [font(16, 400), font(21, 600), font(14, 500)];
-            let view = Self {
-                hwnd,
-                fonts,
-                machines: Default::default(),
-                machine: Default::default(),
-            };
-            let dark = 1i32;
-            windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-                hwnd,
-                20,
-                (&dark as *const i32).cast(),
-                4,
+            let agent = s.settings.label(AGENT);
+            let machine = s.machines.get(s.target.0).map_or("", String::as_str);
+            ui.painter().text(
+                c + vec2(0., 71.),
+                Align2::CENTER_CENTER,
+                format!("{agent}   ·   {machine}"),
+                FontId::proportional(14.),
+                MUTED,
             );
-            let rich = conversation::load();
-            let button = WS_TABSTOP | BS_OWNERDRAW as u32;
-            let edit = WS_TABSTOP | (ES_MULTILINE | ES_AUTOVSCROLL) as u32;
-            for (id, kind, label, style) in [
-                (BRAND, "STATIC", "Nightwire", 0),
-                (MACHINE, "BUTTON", "", button),
-                (LABEL, "STATIC", "SESSIONS", 0),
-                (
-                    SESSIONS,
-                    "LISTBOX",
-                    "",
-                    WS_TABSTOP
-                        | WS_VSCROLL
-                        | (LBS_OWNERDRAWFIXED | LBS_HASSTRINGS) as u32
-                        | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32,
-                ),
-                (STOP, "BUTTON", "Stop + clear queue", button),
-                (REFRESH, "BUTTON", "Refresh sessions", button),
-                (TITLE, "STATIC", "Connecting…", 0),
-                (HEALTH, "STATIC", "", 0),
-                (
-                    CHAT,
-                    if rich { "RICHEDIT50W" } else { "EDIT" },
-                    "",
-                    edit | ES_READONLY as u32,
-                ),
-                (
-                    PICKER,
-                    "LISTBOX",
-                    "",
-                    (LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT)
-                        as u32,
-                ),
-                (INPUT, "EDIT", "", edit | ES_WANTRETURN as u32),
-                (STATUS, "STATIC", "", 0),
-                (AGENT, "BUTTON", "Agent", button),
-                (MODEL, "BUTTON", "Model", button),
-                (EFFORT, "BUTTON", "Effort", button),
-                (SEND, "BUTTON", "Send   ↑", button),
-            ] {
-                let ctrl = CreateWindowExW(
-                    0,
-                    wide(kind).as_ptr(),
-                    wide(label).as_ptr(),
-                    style
-                        | WS_CHILD
-                        | WS_CLIPSIBLINGS
-                        | if id == PICKER { 0 } else { WS_VISIBLE }
-                        | if matches!(id, TITLE | HEALTH | STATUS) {
-                            0x4080
-                        } else {
-                            0
-                        },
-                    0,
-                    0,
-                    1,
-                    1,
-                    hwnd,
-                    id as HMENU,
-                    module,
-                    null(),
-                );
-                ensure!(!ctrl.is_null());
-                hover::install(ctrl, id);
-                SendMessageW(
-                    ctrl,
-                    WM_SETFONT,
-                    fonts[match id {
-                        BRAND | TITLE => 1,
-                        HEALTH | LABEL | STATUS | STOP | REFRESH | AGENT | MODEL | EFFORT => 2,
-                        _ => 0,
-                    }] as usize,
-                    0,
-                );
-            }
-            if rich {
-                conversation::init(view.ctrl(CHAT));
-            }
-            SendMessageW(view.ctrl(INPUT), EM_SETLIMITTEXT, 1_000_000, 0);
-            view.mode(true, false);
-            layout(hwnd);
-            Ok(view)
+        } else {
+            let msg = if s.machines.is_empty() {
+                "Pair a machine to start. Run nightwire.exe mesh init on this PC."
+            } else if s.list_job.is_some() {
+                "Connecting to your machine…"
+            } else if !s.online {
+                "Host offline. Check your machine and pairing."
+            } else {
+                "Select a session to begin."
+            };
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() * 0.43);
+                ui.label(msg);
+            });
         }
     }
-    pub fn mode(&self, empty: bool, linked: bool) {
-        unsafe {
-            SetWindowLongPtrW(
-                self.hwnd,
-                GWLP_USERDATA,
-                if linked { 2 } else { empty as isize },
-            );
-            for id in [CHAT, STOP, INPUT, AGENT, MODEL, EFFORT, SEND] {
-                let show = match id {
-                    CHAT => !empty,
-                    STOP => !empty && !linked,
-                    _ => !linked,
-                };
-                ShowWindow(self.ctrl(id), if show { SW_SHOWNA } else { SW_HIDE });
-            }
-            layout(self.hwnd);
+    pub fn show(&mut self, ctx: &Context, s: &mut State) {
+        if !self.discard
+            && ctx.input(|i| i.viewport().close_requested())
+            && s.drafts
+                .values()
+                .any(|d| d.writing || !d.text.trim().is_empty())
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.closing = true;
         }
-    }
-    pub fn focus_input(&self) {
-        unsafe {
-            SetFocus(self.ctrl(INPUT));
+        if !self.closing {
+            self.shortcuts(ctx, s);
         }
-    }
-    pub fn first_session(&self) {
-        unsafe {
-            SendMessageW(self.ctrl(SESSIONS), LB_SETCURSEL, 0, 0);
-        }
-    }
-    pub fn show(&self) {
-        unsafe {
-            ShowWindow(self.hwnd, SW_SHOW);
-            SetFocus(self.ctrl(INPUT));
-        }
-    }
-    pub fn handle(&self) -> usize {
-        self.hwnd as usize
-    }
-    fn ctrl(&self, id: usize) -> HWND {
-        unsafe { GetDlgItem(self.hwnd, id as i32) }
-    }
-    pub fn enable(&self, id: usize, on: bool) {
-        unsafe {
-            EnableWindow(self.ctrl(id), on.into());
-        }
-    }
-    pub fn text(&self, id: usize, value: &str) {
-        unsafe {
-            SetWindowTextW(self.ctrl(id), wide(value).as_ptr());
-        }
-    }
-    pub fn prompt(&self) -> String {
-        unsafe {
-            let c = self.ctrl(INPUT);
-            let n = GetWindowTextLengthW(c) + 1;
-            let mut data = vec![0; n as usize];
-            let len = GetWindowTextW(c, data.as_mut_ptr(), n);
-            String::from_utf16_lossy(&data[..len as usize])
-        }
-    }
-    pub fn options(&self, id: usize, labels: &[String], selected: usize) {
-        if id == MACHINE {
-            self.machines.replace(labels.to_vec());
-            self.machine.set(selected);
-            self.text(MACHINE, labels.get(selected).map_or("", String::as_str));
-            return;
-        }
-        let (reset, add, select) = (LB_RESETCONTENT, LB_ADDSTRING, LB_SETCURSEL);
-        unsafe {
-            let c = self.ctrl(id);
-            SendMessageW(c, reset, 0, 0);
-            for label in labels {
-                SendMessageW(c, add, 0, wide(label).as_ptr() as isize);
-            }
-            SendMessageW(c, select, selected, 0);
-        }
-    }
-    pub fn selected(&self, id: usize) -> usize {
-        if id == MACHINE {
-            return self.machine.get();
-        }
-        unsafe { SendMessageW(self.ctrl(id), LB_GETCURSEL, 0, 0) as usize }
-    }
-    pub fn timer(&self, ms: u32) {
-        unsafe {
-            SetTimer(self.hwnd, 1, ms, None);
-        }
-    }
-    pub fn next(&self) -> Event {
-        unsafe {
-            let mut m = MSG::default();
-            while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
-                if let Some(event) = self.picker_event(&m) {
-                    if let Some(e) = event {
-                        return e;
+        CentralPanel::default()
+            .frame(Frame::NONE.fill(self.theme.bg).inner_margin(10))
+            .show(ctx, |ui| {
+                let mut area = ui.max_rect();
+                if !self.hidden {
+                    let width = self.sidebar_width.min(area.width() - 451.).max(214.);
+                    let bounds = Rect::from_min_size(area.min, vec2(width, area.height()));
+                    self.sidebar(ui, s, bounds);
+                    let edge = Rect::from_min_size(bounds.right_top(), vec2(11., bounds.height()));
+                    let drag = ui
+                        .interact(edge, ui.id().with("resize"), Sense::drag())
+                        .on_hover_cursor(CursorIcon::ResizeHorizontal);
+                    if drag.dragged() {
+                        self.sidebar_width = (width + drag.drag_delta().x).clamp(214., 405.);
                     }
-                    continue;
+                    area.min.x += width + 13.;
                 }
-                match m.message {
-                    ACTION => return Event::Click(m.wParam),
-                    WM_KEYDOWN
-                        if m.wParam == b'N' as usize && GetKeyState(VK_CONTROL as i32) < 0 =>
-                    {
-                        return Event::Click(NEW_SESSION);
+                area = area.shrink2(vec2(10., 0.));
+                if self.last != s.target {
+                    if self.last.0 != s.target.0 {
+                        self.tree = Default::default();
                     }
-                    READY => return Event::Ready,
-                    WM_TIMER
-                        if m.hwnd == self.hwnd && m.wParam == 1 && IsIconic(self.hwnd) == 0 =>
-                    {
-                        return Event::Tick;
+                    if self.last.1.starts_with("child:") && !s.is_child() {
+                        self.tree.show_lead();
                     }
-                    WM_KEYDOWN
-                        if m.wParam == VK_RETURN as usize
-                            && m.hwnd == self.ctrl(INPUT)
-                            && GetKeyState(VK_SHIFT as i32) >= 0 =>
-                    {
-                        if m.lParam & (1 << 30) == 0 {
-                            return Event::Click(SEND);
-                        }
-                        continue;
-                    }
-                    WM_KEYDOWN if m.wParam == VK_TAB as usize => {
-                        let prev = GetKeyState(VK_SHIFT as i32) < 0;
-                        SetFocus(GetNextDlgTabItem(self.hwnd, m.hwnd, prev.into()));
-                        continue;
-                    }
-                    _ => {}
+                    self.last = s.target.clone();
+                    self.timeline = Default::default();
                 }
-                TranslateMessage(&m);
-                DispatchMessageW(&m);
-            }
-            Event::Quit
+                let heading = Rect::from_min_size(area.min, vec2(area.width(), 66.));
+                self.header(ui, s, heading);
+                area.min.y = heading.bottom() + 5.;
+                let h = composer::height(ui, s, area.size());
+                let bottom = Rect::from_center_size(
+                    area.center_bottom() - vec2(0., h / 2.),
+                    vec2(area.width().min(908.), h),
+                );
+                area.max.y = bottom.top() - 9.;
+                let mut messages = panel(ui, area, "messages");
+                if s.is_new() || s.target.1.is_empty() {
+                    self.welcome(&mut messages, s);
+                } else {
+                    self.timeline.show(&mut messages, s, &self.theme);
+                }
+                let mut composer = panel(ui, bottom, "compose");
+                composer::show(&mut composer, s, &self.theme);
+            });
+        if crate::fonts::apply(ctx, &mut self.fonts) {
+            s.history.invalidate();
+            ctx.request_repaint();
         }
-    }
-}
-impl Drop for View {
-    fn drop(&mut self) {
-        unsafe {
-            if IsWindow(self.hwnd) != 0 {
-                DestroyWindow(self.hwnd);
-            }
-            for font in self.fonts {
-                DeleteObject(font);
+        if self.closing {
+            let modal=Modal::new(Id::new("unsent")).show(ctx,|ui|{
+                ui.set_width(340.);
+                ui.add_space(8.);
+                ui.heading("Close with unsent messages?");
+                ui.label("Drafts are kept in this window only. Agents already running will continue on their hosts.");
+                ui.add_space(8.);
+                ui.horizontal(|ui|{
+                    if ui.button("Keep editing").clicked(){self.closing=false;}
+                    if ui.button(RichText::new("Discard and close").color(Color32::LIGHT_RED)).clicked(){
+                        self.discard=true;
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
+                });
+            });
+            if modal.should_close() {
+                self.closing = false;
             }
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn composer_sends_on_enter_and_ignores_key_repeat() -> Result<()> {
-        let ui = View::new()?;
-        unsafe {
-            PostMessageW(ui.ctrl(INPUT), WM_KEYDOWN, VK_RETURN as usize, 1 << 30);
-            PostMessageW(ui.ctrl(INPUT), WM_KEYDOWN, VK_RETURN as usize, 0);
-            wake(ui.handle());
-            assert_eq!(ui.next(), Event::Click(SEND));
-            assert_eq!(ui.next(), Event::Ready);
+fn blend(a: Color32, b: Color32, k: f32) -> Color32 {
+    let f = |i: usize| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * k.clamp(0., 1.)) as u8;
+    Color32::from_rgb(f(0), f(1), f(2))
+}
+fn crystal(x: f32, y: f32, a: Color32, b: Color32) -> Color32 {
+    let r = x * x + y * y;
+    let edge = (1. - r).max(0.).sqrt();
+    let light = ((x + 0.38).powi(2) + (y + 0.55).powi(2)).sqrt();
+    let band = (y + 0.45 * x + 0.16 * (x * 5.).sin()).abs();
+    let base = blend(Color32::from_rgb(16, 16, 38), b, 0.35 + 0.55 * y);
+    let base = blend(
+        base,
+        a,
+        (-band * 6.).exp() + 0.44 * (-y) + 0.28 * (1. - edge),
+    );
+    blend(
+        base,
+        Color32::WHITE,
+        (-light * 8.).exp() + 0.52 * (-edge * 6.).exp() + 0.55 * (-band * 35.).exp(),
+    )
+}
+
+fn paint_orb(ui: &Ui, c: Pos2, r: f32, w: &Theme) {
+    let mut m = Mesh::default();
+    let n = 48;
+    for j in 0..=n {
+        for i in 0..=n {
+            let angle = std::f32::consts::TAU * i as f32 / n as f32;
+            let v = Vec2::angled(angle) * (j as f32 / n as f32);
+            m.colored_vertex(c + v * r, crystal(v.x, v.y, w.accent, w.secondary));
+            if j * i != 0 {
+                let k = j * (n + 1) + i;
+                m.add_triangle(k - n - 2, k - n - 1, k);
+                m.add_triangle(k - n - 2, k, k - 1);
+            }
         }
-        Ok(())
     }
-    #[test]
-    fn stop_is_hidden_on_start_and_posts_a_real_action() -> Result<()> {
-        let ui = View::new()?;
-        // SAFETY: hidden controls are owned by this test on its GUI thread.
-        unsafe {
-            let stop = ui.ctrl(STOP);
-            assert_eq!(GetWindowLongW(stop, GWL_STYLE) as u32 & WS_VISIBLE, 0);
-            ui.mode(false, false);
-            assert_ne!(GetWindowLongW(stop, GWL_STYLE) as u32 & WS_VISIBLE, 0);
-            SendMessageW(stop, BM_CLICK, 0, 0);
-            let mut msg = MSG::default();
-            assert_ne!(
-                PeekMessageW(&mut msg, ui.hwnd, ACTION, ACTION, PM_REMOVE),
-                0
-            );
-            assert_eq!(msg.wParam, STOP);
-        }
-        Ok(())
-    }
+    ui.painter().add(m);
 }

@@ -1,0 +1,159 @@
+use super::*;
+use std::collections::HashSet;
+
+pub struct Message {
+    pub key: String,
+    pub role: String,
+    pub text: String,
+    pub stamp: String,
+    pub height: Option<(i32, f32)>,
+}
+impl Message {
+    fn parse(row: &Value, index: usize) -> Option<Self> {
+        let text = field(row, "text");
+        if text.is_empty() {
+            return None;
+        }
+        let key = row["mid"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("item-{index}"));
+        Some(Self {
+            key,
+            role: field(row, "role").into(),
+            text: text.into(),
+            stamp: local_time::stamp(row),
+            height: None,
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct History {
+    pub messages: Vec<Message>,
+    pub before: Option<String>,
+    pub loaded: bool,
+    pub owned: bool,
+    pub state: String,
+    pub source: String,
+    pub prepended: usize,
+    pub error: bool,
+    pub jump: bool,
+}
+impl History {
+    pub fn acknowledge(&mut self, text: &str, key: &str) {
+        self.messages.push(Message {
+            key: format!("sending:{key}"),
+            role: "You".into(),
+            text: text.into(),
+            stamp: "Sent".into(),
+            height: None,
+        });
+        self.jump = true;
+        self.state = "Running".into();
+        self.owned = true;
+    }
+    pub fn update(&mut self, v: &Value, agent: &str, older: bool) {
+        self.error = false;
+        let mut page = if let Some(rows) = v["messages"].as_array() {
+            rows.iter()
+                .enumerate()
+                .filter_map(|(i, m)| Message::parse(m, i))
+                .collect::<Vec<_>>()
+        } else {
+            // Compatible with service hosts that only return the latest answer.
+            [("You", "prompt"), (agent, "answer")]
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, (role, key))| {
+                    Message::parse(&json!({"role":role,"text":v[key]}), i)
+                })
+                .collect()
+        };
+        let cursor = v["before"].as_str().map(str::to_owned);
+        if older {
+            if cursor == self.before {
+                self.before = None;
+            } else {
+                self.before = cursor;
+            }
+            let known: HashSet<_> = self.messages.iter().map(|m| m.key.as_str()).collect();
+            page.retain(|m| !known.contains(m.key.as_str()));
+            self.prepended = page.len();
+            page.append(&mut self.messages);
+            self.messages = page;
+            return;
+        }
+        self.owned = v["owned"].as_bool().unwrap_or(false);
+        self.state = field(v, "state").into();
+        self.source = field(v, "source").into();
+        // A transcript can lag the acknowledgement while the CLI starts up.
+        // Keep the local echo until this specific prompt reaches the provider.
+        let echo = if self
+            .messages
+            .last()
+            .is_some_and(|m| m.key.starts_with("sending:"))
+        {
+            self.messages.pop()
+        } else {
+            None
+        };
+        // Refresh just the overlapping tail. Older pages and measured heights survive polls.
+        let start = page
+            .first()
+            .and_then(|first| self.messages.iter().position(|m| m.key == first.key));
+        let cut = start.unwrap_or(0);
+        if cut == 0 {
+            self.before = cursor;
+        }
+        for (new, old) in page.iter_mut().zip(&self.messages[cut..]) {
+            if new.key == old.key && new.role == old.role && new.text == old.text {
+                new.height = old.height;
+            }
+        }
+        let old_last = self.messages.last().map(|m| m.key.as_str());
+        let first_new = old_last
+            .and_then(|key| page.iter().rposition(|m| m.key == key))
+            .map_or(0, |n| n + 1);
+        let pending = echo.filter(|m| {
+            self.owned
+                && !page[first_new..]
+                    .iter()
+                    .any(|row| row.role == "You" && row.text.trim() == m.text.trim())
+        });
+        self.messages.truncate(cut);
+        self.messages.extend(page);
+        self.messages.extend(pending);
+        self.jump |= !self.loaded;
+        self.loaded = true;
+    }
+    pub fn invalidate(&mut self) {
+        for m in &mut self.messages {
+            m.height = None;
+        }
+    }
+}
+
+#[test]
+fn polls_do_not_discard_older_pages_or_duplicate_overlaps() {
+    let page = |keys: &[usize], cursor: Option<&str>| json!({"messages":keys.iter().map(|id|json!({"mid":id.to_string(),"role":"You","text":id.to_string()})).collect::<Vec<_>>(),"before":cursor});
+    let mut history = History::default();
+    history.update(&page(&[4, 5], Some("4")), "Codex", false);
+    history.jump = false;
+    history.update(&page(&[2, 3, 4], Some("2")), "Codex", true);
+    history.update(&page(&[5, 6], Some("5")), "Codex", false);
+    assert_eq!(
+        history
+            .messages
+            .iter()
+            .map(|m| m.key.as_str())
+            .collect::<Vec<_>>(),
+        ["2", "3", "4", "5", "6"]
+    );
+    assert_eq!(history.before.as_deref(), Some("2"));
+    assert!(!history.jump);
+    history.update(&page(&[1], None), "Codex", true);
+    history.update(&page(&[5, 6], Some("5")), "Codex", false);
+    assert!(history.before.is_none());
+    assert_eq!(history.messages.len(), 6);
+}

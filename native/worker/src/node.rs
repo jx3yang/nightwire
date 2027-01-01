@@ -5,7 +5,9 @@ use nightwire_mesh::config;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::io::IsTerminal;
 
-mod linked;
+mod dispatch;
+pub(crate) mod lineage;
+pub(crate) mod linked;
 const ADDR: &str = "127.0.0.1:8420";
 
 pub fn attach(app: &Arc<App>) {
@@ -113,7 +115,7 @@ pub async fn cli(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-struct Node {
+pub(crate) struct Node {
     linked: Option<linked::Linked>,
     cwd: PathBuf,
     full: bool,
@@ -143,6 +145,16 @@ impl Node {
         db.execute_batch("CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,agent TEXT,cwd TEXT,sid TEXT,name TEXT,prompt TEXT,answer TEXT,state TEXT,updated INTEGER);
             CREATE TABLE IF NOT EXISTS sent(key TEXT PRIMARY KEY,id TEXT);
             CREATE TABLE IF NOT EXISTS preferences(id TEXT PRIMARY KEY,model TEXT,effort TEXT);
+            CREATE TABLE IF NOT EXISTS desktop_history(seq INTEGER PRIMARY KEY,id TEXT NOT NULL,prompt TEXT,answer TEXT,created INTEGER,updated INTEGER);
+            CREATE INDEX IF NOT EXISTS desktop_by_session ON desktop_history(id,seq);
+            INSERT INTO desktop_history(id,prompt,answer,created,updated)
+                SELECT id,prompt,answer,updated,updated FROM sessions s WHERE prompt IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM desktop_history h WHERE h.id=s.id);
+            CREATE TRIGGER IF NOT EXISTS desktop_answer AFTER UPDATE OF answer ON sessions
+            WHEN NEW.state!='Running' OR NEW.answer!='' BEGIN
+                UPDATE desktop_history SET answer=NEW.answer,updated=unixepoch()
+                WHERE seq=(SELECT max(seq) FROM desktop_history WHERE id=NEW.id);
+            END;
             UPDATE sessions SET state='Interrupted' WHERE state='Running';")?;
         Ok(Self {
             linked: None,
@@ -154,48 +166,139 @@ impl Node {
     }
     async fn handle(self: &Arc<Self>, v: Value) -> Result<Value> {
         let op = field(&v, "op")?;
-        if let Some(id) = v["id"].as_str().and_then(|id| id.strip_prefix("linked:")) {
-            ensure!(op == "read", "Linked sessions are read-only");
-            return self
-                .linked
-                .as_ref()
-                .context("Mirror disabled")?
-                .read(id)
-                .await;
+        let before = v["before"].as_str();
+        let target = v["id"].as_str().unwrap_or_default();
+        if target.starts_with("child:") {
+            ensure!(op == "read");
+            let id = target.split(':').nth(1).context("Thread required")?;
+            if !id.starts_with("local-") {
+                let linked = self.linked.as_ref().context("Linked sessions disabled")?;
+                dispatch::check(linked, id).await?;
+            }
+            // Large inherited JSONL transcripts must not stall the agent I/O loop.
+            let node = self.clone();
+            return tokio::task::spawn_blocking(move || {
+                lineage::read(
+                    node.linked.as_ref().map(|l| &l.store),
+                    Some(&node),
+                    field(&v, "id")?,
+                    v["before"].as_str(),
+                )
+            })
+            .await?;
         }
-        let linked = match &self.linked {
-            Some(l) if op == "list" => l.list().await?,
-            _ => vec![],
+        let link = if let Some(id) = target.strip_prefix("linked:") {
+            let linked = self.linked.as_ref().context("Linked sessions disabled")?;
+            if op == "read" {
+                // The desktop prefers original Markdown. Older clients and migrated
+                // sessions still use the Discord history (with its own cursor space).
+                let provider_page =
+                    before.is_some_and(|c| c.starts_with("item:") || c.starts_with("line:"));
+                if v["source"] == "provider" && (before.is_none() || provider_page) {
+                    dispatch::check(linked, id).await?;
+                    let node = self.clone();
+                    let tid = id.to_owned();
+                    let cursor = before.map(str::to_owned);
+                    let result = tokio::task::spawn_blocking(move || {
+                        let store = &node
+                            .linked
+                            .as_ref()
+                            .context("Linked sessions disabled")?
+                            .store;
+                        lineage::lead(store, &tid, cursor.as_deref())
+                    })
+                    .await?;
+                    if let Ok(mut page) = result {
+                        let binding = dispatch::binding(&linked.store, id)?;
+                        page["state"] = binding.state.clone().into();
+                        dispatch::decorate(&self.db.lock().unwrap(), &binding, &mut page)?;
+                        page["source"] = "provider".into();
+                        return Ok(page);
+                    }
+                    ensure!(!provider_page, "History unavailable");
+                }
+                let page = linked.read(id, dispatch::cursor(before)?.0).await?;
+                return self.merge(&linked.store, id, page, before);
+            }
+            ensure!(matches!(op, "send" | "stop"));
+            dispatch::check(linked, id).await?;
+            Some((&linked.store, id))
+        } else {
+            None
         };
-        let profiles = commands::catalog::profiles().await;
-        let cwd = self.cwd.to_str().context("Workspace path unavailable")?;
-        let mut db = self.db.lock().unwrap();
-        if op == "list" {
-            let mut sessions=AGENTS.map(|agent|json!({"id":format!("new:{agent}"),"name":format!("New {agent} session"),"agent":agent,"state":"New"})).to_vec();
-            let mut q = db.prepare(
-                "SELECT id,name,agent,state,model,effort FROM sessions LEFT JOIN preferences USING(id) WHERE cwd=? ORDER BY updated DESC",
-            )?;
-            for row in q.query_map([cwd],|r|Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"agent":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?,"model":r.get::<_,Option<String>>(4)?,"effort":r.get::<_,Option<String>>(5)?})))?{sessions.push(row?);}
-            sessions.extend(linked);
-            return Ok(
-                json!({"sessions":sessions,"health":health(self.turns.lock().unwrap().len()),"catalog":profiles.menu}),
-            );
-        }
-        let target = field(&v, "id")?;
-        let new = target.strip_prefix("new:");
-        if let Some(a) = new {
-            ensure!(AGENTS.contains(&a));
-        }
         if op == "read" {
-            if new.is_some() {
+            let id = field(&v, "id")?;
+            if let Some(agent) = id.strip_prefix("new:") {
+                ensure!(AGENTS.contains(&agent));
                 return Ok(
                     json!({"answer":"Send a prompt to start a session on this machine.","state":"New"}),
                 );
             }
-            return Ok(db.query_row("SELECT prompt,answer,state FROM sessions WHERE id=? AND cwd=?",params![target,cwd],|r|Ok(json!({"prompt":r.get::<_,String>(0)?,"answer":r.get::<_,String>(1)?,"state":r.get::<_,String>(2)?})))?);
+            return dispatch::page(
+                &self.db.lock().unwrap(),
+                id,
+                self.cwd.to_str().context("Workspace path unavailable")?,
+                before,
+            );
+        }
+        let profiles = commands::catalog::profiles().await;
+        if op == "list" {
+            let mut linked = vec![];
+            if let Some(l) = &self.linked {
+                linked = l.list().await?;
+                self.overlay(&l.store, &mut linked)?;
+            }
+            let node = self.clone();
+            return tokio::task::spawn_blocking(move || node.list(linked, profiles.menu.clone()))
+                .await?;
         }
         ensure!(matches!(op, "send" | "stop"));
-        let key = field(&v, "request_id")?;
+        self.mutate(&v, link, &profiles)
+    }
+    fn list(&self, linked: Vec<Value>, menu: Value) -> Result<Value> {
+        let cwd = self.cwd.to_str().context("Workspace path unavailable")?;
+        let mut sessions=AGENTS.map(|agent|json!({"id":format!("new:{agent}"),"name":format!("New {agent} session"),"agent":agent,"state":"New"})).to_vec();
+        {
+            let db = self.db.lock().unwrap();
+            let mut q = db.prepare(
+                "SELECT id,name,agent,state,model,effort FROM sessions LEFT JOIN preferences USING(id) WHERE cwd=? AND id NOT LIKE 'linked:%' ORDER BY updated DESC",
+            )?;
+            for row in q.query_map([cwd],|r|Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"agent":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?,"model":r.get::<_,Option<String>>(4)?,"effort":r.get::<_,Option<String>>(5)?})))?{sessions.push(row?);}
+        }
+        sessions.extend(linked);
+        lineage::append(
+            self.linked.as_ref().map(|l| &l.store),
+            Some(self),
+            &mut sessions,
+        )?;
+        let active = sessions
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row["state"].as_str(),
+                    Some("Running" | "Working" | "Queued")
+                )
+            })
+            .count();
+        Ok(json!({"sessions":sessions,"health":health(active),"catalog":menu}))
+    }
+    fn mutate(
+        self: &Arc<Self>,
+        v: &Value,
+        link: Option<(&Store, &str)>,
+        profiles: &commands::catalog::Profiles,
+    ) -> Result<Value> {
+        let external = field(v, "id")?;
+        let op = field(v, "op")?;
+        let binding = link.map(|(s, id)| dispatch::binding(s, id)).transpose()?;
+        let target = binding.as_ref().map_or(external, |b| b.key.as_str());
+        let mut db = self.db.lock().unwrap();
+        let cwd = self.cwd.to_str().context("Workspace path unavailable")?;
+        let new = target.strip_prefix("new:");
+        if let Some(a) = new {
+            ensure!(AGENTS.contains(&a));
+        }
+        let key = field(v, "request_id")?;
         ensure!(key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()));
         let tx = db.transaction()?;
         if let Some(id) = tx
@@ -207,7 +310,7 @@ impl Node {
             return Ok(json!({"status":"duplicate","id":id}));
         }
         if op == "stop" {
-            tx.execute("INSERT INTO sent VALUES(?,?)", params![key, target])?;
+            tx.execute("INSERT INTO sent VALUES(?,?)", params![key, external])?;
             tx.commit()?;
             let stopped = self
                 .turns
@@ -217,9 +320,29 @@ impl Node {
                 .is_some_and(|tx| tx.send(Command::Stop).is_ok());
             return Ok(json!({"status":if stopped{"stopping"}else{"idle"}}));
         }
-        let prompt = field(&v, "prompt")?;
+        let prompt = field(v, "prompt")?;
         ensure!(!prompt.trim().is_empty() && !prompt.contains('\0'));
-        let (id, agent, sid) = if let Some(agent) = new {
+        let mut resumed = None;
+        let (id, agent, sid) = if let (Some(b), Some((s, tid))) = (&binding, link) {
+            if b.busy || s.pending(tid)? > 0 {
+                return Ok(json!({"status":"busy"}));
+            }
+            let settings = s.turn(tid, prompt.to_owned())?;
+            if settings.approval {
+                return Ok(json!({"status":"approval required"}));
+            }
+            let req = settings.request;
+            ensure!(settings.agent == b.agent && req.session == b.sid);
+            if req.session.is_none() {
+                return Ok(json!({"status":"missing session, start a new one"}));
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO sessions(id,agent,cwd,sid) VALUES(?,?,?,?)",
+                params![target, b.agent, req.cwd.to_str(), req.session],
+            )?;
+            resumed = Some(req);
+            (target.to_owned(), b.agent.clone(), b.sid.clone())
+        } else if let Some(agent) = new {
             let id = config::random()?[..32].to_owned();
             let name = prompt
                 .chars()
@@ -256,35 +379,48 @@ impl Node {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?
+            .or_else(|| {
+                resumed
+                    .as_ref()
+                    .map(|r| (r.model.clone(), r.effort.clone()))
+            })
             .unwrap_or_default();
-        let (model, effort) = profiles.resolve(&agent, &v, saved)?;
+        let (model, effort) = profiles.resolve(&agent, v, saved)?;
         tx.execute(
             "INSERT OR REPLACE INTO preferences VALUES(?,?,?)",
             params![id, model, effort],
         )?;
-        tx.execute("INSERT INTO sent VALUES(?,?)", params![key, id])?;
+        let response_id = if resumed.is_some() {
+            external.to_owned()
+        } else {
+            id.clone()
+        };
+        tx.execute("INSERT INTO sent VALUES(?,?)", params![key, response_id])?;
+        tx.execute("INSERT INTO desktop_history(id,prompt,answer,created,updated) VALUES(?,?,'',unixepoch(),unixepoch())",params![id,prompt])?;
         tx.execute(
             "UPDATE sessions SET state='Running',prompt=?,answer='',updated=unixepoch() WHERE id=?",
             params![prompt, id],
         )?;
         tx.commit()?;
-        let req = nightwire_agent::Request {
+        let mut req = resumed.unwrap_or_else(|| nightwire_agent::Request {
             cwd: self.cwd.clone(),
             session: sid,
             prompt: prompt.into(),
             images: vec![],
-            model,
-            effort,
+            model: None,
+            effort: None,
             access: if self.full {
                 nightwire_agent::Access::FullHost
             } else {
                 nightwire_agent::Access::WorkspaceWrite
             },
-        };
+        });
+        req.model = model;
+        req.effort = effort;
         let (input, rx) = mpsc::unbounded_channel();
         turns.insert(id.clone(), input);
         tokio::spawn(self.clone().run(id.clone(), agent, req, rx));
-        Ok(json!({"status":"accepted","id":id}))
+        Ok(json!({"status":"accepted","id":response_id}))
     }
     async fn run(
         self: Arc<Self>,
@@ -299,7 +435,10 @@ impl Node {
         #[cfg(test)]
         let task = tokio::spawn(async move {
             let _keep = rx;
-            tx.send(Event::Session("fake-session".into())).unwrap();
+            tx.send(Event::Session(
+                req.session.unwrap_or_else(|| "fake-session".into()),
+            ))
+            .unwrap();
             tx.send(Event::Answer(format!("{agent} {}", req.prompt)))
                 .unwrap();
             Ok::<(), String>(())
@@ -377,7 +516,7 @@ mod tests {
                     .await
                     .unwrap_err()
                     .to_string()
-                    .contains("read-only")
+                    .contains("disabled")
             );
         }
         let mut invalid = send.clone();

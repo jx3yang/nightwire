@@ -1,0 +1,56 @@
+//! One I/O thread. A slow history page never delays a send or a machine switch.
+use crate::{Job, Reply};
+use eframe::egui::Context;
+use nightwire_mesh::{config::Machine, request};
+use std::sync::{Arc, mpsc};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+
+pub struct Transport {
+    pub jobs: UnboundedSender<Job>,
+    pub replies: mpsc::Receiver<Reply>,
+}
+
+impl Transport {
+    pub fn connect(machines: Vec<Machine>, ctx: Context) -> anyhow::Result<Self> {
+        let (jobs, mut rx) = unbounded_channel::<Job>();
+        let (done, replies) = mpsc::channel();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let machines = Arc::new(machines);
+        std::thread::Builder::new()
+            .name("nightwire-io".into())
+            .spawn(move || {
+                runtime.block_on(async move {
+                    let mut previous_read: Option<tokio::task::JoinHandle<()>> = None;
+                    let mut previous_list: Option<tokio::task::JoinHandle<()>> = None;
+                    while let Some(job) = rx.recv().await {
+                        let machines = machines.clone();
+                        let done = done.clone();
+                        let ctx = ctx.clone();
+                        let slot = match job.body["op"].as_str() {
+                            Some("read") => Some(&mut previous_read),
+                            Some("list") => Some(&mut previous_list),
+                            _ => None,
+                        };
+                        let task = tokio::spawn(async move {
+                            let Some(m) = machines.get(job.target.0) else {
+                                return;
+                            };
+                            let answer = request(&m.url, &m.secret, job.body.clone()).await.ok();
+                            if done.send((job, answer)).is_ok() {
+                                ctx.request_repaint();
+                            }
+                        });
+                        // Abandon only obsolete queries. Mutations keep their original receipt.
+                        if let Some(slot) = slot
+                            && let Some(old) = slot.replace(task)
+                        {
+                            old.abort();
+                        }
+                    }
+                });
+            })?;
+        Ok(Self { jobs, replies })
+    }
+}

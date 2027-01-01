@@ -1,11 +1,11 @@
-//! Opt-in view of the owner's Discord threads. No gateway, dispatch or cursor updates.
+//! History and membership for the owner’s linked sessions. No second gateway.
 use super::*;
 
 pub(super) struct Linked {
-    store: Store,
-    api: Discord,
-    bot: String,
-    names: tokio::sync::Mutex<(Instant, HashMap<String, String>)>,
+    pub(super) store: Store,
+    pub(super) api: Discord,
+    pub(super) bot: String,
+    pub(super) names: tokio::sync::Mutex<(Instant, HashMap<String, String>)>,
 }
 
 impl Linked {
@@ -21,7 +21,7 @@ impl Linked {
             names: tokio::sync::Mutex::new((Instant::now(), HashMap::new())),
         })
     }
-    fn rows(&self, names: &HashMap<String, String>) -> Result<Vec<Value>> {
+    pub(super) fn rows(&self, names: &HashMap<String, String>) -> Result<Vec<Value>> {
         let db = Connection::open_with_flags(
             &self.store.file,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -55,9 +55,10 @@ impl Linked {
         for row in &mut rows {
             row["id"] = format!("linked:{}", field(row, "id")?).into();
         }
+        drop(names);
         Ok(rows)
     }
-    pub(super) async fn read(&self, id: &str) -> Result<Value> {
+    pub(super) async fn read(&self, id: &str, before: Option<&str>) -> Result<Value> {
         ensure!(
             id != self.store.parent && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
         );
@@ -67,18 +68,55 @@ impl Linked {
             .find(|r| r["id"] == id)
             .context("Thread unavailable")?;
         self.api.check(&self.store, id).await?;
-        let route = format!("channels/{id}/messages?limit=100");
-        let rows = self.api.api(Method::GET, &route, Value::Null).await?;
-        let messages = messages(
-            rows.as_array().context("history")?,
-            &self.store.owner,
+        let mut page = discord_page(
+            &self.api,
+            &self.store,
             &self.bot,
+            id,
             field(&row, "agent")?,
-        );
-        Ok(json!({"messages":messages,"state":row["state"]}))
+            before,
+        )
+        .await?;
+        page["state"] = row["state"].clone();
+        Ok(page)
     }
 }
 
+pub(crate) async fn discord_page(
+    api: &Discord,
+    store: &Store,
+    bot: &str,
+    id: &str,
+    agent: &str,
+    before: Option<&str>,
+) -> Result<Value> {
+    let route = history_route(id, before)?;
+    let rows = api.api(Method::GET, &route, Value::Null).await?;
+    let page = rows.as_array().context("history")?;
+    let messages = messages(page, &store.owner, bot, agent);
+    let cursor = if page.len() == 100 {
+        page.last().and_then(|r| r["id"].as_str())
+    } else {
+        None
+    };
+    Ok(json!({"messages":messages,"source":"discord","before":cursor}))
+}
+fn history_route(id: &str, before: Option<&str>) -> Result<String> {
+    let mut route = format!("channels/{id}/messages?limit=100");
+    if let Some(cursor) = before {
+        let cursor = cursor.parse::<u64>()?;
+        route.push_str(&format!("&before={cursor}"));
+    }
+    Ok(route)
+}
+#[test]
+fn history_moves_back_from_the_oldest_raw_message() {
+    assert_eq!(
+        history_route("12", Some("52")).unwrap(),
+        "channels/12/messages?limit=100&before=52"
+    );
+    assert!(history_route("12", Some("5&after=1")).is_err());
+}
 fn messages(rows: &[Value], owner: &str, bot: &str, agent: &str) -> Vec<Value> {
     let mention = format!("<@{owner}> ");
     let mut out = Vec::new();
@@ -88,22 +126,34 @@ fn messages(rows: &[Value], owner: &str, bot: &str, agent: &str) -> Vec<Value> {
         }
         let author = &row["author"]["id"];
         let mut body = row["content"].as_str().unwrap_or("").trim();
+        let external;
         let role = if author == owner {
             "You"
         } else if author == bot {
             body = body.strip_prefix(&mention).unwrap_or(body);
-            if let Some((head, rest)) = body.split_once('\n')
-                && (output::answer_header(head)
-                    || head == format!("**{} · Update**", card::label(agent)))
-            {
-                body = rest;
-            } else if body.starts_with('↪')
-                || body.starts_with("**") && body.contains(" · ")
-                || row["components"].as_array().is_some_and(|c| !c.is_empty())
-            {
-                continue;
+            if let Some(quote) = body.strip_prefix("**You / External session**\n") {
+                external = quote
+                    .lines()
+                    .map(|s| s.strip_prefix("> ").unwrap_or(s))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                body = &external;
+                "You"
+            } else {
+                if let Some((head, rest)) = body.split_once('\n')
+                    && (output::answer_header(head)
+                        || head == format!("**{} · Update**", card::label(agent))
+                        || head == format!("**{} / External session**", card::label(agent)))
+                {
+                    body = rest;
+                } else if body.starts_with('↪')
+                    || body.starts_with("**") && body.contains(" · ")
+                    || row["components"].as_array().is_some_and(|c| !c.is_empty())
+                {
+                    continue;
+                }
+                card::label(agent).split_once(' ').unwrap().1
             }
-            card::label(agent)
         } else {
             continue;
         };
@@ -119,7 +169,13 @@ fn messages(rows: &[Value], owner: &str, bot: &str, agent: &str) -> Vec<Value> {
             }
         }
         if !text.is_empty() {
-            out.push(json!({"role":role,"text":text}));
+            let mut item = json!({"role":role,"text":text});
+            for (key, dest) in [("id", "mid"), ("timestamp", "timestamp")] {
+                if let Some(v) = row[key].as_str() {
+                    item[dest] = v.into();
+                }
+            }
+            out.push(item);
         }
     }
     out

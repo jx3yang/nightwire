@@ -36,6 +36,17 @@ pub(super) fn links(s: &Store) -> Result<Vec<Link>> {
 
 type CodexFiles = std::sync::OnceLock<Vec<(std::time::SystemTime, String, PathBuf)>>;
 
+pub(super) fn session_path(agent: &str, sid: &str, cwd: &Path) -> Option<PathBuf> {
+    let link = Link {
+        agent: agent.into(),
+        sid: sid.into(),
+        cwd: cwd.into(),
+        tid: String::new(),
+        offset: None,
+    };
+    resolve(&link, &CodexFiles::new())
+}
+
 fn resolve(link: &Link, index: &CodexFiles) -> Option<PathBuf> {
     if !history::valid(&link.sid) {
         return None;
@@ -77,14 +88,23 @@ fn resolve(link: &Link, index: &CodexFiles) -> Option<PathBuf> {
 }
 
 fn visible(link: &Link, v: &Value) -> Option<(bool, String)> {
-    if link.agent == "codex" {
+    visible_message(&link.agent, &link.sid, None, v)
+}
+
+pub(super) fn visible_message(
+    agent: &str,
+    sid: &str,
+    sidechain: Option<&str>,
+    v: &Value,
+) -> Option<(bool, String)> {
+    if agent == "codex" {
         // response_item duplicates event_msg and also carries system context.
         if v["type"] != "event_msg" {
             return None;
         }
         let p = &v["payload"];
         if p["type"] == "item_completed" {
-            if p["thread_id"] != link.sid {
+            if p["thread_id"] != sid {
                 return None;
             }
             let item = &p["item"];
@@ -109,8 +129,9 @@ fn visible(link: &Link, v: &Value) -> Option<(bool, String)> {
         };
         return Some((user, p["message"].as_str()?.trim().to_owned()));
     }
-    if v["sessionId"] != link.sid
-        || v["isSidechain"] != false
+    if v["sessionId"] != sid
+        || v["isSidechain"] != sidechain.is_some()
+        || sidechain.is_some_and(|id| v["agentId"] != id)
         || v["isMeta"] == true
         || v["isCompactSummary"] == true
         || v["isApiErrorMessage"] == true

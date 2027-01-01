@@ -1,8 +1,12 @@
 # Nightwire
 
-**Native Windows client preview** · [Connect a laptop and desktop](docs/machines.md) to run independent sessions on both computers. Each host runs its own local agent CLIs. The Win32 client can also connect to the existing Discord service.
+Use **Codex, Claude Code, and Koji** from a [native Windows chat client](docs/machines.md) or a private Discord channel. Each computer runs its own signed-in agent CLIs. Switch machines from the sidebar to keep work running on both.
 
-Control **Codex, Claude Code, and Koji** on your Windows PC from a private Discord channel. Start a task from your phone, steer it while it runs, and open the result in the same thread. Each thread has its own session, so you can review one change while another agent runs tests.
+![Nightwire desktop showing a sample conversation, a session tree, and model controls](docs/desktop.png)
+
+*Example conversation with illustrative numbers.* [Start the desktop client](docs/machines.md#try-it-locally) to read original transcripts, inspect subagents and continue your sessions.
+
+From Discord, start a task on your phone, steer it while it runs and open the result in the same thread. Each thread has its own session.
 
 [Install](#install-on-windows) · [Use Discord](#working-in-discord) · [Update](#updates-and-recovery) · [Troubleshoot](#troubleshooting)
 

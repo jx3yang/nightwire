@@ -42,12 +42,16 @@ fn health(db: &Connection, active: usize) -> Result<String> {
 fn list(app: &App) -> Result<Value> {
     let s = &app.store;
     let db = s.db()?;
-    let sessions = rows(
+    let mut sessions = rows(
         s,
         &db,
         |id| app.api.cached_name(id),
         |id, saved| state(app, id, saved),
     )?;
+    for row in &mut sessions {
+        row["linked"] = true.into();
+    }
+    node::lineage::append(Some(s), None, &mut sessions)?;
     let active = app.live.lock().unwrap().len();
     Ok(json!({"health":health(&db,active)?,"sessions":sessions}))
 }
@@ -166,17 +170,71 @@ fn send(app: &Arc<App>, id: &str, text: &str) -> Result<Value> {
 pub(crate) async fn handle(app: Arc<App>, request: Value) -> Result<Value> {
     let s = &app.store;
     let op = field(&request, "op")?;
-    let profiles = commands::catalog::profiles().await;
     if op == "list" {
+        let profiles = commands::catalog::profiles().await;
         app.api.check(s, &s.parent).await?;
-        let mut response = list(&app)?;
+        let mut response = tokio::task::spawn_blocking(move || list(&app)).await??;
         response["catalog"] = profiles.menu.clone();
         return Ok(response);
     }
     ensure!(matches!(op, "read" | "send" | "stop"));
     let id = field(&request, "id")?;
+    if let Some(child) = id.strip_prefix("child:") {
+        ensure!(op == "read");
+        let tid = child.split_once(':').context("Invalid child")?.0;
+        scoped(s, tid)?;
+        app.api.check(s, tid).await?;
+        return tokio::task::spawn_blocking(move || {
+            node::lineage::read(
+                Some(&app.store),
+                None,
+                field(&request, "id")?,
+                request["before"].as_str(),
+            )
+        })
+        .await?;
+    }
     scoped(s, id)?;
     app.api.check(s, id).await?;
+    if op == "read"
+        && let Some(source) = request["source"].as_str()
+    {
+        let before = request["before"].as_str();
+        let indexed = before.is_some_and(|v| v.starts_with("line:") || v.starts_with("item:"));
+        let mut transcript = None;
+        if source == "provider" && (before.is_none() || indexed) {
+            let host = app.clone();
+            let query = request.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                node::lineage::lead(&host.store, field(&query, "id")?, query["before"].as_str())
+            })
+            .await?;
+            if let Ok(mut page) = result {
+                page["source"] = "provider".into();
+                transcript = Some(page);
+            }
+            ensure!(!indexed || transcript.is_some());
+        }
+        let (agent,saved):(String,String)=s.db()?.query_row("SELECT agent,coalesce(a.state,'Idle') FROM threads t LEFT JOIN activity a ON a.tid=t.id WHERE t.id=? AND t.owner=?",params![id,s.owner],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        let mut page = match transcript {
+            Some(p) => p,
+            None => {
+                node::linked::discord_page(
+                    &app.api,
+                    s,
+                    app.recovery.bot.get().context("Gateway unavailable")?,
+                    id,
+                    &agent,
+                    before,
+                )
+                .await?
+            }
+        };
+        scoped(s, id)?;
+        page["state"] = state(&app, id, saved).into();
+        return Ok(page);
+    }
+    let profiles = commands::catalog::profiles().await;
     let _guard = app.recovery.lock(id).await;
     scoped(s, id)?;
     if op == "read" {

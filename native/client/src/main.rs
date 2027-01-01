@@ -1,492 +1,478 @@
 #![windows_subsystem = "windows"]
-//! One Win32 message loop, one I/O thread, no embedded browser.
+//! Native desktop chat. The renderer holds the open conversation only.
+//! Paired hosts stay authoritative for session membership and writes.
+mod fonts;
+mod glass;
+mod history;
+mod local_time;
+mod markdown;
 mod settings;
+mod transport;
 mod view;
-use anyhow::{Result, ensure};
-use nightwire_mesh::{config, request};
+
+use eframe::egui::{self, Context};
+use nightwire_mesh::config;
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::mpsc};
-use view::*;
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+use transport::Transport;
 
 type Target = (usize, String);
+const NEW: &str = "new:codex";
 struct Job {
     target: Target,
+    serial: u64,
     body: Value,
 }
 type Reply = (Job, Option<Value>);
-#[derive(Default)]
-struct Draft {
-    text: String,
-    retry: Option<String>,
-}
-struct Client {
-    settings: settings::Settings,
-    catalog: Value,
-    ui: View,
-    tx: mpsc::Sender<Job>,
-    target: Target,
-    sessions: Vec<Value>,
-    drafts: HashMap<Target, Draft>,
-    reading: bool,
-    writing: bool,
-    answer: String,
-}
 fn field<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
-fn chat(v: &Value, agent: &str) -> Conversation {
-    let mut out = Conversation::default();
-    if let Some(rows) = v["messages"].as_array() {
-        for row in rows {
-            out.push(field(row, "role"), field(row, "text"));
-        }
-        if out.text.is_empty() {
-            out.push("Nightwire", "No recent messages in this thread.");
-        }
-    } else {
-        out.push("You", field(v, "prompt"));
-        out.push(
-            match agent {
-                "claude" => "Claude",
-                "koji" => "Koji",
-                _ => "Codex",
-            },
-            field(v, "answer"),
-        );
-    }
-    out
+
+#[derive(Default)]
+struct Draft {
+    text: String,
+    retry: Option<(String, String)>,
+    writing: bool,
+    notice: String,
 }
-fn controls(ui: &View, locked: bool) {
-    for id in [
-        MACHINE, SESSIONS, INPUT, SEND, REFRESH, STOP, AGENT, MODEL, EFFORT,
-    ] {
-        ui.enable(id, !locked);
-    }
+
+struct State {
+    transport: Transport,
+    machines: Vec<String>,
+    local: Option<usize>,
+    target: Target,
+    sessions: Vec<Value>,
+    list_version: u64,
+    catalog: Value,
+    settings: settings::Settings,
+    drafts: HashMap<Target, Draft>,
+    history: history::History,
+    health: String,
+    online: bool,
+    list_job: Option<u64>,
+    read_job: Option<u64>,
+    serial: u64,
+    next_list: Instant,
+    next_read: Instant,
+    focus_editor: bool,
+    recent: bool,
+    discord: bool,
 }
-impl Client {
-    fn send(&self, body: Value) {
-        let _ = self.tx.send(Job {
+
+impl State {
+    fn new(machines: Vec<String>, transport: Transport, recent: bool) -> Self {
+        let now = Instant::now();
+        Self {
+            transport,
+            machines,
+            local: None,
+            target: (0, String::new()),
+            sessions: vec![],
+            list_version: 0,
+            catalog: Value::Null,
+            settings: Default::default(),
+            drafts: HashMap::new(),
+            history: Default::default(),
+            health: String::new(),
+            online: false,
+            list_job: None,
+            read_job: None,
+            serial: 0,
+            next_list: now,
+            next_read: now,
+            focus_editor: false,
+            recent,
+            discord: false,
+        }
+    }
+    fn row(&self) -> Option<&Value> {
+        self.sessions.iter().find(|row| row["id"] == self.target.1)
+    }
+    fn is_new(&self) -> bool {
+        self.target.1 == NEW
+    }
+    fn is_linked(&self) -> bool {
+        self.target.1.starts_with("linked:") || self.row().is_some_and(|r| r["linked"] == true)
+    }
+    fn is_child(&self) -> bool {
+        self.target.1.starts_with("child:")
+    }
+    // Reply only through the owning lead. Nested child IDs are never send targets.
+    fn lead(&self) -> Option<&Value> {
+        let mut row = self.row()?;
+        for _ in 0..self.sessions.len() {
+            let Some(parent) = row["parent"].as_str() else {
+                return (!field(row, "id").starts_with("child:")).then_some(row);
+            };
+            row = self.sessions.iter().find(|r| r["id"] == parent)?;
+        }
+        None
+    }
+    fn return_to_lead(&mut self) -> bool {
+        if !self.is_child() {
+            return true;
+        }
+        let Some(id) = self.lead().map(|r| field(r, "id").to_owned()) else {
+            return false;
+        };
+        self.select(&id);
+        true
+    }
+    fn reading(&self) -> bool {
+        self.read_job.is_some()
+    }
+    fn draft(&mut self) -> &mut Draft {
+        self.drafts.entry(self.target.clone()).or_default()
+    }
+    fn status(&self) -> &str {
+        if !self.history.state.is_empty() {
+            &self.history.state
+        } else {
+            self.row().map_or("", |s| field(s, "state"))
+        }
+    }
+    fn active(&self) -> bool {
+        matches!(
+            self.status(),
+            "Running" | "Working" | "Queued" | "Waiting" | "Starting"
+        )
+    }
+    fn request(&mut self, body: Value) -> u64 {
+        self.serial += 1;
+        let job = Job {
             target: self.target.clone(),
+            serial: self.serial,
             body,
-        });
+        };
+        if self.transport.jobs.send(job).is_err() {
+            self.online = false;
+        }
+        self.serial
     }
     fn refresh(&mut self) {
-        if !self.reading && !self.writing {
-            self.reading = true;
-            self.send(json!({"op":"list"}));
+        if !self.machines.is_empty() && self.list_job.is_none() {
+            self.list_job = Some(self.request(json!({"op":"list"})));
         }
     }
-    fn select(&mut self, new: Target) {
-        if new == self.target {
+    fn read(&mut self, older: bool) {
+        if self.reading() || self.target.1.is_empty() || self.is_new() {
             return;
         }
-        let text = self.ui.prompt();
-        if text.is_empty() {
-            self.drafts.remove(&self.target);
-        } else {
-            let draft = self.drafts.entry(self.target.clone()).or_default();
-            if draft.text != text {
-                draft.text = text;
-                draft.retry = None;
-            }
+        let mut body = json!({"op":"read","id":self.target.1});
+        if older {
+            let Some(before) = &self.history.before else {
+                return;
+            };
+            body["before"] = before.clone().into();
         }
-        let linked = new.1.starts_with("linked:");
-        self.ui
-            .mode(new.1.starts_with("new:") || new.1.is_empty(), linked);
-        self.target = new;
-        self.ui
-            .text(INPUT, self.drafts.get(&self.target).map_or("", |d| &d.text));
-        self.ui.text(
-            STATUS,
-            if linked {
-                "Discord   ·   Read-only   ·   Recent messages"
-            } else {
-                ""
-            },
-        );
-        self.ui.text(CHAT, "");
-        self.ui.text(TITLE, "Loading…");
-        self.answer.clear();
+        if self.is_linked() {
+            body["source"] = if self.discord { "discord" } else { "provider" }.into();
+        }
+        self.read_job = Some(self.request(body));
     }
-    fn render_settings(&self) {
-        for id in [AGENT, MODEL, EFFORT] {
-            self.ui.text(id, &self.settings.label(id));
-            self.ui.enable(
-                id,
-                !self.target.1.is_empty() && self.settings.options(id).len() > 1,
-            );
+    fn reset_history(&mut self) {
+        self.history = Default::default();
+        self.read_job = None;
+        self.read(false);
+    }
+    fn select(&mut self, id: &str) {
+        if self.target.1 == id {
+            return;
         }
+        self.target.1 = id.to_owned();
+        self.discord = false;
+        self.focus_editor = !self.is_child();
+        self.sync_settings();
+        self.reset_history();
     }
     fn sync_settings(&mut self) {
-        if let Some(row) = self
-            .sessions
-            .iter()
-            .find(|s| field(s, "id") == self.target.1)
-        {
+        if let Some(row) = self.sessions.iter().find(|s| s["id"] == self.target.1) {
             self.settings.update(self.target.0, row, &self.catalog);
-            self.render_settings();
         }
     }
-    fn chosen(&mut self, id: usize, idx: usize) {
-        if self.writing {
+    fn switch(&mut self, index: usize) {
+        if index == self.target.0 || index >= self.machines.len() {
             return;
         }
-        if id == MACHINE {
-            if idx == self.target.0 {
-                return;
-            }
-            self.ui.machine_selected(idx);
-            self.select((idx, String::new()));
-            self.sessions.clear();
-            self.ui.options(SESSIONS, &[], 0);
-            self.ui.text(HEALTH, "");
-            self.refresh();
-        } else if !self.target.1.starts_with("linked:") && idx < self.settings.options(id).len() {
-            self.settings.choose(id, idx);
-            self.render_settings();
-            self.ui.text(STATUS, "Selections apply on the next turn.");
-            self.ui.focus_input();
-        }
+        self.target = (index, String::new());
+        self.discord = false;
+        self.recent = true;
+        self.health.clear();
+        self.online = false;
+        self.list_job = None;
+        self.sessions.clear();
+        self.list_version += 1;
+        self.reset_history();
+        self.refresh();
     }
-    fn click(&mut self, id: usize) {
-        if self.writing {
+    fn write(&mut self, stop: bool) {
+        if self.is_child() || self.row().is_none() || self.draft().writing {
             return;
         }
-        match id {
-            NEW_SESSION
-                if self
-                    .sessions
-                    .first()
-                    .is_some_and(|s| field(s, "id").starts_with("new:")) =>
-            {
-                self.ui.first_session();
-                self.click(SESSIONS);
-                self.ui.focus_input();
-            }
-            AGENT | MODEL | EFFORT => {
-                let options = self.settings.options(id);
-                self.ui.menu(id, &options, self.settings.selected(id));
-            }
-            MACHINE => self.ui.machine_menu(),
-            SESSIONS => {
-                if let Some(s) = self.sessions.get(self.ui.selected(SESSIONS)) {
-                    self.select((self.target.0, field(s, "id").to_owned()));
-                    self.sync_settings();
-                    self.refresh();
-                }
-            }
-            REFRESH => self.refresh(),
-            SEND | STOP if !self.target.1.is_empty() && !self.target.1.starts_with("linked:") => {
-                if self.ui.selected(MACHINE) != self.target.0
-                    || self
-                        .sessions
-                        .get(self.ui.selected(SESSIONS))
-                        .is_none_or(|v| field(v, "id") != self.target.1)
-                {
-                    return;
-                }
-                let Ok(stop_key) = config::random() else {
-                    return;
-                };
-                let mut body = json!({"op":"stop","id":self.target.1,"request_id":&stop_key[..32]});
-                if id == SEND {
-                    let prompt = self.ui.prompt();
-                    if prompt.trim().is_empty() {
-                        return;
-                    }
-                    let draft = self.drafts.entry(self.target.clone()).or_default();
-                    if draft.text != prompt || draft.retry.is_none() {
-                        let Ok(key) = config::random() else {
-                            self.ui.text(STATUS, "Could not create a request ID.");
-                            return;
-                        };
-                        draft.retry = Some(key[..32].to_string());
-                        draft.text = prompt;
-                    }
-                    body = json!({"op":"send","prompt":draft.text,"id":self.target.1,"request_id":draft.retry});
-                }
-                if id == SEND {
-                    self.settings.apply(&mut body);
-                }
-                self.writing = true;
-                controls(&self.ui, true);
-                self.ui.text(STATUS, "Contacting machine…");
-                self.send(body);
-            }
-            _ => {}
-        }
-    }
-    fn reply(&mut self, (job, result): Reply) {
-        let op = field(&job.body, "op");
-        if op == "send" || op == "stop" {
-            self.writing = false;
-            controls(&self.ui, false);
-            self.render_settings();
-            self.ui.focus_input();
-            let status = result.as_ref().map_or("", |v| field(v, "status"));
-            let label = match status {
-                "accepted" | "started" | "held" | "queued" | "duplicate" if op == "send" => {
-                    self.ui.text(INPUT, "");
-                    self.drafts.remove(&self.target);
-                    if let Some(id) = result.as_ref().and_then(|v| v["id"].as_str()) {
-                        self.select((self.target.0, id.into()));
-                    }
-                    match status {
-                        "held" => "Saved. Review /queue on Discord.",
-                        "queued" => "Queued for the next turn.",
-                        "duplicate" => "Already received. Check session state.",
-                        _ => "Accepted by machine.",
-                    }
-                }
-                "busy" => "Session busy. Draft kept. Retry when idle.",
-                "idle" => "Already idle.",
-                "queue cleared" => "Queue cleared.",
-                "duplicate" => "Already received. Check session state.",
-                "missing session, start a new one" => "Missing session. Start a new one.",
-                "stop requested" | "stopped" | "stopping" | "accepted" => "Stop requested.",
-                _ => "Delivery unconfirmed. Check the session before retrying.",
-            };
-            if status == "busy" {
-                self.drafts.remove(&self.target);
-            }
-            self.ui.text(STATUS, label);
-            self.refresh();
+        let mut body = json!({"op":if stop{"stop"}else{"send"},"id":self.target.1});
+        let draft = self.draft();
+        if !stop && draft.text.trim().is_empty() {
             return;
         }
-        self.reading = false;
-        if self.writing {
-            return;
-        }
-        if job.target != self.target {
-            self.refresh();
-            return;
-        }
-        let Some(v) = result else {
-            self.ui
-                .text(HEALTH, "Could not refresh. Check the machine and pairing.");
-            self.ui.timer(12000);
+        let Ok(key) = config::random() else {
+            draft.notice = "Could not create a request ID.".into();
             return;
         };
+        let mut key = key[..32].to_string();
+        if !stop {
+            if let Some((text, retry)) = &draft.retry
+                && text == &draft.text
+            {
+                key = retry.clone();
+            }
+            draft.retry = Some((draft.text.clone(), key.clone()));
+            body["prompt"] = draft.text.clone().into();
+        }
+        draft.writing = true;
+        draft.notice = if stop { "Stopping…" } else { "Sending…" }.into();
+        body["request_id"] = key.into();
+        if !stop {
+            self.settings.apply(&mut body);
+        }
+        self.request(body);
+    }
+
+    fn write_reply(&mut self, job: Job, reply: Option<Value>) {
+        let stop = job.body["op"] == "stop";
+        let result = reply.unwrap_or_default();
+        let status = field(&result, "status");
+        let ok = matches!(
+            status,
+            "accepted" | "started" | "queued" | "held" | "duplicate"
+        );
+        let draft = self.drafts.entry(job.target.clone()).or_default();
+        draft.writing = false;
+        if !stop && ok && draft.text == field(&job.body, "prompt") {
+            draft.text.clear();
+        }
+        if !stop && !status.is_empty() {
+            draft.retry = None;
+        }
+        draft.notice = match status {
+            "busy" => "This session is working in another turn. Your draft is saved.",
+            "approval required" => {
+                "Confirm this session’s approval setting in Discord. Draft saved."
+            }
+            "missing session, start a new one" => {
+                "This session no longer has a saved conversation."
+            }
+            "idle" => "No desktop turn to stop.",
+            "queued" => "Queued for the next turn.",
+            "held" => "Saved. Review the queue in Discord.",
+            "stop requested" | "stopped" | "stopping" | "queue cleared" => "Stop requested.",
+            "duplicate" => "Already received.",
+            "accepted" | "started" => "",
+            _ => "Delivery unconfirmed. Check the conversation before retrying.",
+        }
+        .into();
+        if job.target.0 != self.target.0 {
+            return;
+        }
+        if self.target == job.target {
+            if !stop
+                && ok
+                && job.target.1 == NEW
+                && let Some(id) = result["id"].as_str()
+            {
+                // Keep the composer on screen between the send receipt and the next list.
+                if !self.sessions.iter().any(|r| r["id"] == id) {
+                    let name = field(&job.body, "prompt")
+                        .chars()
+                        .take(60)
+                        .map(|c| if c.is_control() { ' ' } else { c })
+                        .collect::<String>();
+                    let agent = field(&job.body, "id")
+                        .strip_prefix("new:")
+                        .unwrap_or("codex");
+                    self.sessions.push(json!({"id":id,"name":name,"agent":agent,"state":"Running","model":job.body["model"],"effort":job.body["effort"]}));
+                    self.list_version += 1;
+                }
+                self.select(id);
+            }
+            self.focus_editor = true;
+            if !stop
+                && matches!(status, "started" | "accepted")
+                && (self.target == job.target || job.target.1 == NEW)
+            {
+                self.history
+                    .acknowledge(field(&job.body, "prompt"), field(&job.body, "request_id"));
+            }
+            if (ok || stop) && self.target == job.target {
+                self.read_job = None;
+                self.history.jump = true;
+                self.read(false);
+            }
+        }
+        // Drop the result of any pre-write list. It cannot contain a new session.
+        self.list_job = None;
+        self.refresh();
+    }
+
+    fn reply(&mut self, (job, result): Reply) {
+        let op = field(&job.body, "op");
+        if matches!(op, "send" | "stop") {
+            self.write_reply(job, result);
+            return;
+        }
         if op == "list" {
-            self.ui
-                .text(HEALTH, &field(&v, "health").replace('\n', "    "));
-            let mut rows = v["sessions"].as_array().cloned().unwrap_or_default();
-            self.catalog = v["catalog"].clone();
-            let mut starter = false;
+            if self.list_job != Some(job.serial) || self.target.0 != job.target.0 {
+                return;
+            }
+            self.list_job = None;
+            self.online = result.is_some();
+            self.next_list = Instant::now() + Duration::from_secs(if self.online { 18 } else { 6 });
+            let Some(mut v) = result else {
+                return;
+            };
+            self.health = field(&v, "health").replace('\n', "   ·   ");
+            self.catalog = v["catalog"].take();
+            let mut rows = v["sessions"]
+                .take()
+                .as_array_mut()
+                .map(std::mem::take)
+                .unwrap_or_default();
+            let mut new = false;
             rows.retain_mut(|s| {
                 if !field(s, "id").starts_with("new:") {
                     return true;
                 }
-                if starter {
+                if new {
                     return false;
                 }
-                starter = true;
-                *s = json!({"id":"new:codex","name":"New session","agent":"codex","state":"New"});
+                new = true;
+                *s = json!({"id":NEW,"agent":"codex","name":"New session","state":"New"});
                 true
             });
-            let idx = rows
-                .iter()
-                .position(|s| field(s, "id") == self.target.1)
-                .unwrap_or(0);
-            if self.sessions != rows || self.ui.selected(SESSIONS) != idx {
-                let labels = rows
-                    .iter()
-                    .map(|s| {
-                        if field(s, "id").starts_with("new:") {
-                            "new   ·   New session".to_owned()
-                        } else {
-                            format!("{}   ·   {}", field(s, "agent"), field(s, "name"))
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                self.ui.options(SESSIONS, &labels, idx);
+            if self.sessions != rows {
+                self.sessions = rows;
+                self.list_version += 1;
             }
-            self.sessions = rows;
-            let Some(row) = self.sessions.get(idx) else {
-                self.select((self.target.0, String::new()));
-                self.ui.text(TITLE, "No sessions");
-                return;
-            };
-            let id = field(row, "id").to_owned();
-            let title = field(row, "name").to_owned();
-            self.select((self.target.0, id));
+            if self.row().is_none() {
+                let recent = std::mem::take(&mut self.recent);
+                let first = if recent {
+                    self.sessions
+                        .iter()
+                        .find(|v| !field(v, "id").starts_with("new:") && v["parent"].is_null())
+                } else {
+                    None
+                };
+                let id = first
+                    .or_else(|| self.sessions.first())
+                    .map(|v| field(v, "id").to_owned())
+                    .unwrap_or_default();
+                self.select(&id);
+            }
             self.sync_settings();
-            self.ui.text(TITLE, &title);
-            if self.target.1.starts_with("new:") {
-                self.ui.timer(12000);
-            } else {
-                self.reading = true;
-                self.send(json!({"op":"read","id":self.target.1}));
-            }
-        } else {
-            let state = field(&v, "state");
-            let title = self
-                .sessions
-                .iter()
-                .find(|s| field(s, "id") == self.target.1)
-                .map_or("", |s| field(s, "name"));
-            self.ui.text(TITLE, &format!("{title}   ·   {state}"));
-            self.ui.timer(if self.target.1.starts_with("linked:") {
-                12000
-            } else if matches!(state, "Running" | "Queued" | "Working") {
-                1500
-            } else {
-                12000
-            });
-            let agent = self
-                .sessions
-                .get(self.ui.selected(SESSIONS))
-                .map_or("", |s| field(s, "agent"));
-            let next = chat(&v, agent);
-            if next.text != self.answer {
-                self.ui.conversation(&next, self.answer.is_empty());
-                self.answer = next.text;
-            }
+            return;
         }
+        if job.target != self.target || self.read_job != Some(job.serial) {
+            return;
+        }
+        self.read_job = None;
+        let older = job.body.get("before").is_some();
+        if let Some(v) = result {
+            self.history
+                .update(&v, &self.settings.label(view::AGENT), older);
+        } else {
+            self.history.error = true;
+        }
+        let delay = if self.history.error {
+            12
+        } else if self.history.owned {
+            2
+        } else if self.active() {
+            4
+        } else if self.is_child() {
+            20
+        } else {
+            12
+        };
+        self.next_read = Instant::now() + Duration::from_secs(delay);
+    }
+    fn tick(&mut self, ctx: &Context) {
+        while let Ok(reply) = self.transport.replies.try_recv() {
+            self.reply(reply);
+        }
+        if self.machines.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        if self.next_list <= now {
+            self.refresh();
+        }
+        let poll = !self.is_new() && !self.target.1.is_empty();
+        if poll && self.next_read <= now {
+            self.read(false);
+        }
+        let mut next = Duration::from_secs(30);
+        if self.list_job.is_none() {
+            next = next.min(self.next_list.saturating_duration_since(now));
+        }
+        if poll && !self.reading() {
+            next = next.min(self.next_read.saturating_duration_since(now));
+        }
+        ctx.request_repaint_after(next);
     }
 }
 
-fn run() -> Result<()> {
-    let machines = config::machines()?;
-    ensure!(!machines.is_empty());
-    let ui = View::new()?;
-    ui.options(
-        MACHINE,
-        &machines.iter().map(|m| m.name.clone()).collect::<Vec<_>>(),
-        0,
-    );
-    let handle = ui.handle();
-    let (tx, rx) = mpsc::channel::<Job>();
-    let (done, replies) = mpsc::channel::<Reply>();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    std::thread::Builder::new().spawn(move || {
-        for job in rx {
-            let Some(m) = machines.get(job.target.0) else {
-                break;
-            };
-            let result = runtime
-                .block_on(request(&m.url, &m.secret, job.body.clone()))
-                .ok();
-            if done.send((job, result)).is_err() {
-                break;
-            }
-            wake(handle);
-        }
-    })?;
-    let mut client = Client {
-        settings: Default::default(),
-        catalog: Value::Null,
-        ui,
-        tx,
-        target: (0, String::new()),
-        sessions: Vec::new(),
-        drafts: HashMap::new(),
-        reading: false,
-        writing: false,
-        answer: String::new(),
-    };
-    client.ui.show();
-    client.ui.timer(12000);
-    client.refresh();
-    loop {
-        match client.ui.next() {
-            Event::Click(id) => client.click(id),
-            Event::Chosen(id, idx) => client.chosen(id, idx),
-            Event::Ready => {
-                while let Ok(reply) = replies.try_recv() {
-                    client.reply(reply);
-                }
-            }
-            Event::Tick => client.refresh(),
-            Event::Quit => break,
-        }
-    }
-    Ok(())
+struct Client {
+    state: State,
+    desktop: view::Desktop,
 }
-fn main() {
-    if run().is_err() {
-        alert();
+impl eframe::App for Client {
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.state.tick(ctx);
+        self.desktop.show(ctx, &mut self.state);
     }
+}
+
+fn icon() -> egui::IconData {
+    let image = image::load_from_memory_with_format(
+        include_bytes!("../../worker/src/admin/nightwire.png"),
+        image::ImageFormat::Png,
+    )
+    .expect("embedded Nightwire icon")
+    .into_rgba8();
+    egui::IconData {
+        width: image.width(),
+        height: image.height(),
+        rgba: image.into_raw(),
+    }
+}
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1170., 800.])
+            .with_min_inner_size([690., 510.])
+            .with_icon(icon()),
+        ..Default::default()
+    };
+    let recent = std::env::args().any(|a| a == "--recent");
+    eframe::run_native(
+        "Nightwire",
+        options,
+        Box::new(move |cc| {
+            let machines = config::machines().unwrap_or_default();
+            let local = machines.iter().position(|m| m.url == config::LOCAL);
+            let names = machines.iter().map(|m| m.name.clone()).collect();
+            let transport = Transport::connect(machines, cc.egui_ctx.clone())?;
+            let mut state = State::new(names, transport, recent);
+            state.local = local;
+            Ok(Box::new(Client {
+                state,
+                desktop: view::Desktop::new(&cc.egui_ctx),
+            }))
+        }),
+    )
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn hidden_window_keeps_drafts_and_retries_scoped_to_target() -> Result<()> {
-        let ui = View::new()?;
-        let (tx, rx) = mpsc::channel();
-        ui.options(MACHINE, &["alpha".into(), "beta".into()], 0);
-        let mut c = Client {
-            settings: Default::default(),
-            catalog: Value::Null,
-            ui,
-            tx,
-            target: (0, String::new()),
-            sessions: Vec::new(),
-            drafts: HashMap::new(),
-            reading: false,
-            writing: false,
-            answer: String::new(),
-        };
-        c.refresh();
-        c.reply((
-            rx.try_recv()?,
-            Some(json!({"sessions":[{"id":"new:codex","agent":"codex"},{"id":"new:claude","agent":"claude"},{"id":"new:koji","agent":"koji"}]})),
-        ));
-        assert_eq!(c.sessions.len(), 1);
-        assert_eq!(c.sessions[0]["name"], "New session");
-        c.ui.text(INPUT, "first");
-        c.click(SEND);
-        let first = rx.try_recv()?;
-        assert_eq!(first.body["prompt"], "first");
-        let key = first.body["request_id"].clone();
-        assert_eq!(key.as_str().unwrap().len(), 32);
-        c.reply((first, None));
-        c.reply((rx.try_recv()?, None));
-        c.select((1, "new:codex".into()));
-        assert_eq!(c.ui.prompt(), "");
-        c.ui.text(INPUT, "second");
-        c.select((0, "new:codex".into()));
-        assert_eq!(c.ui.prompt(), "first");
-        c.click(SEND);
-        let retry = rx.try_recv()?;
-        assert_eq!(retry.body["request_id"], key);
-        c.reply((retry, Some(json!({"status":"accepted","id":"created"}))));
-        assert_eq!(c.target.1, "created");
-        assert!(c.ui.prompt().is_empty());
-        c.reply((
-            rx.try_recv()?,
-            Some(json!({"sessions":[{"id":"linked:1","agent":"codex"}]})),
-        ));
-        let read = rx.try_recv()?;
-        assert_eq!(read.body, json!({"op":"read","id":"linked:1"}));
-        c.reply((
-            read,
-            Some(json!({"messages":[{"role":"You","text":"Hello"}]})),
-        ));
-        assert_eq!(c.answer, "You\r\nHello");
-        c.ui.text(INPUT, "hidden");
-        c.click(SEND);
-        c.click(STOP);
-        assert!(rx.try_recv().is_err());
-        Ok(())
-    }
-    #[test]
-    fn linked_conversation_preserves_speaker_order_and_unicode() {
-        let v = json!({"messages":[{"role":"You","text":"Test 🦀\nline two"},{"role":"Claude","text":"yes"}]});
-        assert_eq!(
-            chat(&v, "claude").text,
-            "You\r\nTest 🦀\r\nline two\r\n\r\nClaude\r\nyes"
-        );
-    }
-    #[test]
-    fn normalizes_windows_newlines() {
-        assert_eq!(
-            chat(&json!({"prompt":"a\nb","answer":"c\r\nd"}), "codex").text,
-            "You\r\na\r\nb\r\n\r\nCodex\r\nc\r\nd"
-        );
-    }
-}
+mod tests;

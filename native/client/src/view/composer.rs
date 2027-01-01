@@ -1,0 +1,262 @@
+use super::*;
+
+fn selector(ui: &mut Ui, t: &Theme, s: &mut State, id: usize, width: f32) {
+    let name = s.settings.label(id);
+    let options = s.settings.options(id);
+    let selected = s.settings.selected(id);
+    let enabled = options.len() > 1;
+    let (r, resp) = ui.allocate_exact_size(
+        vec2(width, 31.),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, enabled, &name));
+    let mut area = r.shrink2(vec2(10., 0.));
+    let p = ui.painter();
+    let shade = hover(ui, &resp);
+    p.rect_filled(r, 9, t.panel.lerp_to_gamma(t.accent, 0.055 + shade * 0.105));
+    p.rect_stroke(
+        r,
+        9,
+        Stroke::new(1_f32, t.accent.gamma_multiply(0.16 + shade * 0.22)),
+        StrokeKind::Inside,
+    );
+    if id == AGENT {
+        p.circle_filled(area.left_center() + vec2(3.5, 0.), 3.5, agent_color(&name));
+        area.min.x += 13.;
+    }
+    if enabled {
+        icon(p, area.right_center() - vec2(3., 0.), Icon::Down, MUTED);
+        area.max.x -= 15.;
+    }
+    label(p, area, &name, 14., TEXT);
+    if enabled {
+        let resp = resp
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(&name);
+        if let Some(i) = popup(ui, &resp, &options, selected, t.accent) {
+            s.settings.choose(id, i);
+            s.focus_editor = true;
+        }
+    }
+}
+
+fn submit_key(ui: &Ui, id: Id) -> bool {
+    if !ui.memory(|m| m.has_focus(id) && !m.any_popup_open()) {
+        return false;
+    }
+    ui.input(|i|i.events.iter().any(|event|matches!(event,Event::Key{key:Key::Enter,pressed:true,repeat:false,modifiers,..} if !modifiers.shift&&!modifiers.alt)))
+}
+
+pub(super) fn height(ui: &Ui, s: &State, size: Vec2) -> f32 {
+    if s.is_child() {
+        return 58.;
+    }
+    let Some(d) = s.drafts.get(&s.target).filter(|d| !d.text.is_empty()) else {
+        return 148.;
+    };
+    let width = size.x.min(908.) - 39.;
+    let max_height = (size.y * 0.42).clamp(148., 320.);
+    // Match the editor's wrap width. A short draft keeps the composer compact.
+    let text_height = ui.fonts(|f| {
+        f.layout(d.text.clone(), FontId::proportional(15.5), TEXT, width)
+            .size()
+            .y
+    });
+    (text_height + 105.).clamp(148., max_height)
+}
+
+pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
+    let full = ui.max_rect().shrink2(vec2(3., 0.));
+    if s.is_child() {
+        let rect = full.shrink2(vec2(0., 8.));
+        t.paint(ui.painter(), rect, "lead", 14.);
+        let link = ui
+            .interact(rect, ui.id().with("lead"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let name = s.lead().map_or("lead", |v| field(v, "name"));
+        icon(
+            ui.painter(),
+            rect.left_center() + vec2(20., 0.),
+            Icon::Back,
+            t.accent,
+        );
+        label(
+            ui.painter(),
+            rect.shrink2(vec2(42., 0.)),
+            &format!("Reply through {name}"),
+            14.,
+            t.accent,
+        );
+        if link.on_hover_text("Return to lead   Alt+Left").clicked() {
+            s.return_to_lead();
+        }
+        return;
+    }
+    if s.row().is_none() {
+        return;
+    }
+    let edit_id = Id::new(("edit", &s.target));
+    let writing = s.draft().writing;
+    let mut rect = full;
+    rect.max.y -= 30.;
+    t.paint(ui.painter(), rect, "composer", 19.);
+    let field_rect = Rect::from_min_max(
+        rect.min + vec2(16., 12.),
+        rect.right_bottom() - vec2(12., 54.),
+    );
+    let mut editor = ui.new_child(UiBuilder::new().max_rect(field_rect).id_salt("composer"));
+    editor.set_clip_rect(ui.clip_rect().intersect(field_rect.expand(2.)));
+    let mut send = false;
+    let mut stop = false;
+    let focus = std::mem::take(&mut s.focus_editor);
+    let hint = if s.is_new() {
+        "What would you like to work on?"
+    } else {
+        "Write a message…"
+    };
+    let response = ScrollArea::vertical()
+        .id_salt(edit_id)
+        .auto_shrink([false, false])
+        .show(&mut editor, |ui| {
+            send = submit_key(ui, edit_id) && !writing;
+            let width = ui.available_width() - 5.;
+            ui.add(
+                TextEdit::multiline(&mut s.draft().text)
+                    .id(edit_id)
+                    .hint_text(hint)
+                    .desired_width(width)
+                    .desired_rows(2)
+                    .font(FontId::proportional(15.5))
+                    .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
+                    .frame(false)
+                    .margin(0.),
+            )
+        })
+        .inner;
+    if focus {
+        response.request_focus();
+    }
+    crate::fonts::observe(ui.ctx(), &s.draft().text);
+    let focused = response.has_focus();
+    let focus_alpha = ui
+        .ctx()
+        .animate_bool_with_time(edit_id.with("border"), focused, 0.14);
+    ui.painter().rect_stroke(
+        rect.shrink(1.),
+        18,
+        Stroke::new(1_f32, t.accent.gamma_multiply(0.17 + 0.35 * focus_alpha)),
+        StrokeKind::Inside,
+    );
+    let controls = Rect::from_min_max(
+        rect.left_bottom() + vec2(12., -46.),
+        rect.right_bottom() - vec2(12., 10.),
+    );
+    let mut bar = ui.new_child(
+        UiBuilder::new()
+            .max_rect(controls)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    bar.spacing_mut().item_spacing.x = 6.;
+    let available = controls.width();
+    let compact = available < 490.;
+    let agent = if compact { 87. } else { 101. };
+    let effort = if compact { 103. } else { 125. };
+    let model = (available - agent - effort - 58.).clamp(66., 225.);
+    for (id, w) in [(AGENT, agent), (MODEL, model), (EFFORT, effort)] {
+        selector(&mut bar, t, s, id, w);
+    }
+    let running = s.history.owned || (s.active() && !s.target.1.contains(':'));
+    let enabled = !writing && (running || !s.draft().text.trim().is_empty());
+    let action = Rect::from_center_size(controls.right_center() - vec2(18., 0.), Vec2::splat(36.));
+    let r = ui.interact(
+        action,
+        ui.id().with("submit"),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let hot = hover(ui, &r);
+    let accent = if running {
+        Color32::from_rgb(255, 158, 157)
+    } else {
+        t.accent
+    };
+    ui.painter().circle_filled(
+        action.center(),
+        17. + hot,
+        if enabled {
+            accent.lerp_to_gamma(Color32::WHITE, hot * 0.28)
+        } else {
+            accent.gamma_multiply(0.32)
+        },
+    );
+    icon(
+        ui.painter(),
+        action.center(),
+        if running { Icon::Stop } else { Icon::Arrow },
+        if enabled {
+            t.bg
+        } else {
+            TEXT.gamma_multiply(0.72)
+        },
+    );
+    let title = if running {
+        "Stop desktop turn"
+    } else {
+        "Send   Enter"
+    };
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, title));
+    if enabled
+        && r.on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(title)
+            .clicked()
+    {
+        if running {
+            stop = true;
+        } else {
+            send = true;
+        }
+    }
+    if stop || (send && !running) {
+        s.write(stop);
+    }
+    let note = Rect::from_min_max(
+        rect.left_bottom() + vec2(8., 1.),
+        full.right_bottom() - vec2(8., 0.),
+    );
+    let active = s.active();
+    let online = s.online;
+    let notice = &s.draft().notice;
+    let msg = if !notice.is_empty() {
+        notice.as_str()
+    } else if !online {
+        "Host offline   ·   Drafts stay here while reconnecting"
+    } else if running {
+        "Working   ·   You can draft your next message here"
+    } else if active {
+        "Active in another client   ·   Keep your draft here until it finishes"
+    } else {
+        "Enter to send     Shift + Enter for a new line"
+    };
+    label(
+        ui.painter(),
+        note,
+        msg,
+        12.,
+        if notice.is_empty() && online {
+            MUTED
+        } else {
+            t.accent
+        },
+    );
+    if !notice.is_empty() {
+        ui.interact(note, ui.id().with("notice"), Sense::hover())
+            .on_hover_text(msg);
+    }
+}

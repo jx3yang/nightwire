@@ -3,12 +3,16 @@
 The Windows client connects directly to the computer selected in the machine menu. Start a task on the desktop, switch to the laptop and start another. Both continue independently when you close the client. Each computer needs the relevant CLI, local sign-in, files and hardware. Your model subscription is still shared if you use the same account.
 
 ```text
-Win32 client
+Nightwire Client
     +-- This PC   ---- loopback ---------- standalone host OR Discord service
     +-- Laptop    ---- Tailscale HTTPS --- standalone host OR Discord service
 ```
 
 Each host has one endpoint. The standalone host can start Codex, Claude or Koji sessions and resume its saved sessions in the same directory. The Discord service exposes existing linked threads with their current permissions, approval flow and Discord delivery. Run only one Discord gateway per bot. A second computer can run standalone without any Discord credentials.
+
+![Windows chat client with a sample Codex conversation](desktop.png)
+
+*The screenshot uses synthetic sessions and example measurements.*
 
 ## Try it locally
 
@@ -29,11 +33,34 @@ Restart the standalone host from the same directory to continue its saved sessio
 
 Standalone uses workspace write mode by default, subject to the provider's actual enforcement. To explicitly allow full host operations, use `mesh serve --full-host`. Treat every paired machine as trusted to run commands as the host user.
 
-### Preview Discord chats without restarting the service
+### Continue linked chats without restarting Discord
 
-Run `mesh serve --linked` in place of `mesh serve` on the Discord machine. Paired clients can view the owner's linked threads alongside standalone sessions. Selecting a linked thread reads the latest 100 Discord messages, showing your messages and Nightwire replies in chronological order. The client refreshes the open thread every 12 seconds. Attachments appear as filenames. Archived thread names may appear after the first read.
+Use `mesh serve --linked` on the Discord machine. This adds the owner’s existing threads alongside new desktop sessions. It reads the local Nightwire configuration and verifies the Discord channel using the existing bot credentials. The Discord service keeps running and owns its gateway.
 
-This mode uses the local Nightwire configuration and bot credentials for read-only Discord requests. It leaves the service running, starts no second gateway and saves no copy of the conversation. Linked chats have no composer or stop controls. Use **New session** for a writable standalone conversation. To send into existing Discord sessions, use the service endpoint below.
+Sending in an idle linked chat resumes its original provider session with the saved working directory and permissions. Desktop turns run on the standalone host. Explicit approval settings still apply. If the thread needs approval, has pending work or is busy elsewhere, Nightwire keeps the draft in the open window. Stop only controls a turn on this host. A service with transcript sync enabled may mirror external messages to Discord.
+
+The **Transcript** source reads local Codex and Claude conversation records, including messages sent from the terminal. **Discord** shows the thread and desktop turns. If a local transcript is missing, Nightwire uses Discord automatically. This includes Koji. Older messages load in pages as you scroll up. The first Discord page covers up to 100 raw messages. Status posts and unrelated authors are filtered out. Attachments appear as filenames.
+
+### Using the desktop client
+
+| Action | Control |
+| --- | --- |
+| Start a conversation | **New session** or Ctrl+N |
+| Send or insert a line break | Enter or Shift+Enter |
+| Delete the previous word | Ctrl+Backspace |
+| Find a session | Ctrl+K, type a name, press Enter |
+| Read a subagent | Click the count beside the lead, then the branch |
+| Reply from a nested subagent | **Reply through** or Alt+Left returns to the lead |
+| Search loaded messages | Ctrl+F |
+| Move through the transcript | Scroll, or Page Up and Page Down with an empty editor |
+| Jump to the latest message | Down arrow in the chat or Ctrl+End with an empty editor |
+| Show the original Markdown | Code icon in the header |
+| Hide or show the sidebar | Ctrl+B |
+| Refresh | F5 |
+
+The client renders Markdown, tables, code and LaTeX locally. Use the message actions to quote a message or copy the source. Web links open on click. A linked absolute Windows path on **This PC** reveals the file in Explorer. For another machine the link copies the target. The client never automatically fetches images from messages.
+
+The desktop uses the saved Reality Marble palette and glass settings when available. Otherwise it uses its built-in dark theme. There’s no need to install Reality Marble.
 
 ### Existing Discord host
 
@@ -62,6 +89,7 @@ Repeat for each remote host. No host initialization is needed on a client-only c
 ## Access and recovery
 
 - Remote requests require HTTPS to a ts.net machine. The server listens only on 127.0.0.1:8420. Local HTTP stays on that host. A random 256-bit bearer key is required even locally. Verify the device before pairing. A valid certificate alone does not establish that you selected your own device.
-- Pairing records use current-user [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). The host key is shared by its paired clients. Any holder who can reach the endpoint has the same access. A compromised Windows account can read local data. Standalone SQLite stores session names, latest prompts, answers, state and request IDs under `%LOCALAPPDATA%\Nightwire\mesh` in plaintext. Agent CLIs keep their own history.
+- Pairing records use current-user [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). The host key is shared by its paired clients. Any holder who can reach the endpoint has the same access. A compromised Windows account can read local data. Standalone SQLite stores session names, desktop prompt and answer history, settings, state and request IDs under `%LOCALAPPDATA%\Nightwire\mesh` in plaintext. Agent CLIs keep their own history.
 - `nightwire.exe forget Laptop` removes the local pairing only. To revoke access, take the endpoint offline, run `nightwire.exe mesh rotate`, restart the endpoint, and forget and re-pair trusted clients. To remove just the example Serve route, use `tailscale serve --https=8443 off`.
-- The client displays the latest answer and session status. Standalone supports one turn per session at a time. Use Discord for approvals and queue management on linked threads. Interactive choices, cross-host transfers, automatic scheduling across hosts, full history and mobile notifications are outside this preview.
+- Standalone supports one turn per session at a time. Use Discord for approvals and queue management on linked threads. Desktop session history begins with the last saved turn when upgrading from a latest-answer-only version. The optional Discord service endpoint needs an updated build for transcript paging and subagent trees.
+- Switching computers selects a different host. It does not transfer files or provider sessions. Close the client any time. Keep the host running until its work finishes.
