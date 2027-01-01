@@ -287,37 +287,42 @@ pub async fn choice(
         return Ok(());
     }
     ensure!((1..=25).contains(&options.len()));
-    app.api
-        .send(
-            &app.store,
-            tid,
-            &format!("**Waiting for your decision**\n{question}"),
-            false,
-        )
-        .await?;
-    let alert = app.store.alerts(tid)?;
-    let prefix = if alert {
-        format!("<@{}> ", app.store.owner)
+    let local = app.api.paused();
+    let mid = if local {
+        nightwire_mesh::config::random()?
     } else {
-        String::new()
+        app.api
+            .send(
+                &app.store,
+                tid,
+                &format!("**Waiting for your decision**\n{question}"),
+                false,
+            )
+            .await?;
+        let alert = app.store.alerts(tid)?;
+        let prefix = if alert {
+            format!("<@{}> ", app.store.owner)
+        } else {
+            String::new()
+        };
+        let users = if alert {
+            vec![&app.store.owner]
+        } else {
+            vec![]
+        };
+        let msg = app
+            .api
+            .api(
+                Method::POST,
+                &format!("channels/{tid}/messages"),
+                json!({
+                    "content":format!("{prefix}Choose below to continue, or use /stop to cancel."),
+                    "allowed_mentions":{"parse":[],"users":users},"components":buttons(&options)
+                }),
+            )
+            .await?;
+        field(&msg, "id")?.to_owned()
     };
-    let users = if alert {
-        vec![&app.store.owner]
-    } else {
-        vec![]
-    };
-    let msg = app
-        .api
-        .api(
-            Method::POST,
-            &format!("channels/{tid}/messages"),
-            json!({
-                "content":format!("{prefix}Choose below to continue, or use /stop to cancel."),
-                "allowed_mentions":{"parse":[],"users":users},"components":buttons(&options)
-            }),
-        )
-        .await?;
-    let mid = field(&msg, "id")?.to_owned();
     let (tx, rx) = oneshot::channel();
     app.choices
         .lock()
@@ -339,6 +344,9 @@ pub async fn choice(
             }
             _ => "Decision closed.".into(),
         };
+        if local {
+            return;
+        }
         let _ = app
             .api
             .api(

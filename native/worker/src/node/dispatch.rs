@@ -53,6 +53,11 @@ pub(super) fn binding(s: &Store, tid: &str) -> Result<Binding> {
 pub(super) async fn check(linked: &linked::Linked, id: &str) -> Result<()> {
     ensure!(id != linked.store.parent && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
     binding(&linked.store, id)?;
+    // Paired clients retain local owner, guild and channel binding checks.
+    // A Discord event never reaches this path when the adapter is disabled.
+    if linked.api.paused() {
+        return Ok(());
+    }
     linked.api.check(&linked.store, id).await
 }
 

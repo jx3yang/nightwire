@@ -177,7 +177,8 @@ pub async fn watch(app: Arc<App>) {
     let mut paths = HashMap::new();
     let mut missing = HashMap::<String, Instant>::new();
     loop {
-        if !app.draining.load(Ordering::Acquire)
+        if !app.api.paused()
+            && !app.draining.load(Ordering::Acquire)
             && let Ok(rows) = links(&app.store)
         {
             let index = Arc::new(CodexFiles::new());

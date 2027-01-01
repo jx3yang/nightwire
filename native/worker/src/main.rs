@@ -607,6 +607,13 @@ impl App {
                     text
                 }
             };
+            if self.api.paused() {
+                if final_answer {
+                    card.finish(self, tid, State::Complete).await;
+                    delivered = true;
+                }
+                continue;
+            }
             let delivery_result = if final_answer {
                 // Editing the existing card need not delay sending the saved answer.
                 // Keep the turn live until both operations have settled.

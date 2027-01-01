@@ -12,6 +12,24 @@ Use the source control on the diagram to inspect the original code.
 Update the Session API on each host and reload the clients. Existing messages work without
 asking an agent to regenerate the answer. Inputs are limited to 16 KiB and 256 lines per diagram.
 
+## Switch Discord off or on
+
+On a unified PC, update the Session API once to a build that supports this switch.
+From the checkout, run `.\desktop.cmd DiscordOff`. Use `.\desktop.cmd Status` to
+check the setting and `.\desktop.cmd DiscordOn` to reconnect.
+
+The supervisor keeps the API, scheduler and running turns alive. The API stops the
+Discord gateway and pauses mirroring, Discord history recovery, scheduled Discord
+jobs and channel reports. The setting survives sign-in. Quota resumption stays
+available. No pairing changes or new sign-ins are required.
+
+Linked conversations keep their IDs and local owner bindings. Windows and Android
+use provider history and local records. Discord-only messages and attachments may
+be unavailable. Use a local title for a chat that needs a stable name. Explicit
+Discord approval settings still require Discord. Keep the existing configuration
+and bot credentials for this reversible switch. Reconnecting can resume history
+recovery and scheduled work, so check for pending Discord messages first.
+
 ## One supervisor for Discord and the Session API
 
 On a linked PC the **desktop supervisor** can own all of Nightwire. It keeps each running turn in its own Windows job. The window, Discord gateway, scheduler and Session API can change independently. Closing the window leaves the other processes running.

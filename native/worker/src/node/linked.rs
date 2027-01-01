@@ -67,6 +67,9 @@ impl Linked {
             .into_iter()
             .find(|r| r["id"] == id)
             .context("Thread unavailable")?;
+        if self.api.paused() {
+            return Ok(json!({"messages":[],"source":"local","state":row["state"]}));
+        }
         self.api.check(&self.store, id).await?;
         let mut page = discord_page(
             &self.api,

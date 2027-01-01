@@ -314,6 +314,9 @@ impl Card {
 
 impl Surface {
     async fn render(&mut self, app: &App, tid: &str, state: State, activity: &str) -> Result<()> {
+        if app.api.paused() {
+            return Ok(());
+        }
         app.api.check(&app.store, tid).await?;
         let path = format!("channels/{tid}/messages");
         // Piggyback on an existing status edit. Never delay first dispatch,

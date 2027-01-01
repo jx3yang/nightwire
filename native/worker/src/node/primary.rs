@@ -42,6 +42,8 @@ pub(super) async fn serve(mut host: Node, root: &Path, secret: String) -> Result
     let store = Store::load(&cfg)?;
     store.init()?;
     let app = controller(store, discord_client(&cfg)?, runtime.control.clone());
+    app.api
+        .pause(root.join("runtime/discord.off").try_exists()?);
     let _ = app.recovery.bot.set(field(&conf, "bot")?.into());
     let saved = handover::discover(&app.store)?;
     host.inventory = Inventory::local();
@@ -85,7 +87,10 @@ pub(super) async fn serve(mut host: Node, root: &Path, secret: String) -> Result
     let names = host.clone();
     tokio::spawn(async move {
         loop {
-            let _ = names.linked.as_ref().unwrap().list().await;
+            let linked = names.linked.as_ref().unwrap();
+            if !linked.api.paused() {
+                let _ = linked.list().await;
+            }
             tokio::time::sleep(Duration::from_secs(60)).await;
         }
     });
@@ -105,6 +110,7 @@ async fn receive(app: &Arc<App>, inbox: &Mutex<Inbox>, mut v: Value) -> Result<V
     ensure!(!app.draining.load(Ordering::Acquire));
     match field(&v, "op")? {
         "gateway" => {
+            ensure!(!app.api.paused(), "Discord client is off");
             let d = v["data"].take();
             let event = field(&v, "event")?;
             if event == "READY" {
@@ -124,6 +130,10 @@ async fn receive(app: &Arc<App>, inbox: &Mutex<Inbox>, mut v: Value) -> Result<V
             }
         }
         "schedule" => {
+            if app.api.paused() {
+                quota::tick(app).await?;
+                return Ok(json!({"ok":true}));
+            }
             let due = serde_json::from_value(v["due"].take())?;
             let a = app.clone();
             tokio::spawn(async move {
@@ -146,6 +156,7 @@ async fn receive(app: &Arc<App>, inbox: &Mutex<Inbox>, mut v: Value) -> Result<V
 }
 
 fn pool(base: &Path, control: &Path, role: &str) -> Result<()> {
+    let disabled = role == "discord" && base.join("discord.off").try_exists()?;
     let root = base.join("runners");
     let mut active = false;
     let refresh = base.join(format!("{role}.refresh"));
@@ -168,12 +179,12 @@ fn pool(base: &Path, control: &Path, role: &str) -> Result<()> {
             let _ = fs::File::create_new(dir.join("consumed"));
             continue;
         }
-        if active || refresh.exists() {
+        if disabled || active || refresh.exists() {
             let _ = fs::File::create_new(dir.join("kill"));
         }
         active = true;
     }
-    if !active {
+    if !active && !disabled {
         if refresh.exists() {
             fs::remove_file(refresh)?;
         }
@@ -259,6 +270,14 @@ fn component_restart_is_scoped_to_its_job() -> Result<()> {
     pool(base, &control, "discord")?;
     assert!(old.join("consumed").exists());
     assert_eq!(jobs().len(), 2);
+    fs::write(base.join("discord.off"), [])?;
+    pool(base, &control, "discord")?;
+    for job in jobs() {
+        assert_eq!(
+            job.join("kill").exists(),
+            fs::read_to_string(job.join("component"))? == "discord"
+        );
+    }
     assert!(!live.join("kill").exists());
     Ok(())
 }
@@ -268,6 +287,8 @@ async fn monitor(app: Arc<App>, base: PathBuf) {
     let mut refresh = sample;
     loop {
         if !app.draining.load(Ordering::Acquire) {
+            app.api
+                .pause(base.join("discord.off").try_exists().unwrap_or(true));
             for role in ["discord", "scheduler"] {
                 if pool(&base, &app.control, role).is_err() {
                     log_event("Component startup deferred");

@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position=0)]
-    [ValidateSet('Start','Update','Rollback','Status','Unify','Restart','GitHub')]
+    [ValidateSet('Start','Update','Rollback','Status','Unify','Restart','GitHub','DiscordOff','DiscordOn')]
     [string]$Action='Status',
     [ValidateSet('workspace','linked','full-host')]
     [string]$Mode='full-host',
@@ -30,6 +30,29 @@ $owner=Get-DesktopSupervisor $state
 $selected=Join-Path $profileDir 'unified.json'
 $cli=Join-Path $ready 'nightwire.exe'
 $primary = Test-Path -LiteralPath (Join-Path $profileDir 'primary.json')
+if ($Action -in 'DiscordOn','DiscordOff') {
+    if (!$primary -or !$owner) { throw 'Start the unified desktop host first.' }
+    $flag=Join-Path $runtime 'discord.off'
+    $wanted=if ($Action -eq 'DiscordOff') {'off'} else {'on'}
+    $current=& $cli mesh status
+    if ($LASTEXITCODE -or !($current -match '^Discord client (on|off)$')) {
+        throw 'Update the Session API first.'
+    }
+    if ($wanted -eq 'off') {
+        [IO.File]::WriteAllBytes($flag,[byte[]]@())
+    } elseif (Test-Path -LiteralPath $flag) {
+        Remove-Item -LiteralPath $flag
+    }
+    for ($i=0;$i -lt 20;$i++) {
+        $stateLines=& $cli mesh status
+        if (!$LASTEXITCODE -and ($stateLines -contains "Discord client $wanted")) {
+            Write-Host "Discord client $wanted"
+            return
+        }
+        Start-Sleep -Milliseconds 300
+    }
+    throw 'Discord preference saved. Check desktop.cmd Status for activation.'
+}
 if ($primary -and !$PSBoundParameters.ContainsKey('Mode')) { $Mode='linked' }
 if ($primary -and $Action -eq 'Unify') {throw 'Desktop already owns Discord. No migration required.'}
 if ($primary -and $Action -eq 'Status'){

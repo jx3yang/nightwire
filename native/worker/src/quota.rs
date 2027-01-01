@@ -92,7 +92,11 @@ pub async fn tick(app: &Arc<App>) -> Result<()> {
         let Ok(_guard) = app.launches.try_read() else {
             break;
         };
-        if app.api.check(s, &tid).await.is_err() {
+        if app.api.paused() {
+            if !crate::node::bound_thread(s, &tid) {
+                continue;
+            }
+        } else if app.api.check(s, &tid).await.is_err() {
             continue;
         }
         match resume(app, &tid, now) {

@@ -31,7 +31,10 @@ type Entry = Arc<tokio::sync::Mutex<Option<Verified>>>;
 /// Retain only successful REST checks. A per-ID mutex shares a refresh across
 /// callers without serializing unrelated threads or blocking gateway events.
 #[derive(Clone, Default)]
-pub struct Channels(Arc<Mutex<BTreeMap<String, Entry>>>);
+pub struct Channels(
+    Arc<Mutex<BTreeMap<String, Entry>>>,
+    Arc<std::sync::atomic::AtomicBool>,
+);
 
 impl Channels {
     pub fn clear(&self) {
@@ -211,6 +214,19 @@ pub fn chunks(input: &str) -> Vec<String> {
     parts
 }
 impl Discord {
+    pub fn paused(&self) -> bool {
+        self.channels.1.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn pause(&self, value: bool) {
+        if self
+            .channels
+            .1
+            .swap(value, std::sync::atomic::Ordering::AcqRel)
+            != value
+        {
+            self.channels.clear();
+        }
+    }
     // A display hint only. Authorization still goes through check().
     pub fn cached_name(&self, id: &str) -> Option<String> {
         let entry = self.channels.0.lock().unwrap().get(id)?.clone();
@@ -218,6 +234,7 @@ impl Discord {
     }
 
     pub async fn api(&self, method: Method, path: &str, data: Value) -> Result<Value> {
+        ensure!(!self.paused(), "Discord client is off");
         if method == Method::POST && path.starts_with("channels/") && path.ends_with("/messages") {
             return delivery::timed(Stage::Post, self.request(method, path, data)).await;
         }
@@ -295,6 +312,7 @@ impl Discord {
             .await
     }
     pub async fn check(&self, s: &Store, tid: &str) -> Result<()> {
+        ensure!(!self.paused(), "Discord client is off");
         delivery::timed(Stage::Check, self.check_channel(s, tid)).await
     }
     async fn check_channel(&self, s: &Store, tid: &str) -> Result<()> {

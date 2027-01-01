@@ -969,7 +969,7 @@ pub async fn scan(app: &Arc<App>) -> Result<String> {
 
 pub async fn watch(app: Arc<App>) {
     loop {
-        if !app.draining.load(Ordering::Acquire) && scan(&app).await.is_err() {
+        if !app.api.paused() && !app.draining.load(Ordering::Acquire) && scan(&app).await.is_err() {
             crate::log_event("History check deferred");
         }
         let start = SystemTime::now();

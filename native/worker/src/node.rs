@@ -3,6 +3,9 @@
 use super::*;
 use nightwire_mesh::config;
 use nightwire_mesh::pictures;
+pub(crate) fn bound_thread(store: &Store, tid: &str) -> bool {
+    dispatch::binding(store, tid).is_ok()
+}
 use nightwire_transcript::discovery::{Inventory, PREFIX};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::io::IsTerminal;
@@ -99,6 +102,9 @@ pub async fn cli(args: &[&str]) -> Result<()> {
             );
             if let Some(mode) = view["desktop_access"].as_str() {
                 println!("Default access for desktop chats · {mode}");
+            }
+            if let Some(enabled) = view["discord_client"].as_bool() {
+                println!("Discord client {}", if enabled { "on" } else { "off" });
             }
         }
         ["mesh", "check-unify"] => {
@@ -379,7 +385,7 @@ impl Node {
             let (local,inherited):(usize,usize)=self.db.lock().unwrap().query_row("SELECT count(*) FILTER(WHERE public NOT LIKE 'linked:%'),count(*) FILTER(WHERE public LIKE 'linked:%') FROM mesh_runs",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
             let linked = linked + inherited;
             return Ok(
-                json!({"unified":self.service.is_some(),"independent":self.runtime.is_some(),"release":env::var("NIGHTWIRE_RELEASE").ok(),"linked":linked,"local":local,"desktop_access":self.desktop_access_label()?}),
+                json!({"discord_client":self.service.as_ref().map(|app| !app.api.paused()),"unified":self.service.is_some(),"independent":self.runtime.is_some(),"release":env::var("NIGHTWIRE_RELEASE").ok(),"linked":linked,"local":local,"desktop_access":self.desktop_access_label()?}),
             );
         }
         if op == "home" {
@@ -490,7 +496,9 @@ impl Node {
                 let provider_page = before.is_some_and(|c| {
                     c.starts_with("item:") || c.starts_with("line:") || c.starts_with("past:")
                 });
-                if v["source"] == "provider" && (before.is_none() || provider_page) {
+                if (linked.api.paused() || v["source"] == "provider")
+                    && (before.is_none() || provider_page)
+                {
                     dispatch::check(linked, id).await?;
                     let node = self.clone();
                     let tid = id.to_owned();

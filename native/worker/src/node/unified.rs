@@ -408,6 +408,9 @@ pub(super) async fn input(host: &Node, app: &Arc<App>, tid: &str, v: Value) -> R
             return Ok(json!({"status":"busy"}));
         }
         let mut settings = s.turn(tid, text.into())?;
+        if settings.approval && app.api.paused() {
+            return Ok(json!({"status":"approval required"}));
+        }
         ensure!(settings.agent == binding.agent && settings.request.session == binding.sid);
         if binding
             .sid
@@ -816,6 +819,74 @@ mod tests {
         assert_eq!(after["state"], "Stopped");
         assert!(node.turns.lock().unwrap().is_empty());
         assert_eq!(app.store.pending("100")?, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn discord_off_keeps_paired_chat_input_steering_questions_and_results() -> Result<()> {
+        let (_dir, app, node) = fixture()?;
+        app.api.pause(true);
+        assert_eq!(
+            node.handle(json!({"op":"backend"})).await?["discord_client"],
+            false
+        );
+        assert!(
+            node.handle(json!({"op":"read","id":"linked:999"}))
+                .await
+                .is_err()
+        );
+        *app.api.mock.as_ref().unwrap().script.lock().unwrap() = Some(Box::new(|mut rx, tx| {
+            Box::pin(async move {
+                assert!(matches!(rx.recv().await,Some(Command::Steer(v,_)) if v=="client"));
+                let (answer, wait) = oneshot::channel();
+                tx.send(Event::Choice(
+                    "Which?".into(),
+                    vec!["Red".into(), "Blue".into()],
+                    answer,
+                ))
+                .unwrap();
+                assert_eq!(wait.await.unwrap(), "Blue");
+                tx.send(Event::Answer("local result".into())).unwrap();
+                Ok(())
+            })
+        }));
+        let start = node.handle(input("send", 7)).await?;
+        assert_eq!(start["status"], "accepted");
+        let mut steer = input("steer", 8);
+        steer["steer"] = start["steer"].clone();
+        assert_eq!(node.handle(steer).await?["status"], "steering");
+        let q = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let p = page(&node).await.unwrap();
+                if p["question"].is_object() {
+                    break p;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        let mut answer = input("answer", 9);
+        answer["steer"] = q["steer"].clone();
+        answer["prompt"] = "Blue".into();
+        answer["question"] = q["question"]["key"].clone();
+        assert_eq!(node.handle(answer).await?["status"], "answered");
+        done(&app).await?;
+        assert_eq!(app.store.last("100")?, "local result");
+        assert!(
+            app.api
+                .mock
+                .as_ref()
+                .unwrap()
+                .messages
+                .lock()
+                .unwrap()
+                .is_empty()
+        );
+        app.api.pause(false);
+        assert_eq!(
+            node.handle(json!({"op":"backend"})).await?["discord_client"],
+            true
+        );
         Ok(())
     }
 
