@@ -119,7 +119,7 @@ pub(crate) struct Sessions {
 }
 struct Active {
     key: String,
-    steerable: bool,
+    text_only: bool,
     stopping: bool,
     progress: Option<(Instant, String)>,
     question: Option<Value>,
@@ -202,7 +202,7 @@ impl Sessions {
             tid.into(),
             Active {
                 key,
-                steerable: agent != "koji",
+                text_only: agent == "koji",
                 stopping: false,
                 progress: None,
                 question: None,
@@ -255,7 +255,7 @@ impl Sessions {
         if let Some(active) = turns.get(tid) {
             page["state"] = "Running".into();
             page["stopping"] = active.stopping.into();
-            if active.steerable && !active.stopping {
+            if !active.stopping {
                 page["steer"] = active.key.clone().into();
                 if let Some(q) = &active.question {
                     page["question"] = q.clone();
@@ -441,7 +441,7 @@ pub(super) async fn input(host: &Node, app: &Arc<App>, tid: &str, v: Value) -> R
             );
         }
         app.launch_locked(&mut live, tid.into(), settings, None, false, false)?;
-        let steer = sessions.token(tid).filter(|_| binding.agent != "koji");
+        let steer = sessions.token(tid);
         return Ok(json!({"status":"accepted","id":public,"steer":steer}));
     }
     let Some(turn) = turns.get_mut(tid).filter(|t| !t.stopping) else {
@@ -462,7 +462,7 @@ pub(super) async fn input(host: &Node, app: &Arc<App>, tid: &str, v: Value) -> R
         turn.stopping = true;
         return Ok(json!({"status":"stopping"}));
     }
-    if !turn.steerable || v["steer"] != turn.key {
+    if v["steer"] != turn.key {
         return Ok(json!({"status":"turn ended"}));
     }
     if op == "answer" {
@@ -493,6 +493,10 @@ pub(super) async fn input(host: &Node, app: &Arc<App>, tid: &str, v: Value) -> R
         return Ok(json!({"status":if sent{"answered"}else{"question ended"}}));
     }
     ensure!(op == "steer" && v.get("question").is_none());
+    ensure!(
+        !turn.text_only || paths.is_empty(),
+        "Koji only accepts text during a turn"
+    );
     tx.execute(
         "INSERT INTO desktop_followups(id,key,prompt,state) VALUES(?,?,?,'sending')",
         params![binding.key, key, text],

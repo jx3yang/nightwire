@@ -454,77 +454,79 @@ mod tests {
     #[tokio::test]
     async fn clear_keeps_the_chat_settings_and_history_and_next_send_has_no_provider_id()
     -> Result<()> {
-        let tmp = tempfile::tempdir()?;
-        let node = Arc::new(Node::open(
-            Connection::open_in_memory()?,
-            tmp.path().into(),
-            false,
-        )?);
-        let id = "a".repeat(32);
-        {
-            let db = node.db.lock().unwrap();
-            db.execute("INSERT INTO sessions VALUES(?,'codex',?,'old','My chat','old prompt','previous answer','Done',1)",params![id,tmp.path().to_str()])?;
-            db.execute("INSERT INTO preferences VALUES(?,'local','high')", [&id])?;
-            db.execute("INSERT INTO desktop_history(id,prompt,answer) VALUES(?,'old prompt','previous answer')",[&id])?;
-        }
-        let cmd = json!({"op":"clear","id":id,"request_id":"b".repeat(32)});
-        assert_eq!(node.handle(cmd.clone()).await?["status"], "cleared");
-        assert!(node.turns.lock().unwrap().is_empty());
-        let page = node
-            .handle(json!({"op":"read","id":id,"timeline":true}))
+        for agent in ["codex", "koji"] {
+            let tmp = tempfile::tempdir()?;
+            let node = Arc::new(Node::open(
+                Connection::open_in_memory()?,
+                tmp.path().into(),
+                false,
+            )?);
+            let id = "a".repeat(32);
+            {
+                let db = node.db.lock().unwrap();
+                db.execute("INSERT INTO sessions VALUES(?,?,?,'old','My chat','old prompt','previous answer','Done',1)",params![id,agent,tmp.path().to_str()])?;
+                db.execute("INSERT INTO preferences VALUES(?,'local','high')", [&id])?;
+                db.execute("INSERT INTO desktop_history(id,prompt,answer) VALUES(?,'old prompt','previous answer')",[&id])?;
+            }
+            let cmd = json!({"op":"clear","id":id,"request_id":"b".repeat(32)});
+            assert_eq!(node.handle(cmd.clone()).await?["status"], "cleared");
+            assert!(node.turns.lock().unwrap().is_empty());
+            let page = node
+                .handle(json!({"op":"read","id":id,"timeline":true}))
+                .await?;
+            assert_eq!(page["context"]["cleared"], true);
+            assert_eq!(page["messages"][0]["kind"], "clear");
+            assert_eq!(page["before"], "past:1:");
+            assert_eq!(page["context"]["percent"], 0.);
+            assert!(!page.to_string().contains("old prompt"));
+            let older = node
+                .handle(json!({"op":"read","id":id,"timeline":true,"before":page["before"]}))
+                .await?;
+            assert_eq!(older["messages"][0]["text"], "old prompt");
+            assert_eq!(older["messages"][1]["text"], "previous answer");
+            assert!(older.get("context").is_none());
+            assert!(older["before"].is_null());
+            assert!(archived(None, Some(&node), "another", "past:1:").is_err());
+            {
+                let db = node.db.lock().unwrap();
+                assert!(fresh(&db, &id)?);
+                assert!(db.query_row("SELECT sid IS NULL AND name='My chat' AND model='local' AND effort='high' FROM sessions JOIN preferences USING(id) WHERE id=?",[&id],|r|r.get::<_,bool>(0))?);
+                assert_eq!(
+                    db.query_row(
+                        "SELECT answer FROM desktop_history WHERE id=?",
+                        [&id],
+                        |r| r.get::<_, String>(0)
+                    )?,
+                    "previous answer"
+                );
+            }
+            let mut send =
+                json!({"op":"send","id":id,"request_id":"c".repeat(32),"prompt":"new prompt"});
+            send["model"] = "default".into();
+            send["effort"] = "default".into();
+            assert_eq!(node.handle(send).await?["status"], "accepted");
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !node.turns.lock().unwrap().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
             .await?;
-        assert_eq!(page["context"]["cleared"], true);
-        assert_eq!(page["messages"][0]["kind"], "clear");
-        assert_eq!(page["before"], "past:1:");
-        assert_eq!(page["context"]["percent"], 0.);
-        assert!(!page.to_string().contains("old prompt"));
-        let older = node
-            .handle(json!({"op":"read","id":id,"timeline":true,"before":page["before"]}))
-            .await?;
-        assert_eq!(older["messages"][0]["text"], "old prompt");
-        assert_eq!(older["messages"][1]["text"], "previous answer");
-        assert!(older.get("context").is_none());
-        assert!(older["before"].is_null());
-        assert!(archived(None, Some(&node), "another", "past:1:").is_err());
-        {
+            assert_eq!(node.handle(cmd).await?["status"], "duplicate");
+            let latest = node
+                .handle(json!({"op":"read","id":id,"timeline":true}))
+                .await?;
+            assert_eq!(latest["messages"][0]["kind"], "clear");
+            assert_eq!(latest["messages"][1]["text"], "new prompt");
+            assert!(!latest.to_string().contains("old prompt"));
+            assert_eq!(latest["before"], "past:1:");
             let db = node.db.lock().unwrap();
-            assert!(fresh(&db, &id)?);
-            assert!(db.query_row("SELECT sid IS NULL AND name='My chat' AND model='local' AND effort='high' FROM sessions JOIN preferences USING(id) WHERE id=?",[&id],|r|r.get::<_,bool>(0))?);
+            assert!(!fresh(&db, &id)?);
             assert_eq!(
-                db.query_row(
-                    "SELECT answer FROM desktop_history WHERE id=?",
-                    [&id],
-                    |r| r.get::<_, String>(0)
-                )?,
-                "previous answer"
+                db.query_row("SELECT sid FROM sessions WHERE id=?", [&id], |r| r
+                    .get::<_, String>(0))?,
+                "fake-session"
             );
         }
-        let mut send =
-            json!({"op":"send","id":id,"request_id":"c".repeat(32),"prompt":"new prompt"});
-        send["model"] = "default".into();
-        send["effort"] = "default".into();
-        assert_eq!(node.handle(send).await?["status"], "accepted");
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !node.turns.lock().unwrap().is_empty() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
-        assert_eq!(node.handle(cmd).await?["status"], "duplicate");
-        let latest = node
-            .handle(json!({"op":"read","id":id,"timeline":true}))
-            .await?;
-        assert_eq!(latest["messages"][0]["kind"], "clear");
-        assert_eq!(latest["messages"][1]["text"], "new prompt");
-        assert!(!latest.to_string().contains("old prompt"));
-        assert_eq!(latest["before"], "past:1:");
-        let db = node.db.lock().unwrap();
-        assert!(!fresh(&db, &id)?);
-        assert_eq!(
-            db.query_row("SELECT sid FROM sessions WHERE id=?", [&id], |r| r
-                .get::<_, String>(0))?,
-            "fake-session"
-        );
         Ok(())
     }
 

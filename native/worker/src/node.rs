@@ -912,7 +912,7 @@ impl Node {
         req.images = images;
         req.model = model;
         req.effort = effort;
-        let steer = matches!(agent.as_str(), "codex" | "claude").then(|| key.to_owned());
+        let steer = Some(key.to_owned());
         if let Some(runtime) = &self.runtime {
             runtime.start(tx, &id, &response_id, &agent, &req, steer.as_deref())?;
             return Ok(json!({"status":"accepted","id":response_id,"steer":steer}));

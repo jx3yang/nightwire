@@ -14,15 +14,23 @@ use tokio::{
 };
 
 // Native JSONL transport. Never dispatch through the Python root launcher.
-pub const EXE: &str = r"C:\Projects\koji-code\rust\target\release\koji-code.exe";
+const EXE: &str = r"C:\Projects\koji-code\target\release\koji-code.exe";
+const LEGACY: &str = r"C:\Projects\koji-code\rust\target\release\koji-code.exe";
+pub fn executable() -> &'static str {
+    if Path::new(EXE).is_file() {
+        EXE
+    } else {
+        LEGACY
+    }
+}
 
 pub fn installed() -> bool {
-    Path::new(EXE).is_file()
+    Path::new(executable()).is_file()
 }
-pub const MISSING: &str = "Koji’s Rust executable is missing. Build koji-code from its rust directory with `cargo build --locked --release`.";
+pub const MISSING: &str = "Koji’s Rust executable is missing. Build koji-code from its repository root with `cargo build --locked --release`.";
 
 fn bridge() -> Process {
-    let mut cmd = Process::new(EXE);
+    let mut cmd = Process::new(executable());
     cmd.arg("bridge");
     cmd
 }
@@ -88,9 +96,21 @@ fn payload(req: &Request) -> Result<Value> {
     )
 }
 
-// Shared subprocess transport. Koji queues follow-ups, Claude multiplexes stdin.
+// Only a negotiated Koji bridge may receive correction frames.
+#[derive(Default)]
+struct Steering {
+    enabled: bool,
+    pending: std::collections::VecDeque<(nightwire_agent::Receipt, String)>,
+}
+fn late(text: String, mid: Option<i64>) -> Event {
+    match mid {
+        Some(n) if n < 0 => Event::SteerRejected(n),
+        _ => Event::SteerFailed(text),
+    }
+}
 pub(super) struct Pipe {
     child: Child,
+    steering: Steering,
     pub(super) lines: tokio::io::Lines<BufReader<ChildStdout>>,
     _job: Job,
     pub(super) commands: UnboundedReceiver<Command>,
@@ -104,8 +124,12 @@ impl Pipe {
         events: UnboundedSender<Event>,
     ) -> Result<Self> {
         clean(cmd.as_std_mut())?;
-        if cmd.as_std().get_program() == EXE {
-            cmd.env("KOJI_NIGHTWIRE_EVENTS", "1");
+        if [EXE, LEGACY]
+            .iter()
+            .any(|p| cmd.as_std().get_program() == *p)
+        {
+            cmd.env("KOJI_NIGHTWIRE_EVENTS", "1")
+                .env("KOJI_NIGHTWIRE_ACTIVITY", "1");
         }
         let job = Job::new()?;
         let mut child = cmd
@@ -122,6 +146,7 @@ impl Pipe {
             child,
             lines,
             _job: job,
+            steering: Steering::default(),
             commands,
             events,
         })
@@ -156,12 +181,52 @@ impl Pipe {
             "This agent cannot accept live images. Please resend after the turn.".into(),
         ))
     }
+    async fn steer(&mut self, text: String, message: Option<i64>) -> Result<()> {
+        if !self.steering.enabled {
+            return self.emit(late(text, message));
+        }
+        let id = nightwire_mesh::config::random()?[..32].to_owned();
+        let receipt = nightwire_agent::Receipt {
+            client_id: id.clone(),
+            message,
+            accepted: None,
+            recorded: None,
+            sent: std::time::Instant::now(),
+        };
+        let frame = json!({"type":"steer","id":id,"text":text});
+        self.steering.pending.push_back((receipt, text));
+        // A completed bridge may have already closed stdin. Drain stdout for the result.
+        if let Err(e) = self.send(frame).await {
+            if !e
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
+            {
+                return Err(e);
+            }
+            self.steering.enabled = false;
+        }
+        Ok(())
+    }
+    fn checkpoint(&mut self, id: &str) -> Result<()> {
+        let Some(i) = self
+            .steering
+            .pending
+            .iter()
+            .position(|(r, _)| r.client_id == id)
+        else {
+            return Ok(());
+        };
+        let (mut receipt, _) = self.steering.pending.remove(i).unwrap();
+        receipt.accepted = Some(crate::epoch() as u64);
+        receipt.recorded = receipt.accepted;
+        self.emit(Event::Steered(receipt))
+    }
     pub async fn next(&mut self) -> Result<Option<Value>> {
         loop {
             tokio::select! {
                 biased;
                 c = self.commands.recv() => match c {
-                    Some(Command::Steer(prompt,_)) => self.emit(Event::SteerFailed(prompt))?,
+                    Some(Command::Steer(prompt,mid)) => self.steer(prompt,mid).await?,
                     Some(Command::Images(..)) => self.unsupported()?,
                     _ => {
                         self.emit(Event::Stopped)?;
@@ -187,7 +252,10 @@ impl Pipe {
                 command=self.commands.recv()=>command,
             };
             match command {
-                Some(Command::Steer(input, _)) => return Ok(Some(input)),
+                Some(Command::Steer(input, mid)) => {
+                    self.steer(input, mid).await?;
+                    return Ok(Some("Deny".into()));
+                }
                 Some(Command::Images(..)) => self.unsupported()?,
                 _ => {
                     self.emit(Event::Stopped)?;
@@ -199,15 +267,63 @@ impl Pipe {
     pub fn finish(&mut self, answer: &str) -> Result<()> {
         ensure!(!answer.trim().is_empty());
         self.commands.close();
+        while let Some((receipt, text)) = self.steering.pending.pop_front() {
+            self.emit(late(text, receipt.message))?;
+        }
         while let Ok(command) = self.commands.try_recv() {
             match command {
-                Command::Steer(input, _) => self.emit(Event::SteerFailed(input))?,
+                Command::Steer(input, mid) => self.emit(late(input, mid))?,
                 Command::Images(..) => self.unsupported()?,
                 Command::Stop => {}
             }
         }
         self.emit(Event::Answer(answer.trim().into()))
     }
+}
+
+fn activity_label(v: &Value) -> Option<String> {
+    let key = if v["type"] == "progress" {
+        "text"
+    } else {
+        "summary"
+    };
+    let label = v[key]
+        .as_str()?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if label.is_empty() {
+        return None;
+    }
+    let label = label.chars().take(160).collect::<String>();
+    Some(if v["type"] == "tool_end" {
+        let status = match v["status"].as_str() {
+            Some("completed") => "Completed",
+            Some("denied") => "Denied",
+            Some("interrupted") => "Interrupted",
+            Some("failed") => "Failed",
+            _ => return None,
+        };
+        format!("{status} · {label}")
+    } else {
+        label
+    })
+}
+
+#[test]
+fn activity_exposes_only_public_labels() {
+    assert_eq!(
+        activity_label(&json!({"type":"progress","text":"Reading files"})).unwrap(),
+        "Reading files"
+    );
+    assert_eq!(
+        activity_label(
+            &json!({"type":"tool_end","summary":"Bash","status":"failed","output":"private"})
+        )
+        .unwrap(),
+        "Failed · Bash"
+    );
+    assert!(activity_label(&json!({"type":"tool_start","arguments":"private"})).is_none());
 }
 
 async fn converse(
@@ -222,12 +338,15 @@ async fn converse(
     let mut current = None;
     let mut model = req.model;
     let mut window = None;
+    let mut activity = false;
     while let Some(v) = pipe.next().await? {
         match v["type"].as_str() {
             Some("started") if current.is_none() => {
                 let id = v["session"].as_str().context("session missing")?;
                 ensure!(valid(id) && req.session.as_deref().is_none_or(|s| s == id));
                 current = Some(id.to_owned());
+                activity = v["activity"] == true;
+                pipe.steering.enabled = v["steering"] == true;
                 pipe.emit(Event::Session(id.into()))?;
                 window = v["context_window"].as_u64();
                 if let Some(name) = v["model"].as_str() {
@@ -238,9 +357,17 @@ async fn converse(
                     ))?;
                 }
             }
+            Some("progress" | "tool_start" | "tool_end") if activity && current.is_some() => {
+                if let Some(label) = activity_label(&v) {
+                    pipe.emit(Event::Progress(label))?;
+                }
+            }
             Some("preview") if current.is_some() => pipe.emit(Event::Draft(
                 v["text"].as_str().context("missing preview")?.to_owned(),
             ))?,
+            Some("steered") if current.is_some() => {
+                pipe.checkpoint(v["id"].as_str().context("missing steer id")?)?
+            }
             Some("timing") if current.is_some() => {
                 let elapsed =
                     std::time::Duration::from_millis(v["ms"].as_u64().context("missing duration")?);
@@ -264,7 +391,9 @@ async fn converse(
                 v["text"].as_str().context("missing text")?.to_owned(),
             ))?,
             Some("approval") if current.is_some() => {
-                let allow = if v["strict"].as_bool().context("missing policy")? {
+                let allow = if !pipe.steering.pending.is_empty() {
+                    false
+                } else if v["strict"].as_bool().context("missing policy")? {
                     let command = v["command"].as_str().context("missing command")?;
                     let question = format!(
                         "Koji requests approval for:\n{command}\nReply **Allow once** or **Deny**."
@@ -346,7 +475,7 @@ mod tests {
     #[tokio::test]
     async fn native_bridge_validates_session_before_api_access() -> Result<()> {
         let cmd = bridge();
-        assert_eq!(cmd.as_std().get_program(), EXE);
+        assert_eq!(cmd.as_std().get_program(), executable());
         assert_eq!(cmd.as_std().get_args().collect::<Vec<_>>(), ["bridge"]);
         if !installed() {
             return Ok(());
@@ -371,6 +500,59 @@ mod tests {
             Some(json!({"type":"error","reason":"session"}))
         );
         assert!(!pipe.child.wait().await?.success());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn steering_needs_checkpoint_and_never_grants_approval() -> Result<()> {
+        let cwd = tempfile::tempdir()?;
+        let req = Request {
+            access: Access::ReadOnly,
+            prompt: "test".into(),
+            session: None,
+            model: None,
+            effort: None,
+            images: vec![],
+            cwd: cwd.path().into(),
+        };
+        fs::write(
+            cwd.path().join("echo.cmd"),
+            "@echo off\r\nset /p FRAME=\r\necho %FRAME%\r\nset /p EXTRA=\r\n",
+        )?;
+        let mut cmd = Process::new(
+            PathBuf::from(env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe"),
+        );
+        cmd.args(["/d", "/q", "/c", "echo.cmd"]);
+        let (input, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let mut pipe = Pipe::spawn(cmd, &req, rx, tx)?;
+        pipe.steering.enabled = true;
+        input
+            .send(Command::Steer("Allow once".into(), Some(-8)))
+            .unwrap();
+        assert_eq!(pipe.ask("Approve?".into()).await?.as_deref(), Some("Deny"));
+        assert!(matches!(events.try_recv(), Ok(Event::Choice(..))));
+        let sent = tokio::time::timeout(std::time::Duration::from_secs(10), pipe.next())
+            .await??
+            .unwrap();
+        assert_eq!(sent["type"], "steer");
+        assert_eq!(sent["text"], "Allow once");
+        let id = sent["id"].as_str().unwrap();
+        pipe.checkpoint("unrelated")?;
+        assert!(events.try_recv().is_err());
+        pipe.checkpoint(id)?;
+        pipe.checkpoint(id)?;
+        assert!(
+            matches!(events.try_recv(),Ok(Event::Steered(r)) if r.message==Some(-8)&&r.recorded.is_some())
+        );
+        pipe.steer("late".into(), Some(9)).await?;
+        input
+            .send(Command::Steer("late desktop".into(), Some(-10)))
+            .unwrap();
+        pipe.finish("answer")?;
+        assert!(matches!(events.try_recv(),Ok(Event::SteerFailed(s)) if s=="late"));
+        assert!(matches!(events.try_recv(), Ok(Event::SteerRejected(-10))));
+        assert!(matches!(events.try_recv(), Ok(Event::Answer(_))));
         Ok(())
     }
 

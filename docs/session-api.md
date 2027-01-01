@@ -142,7 +142,7 @@ Pair with the selected machine as in [Connect a remote client](machines.md#conne
 | `{"op":"organize","revision":3,"library":{…}}` | Replace the shared layout only if the revision matches. On conflict reload the returned layout |
 | `{"op":"events","after":42,"wait_ms":15000}` | Changes after the cursor, up to 128 per response. Wait is optional |
 
-Use a fresh 32-digit hexadecimal request ID per input. Retry the same input with the same ID. A duplicate returns the saved session ID. A steering acknowledgement means the input is pending. Read the follow-up receipt to distinguish provider acceptance from transcript recording. Neither proves the model acted on the message. Use the same lead session ID across clients. Child sessions are read-only. Koji accepts the next turn after completion.
+Use a fresh 32-digit hexadecimal request ID per input. Retry the same input with the same ID. A duplicate returns the saved session ID. A steering acknowledgement means the input is pending. Read the follow-up receipt to distinguish provider acceptance from transcript recording. Neither proves the model acted on the message. Use the same lead session ID across clients. Child sessions are read-only. Koji accepts text corrections during a turn on steering-capable bridges. A `steered` frame confirms a saved checkpoint. Live images require a new turn.
 
 `list` and `backend` expose `desktop_access` for the selected host. The possible values are `full`, `workspace-online`, `workspace`, `read` and `ask`. Omit the label when an older host leaves the field out. This reports the default for the next desktop turn. A client cannot override it in `send`. Linked threads can have their own policy.
 
@@ -204,7 +204,7 @@ The native helper identifies its ancestor runner and handles pairing locally. It
 
 The server resolves the sender from the live runner. Never put the runner identifier or pairing key in a prompt. This is attribution within a trusted Windows account. Processes with full account access share that trust. Sessions on other PCs, self-addressed messages and direct delivery to child chats are unsupported.
 
-An idle recipient starts a normal turn (`accepted`) and may consume quota. A working Codex or Claude chat receives a follow-up for that exact turn (`steering`). A busy Koji session cannot receive steering. A stale follow-up never starts a new turn. A receipt can confirm recording without proving the agent acted. Replies require a separate send.
+An idle recipient starts a normal turn (`accepted`) and may consume quota. A working Codex, Claude or Koji chat receives a follow-up for that exact turn (`steering`). A stale follow-up never starts a new turn. A receipt can confirm recording without proving the agent acted. Replies require a separate send.
 
 Both chats receive a history item with the same `mid`, agent role, `sender`, `recipient` and `delivery`. The label uses the provider, a custom or linked name when available, and a short ID. Failed submissions appear only on the sending side. In unified mode Nightwire also mirrors the exchange to each linked Discord thread. Do not retry a submitted message to repair a missing Discord post.
 

@@ -315,7 +315,7 @@ pub fn lead_page_with_inputs(
     timeline: bool,
 ) -> Result<(Value, Vec<String>)> {
     let mut result = if lead.agent == "koji" {
-        koji::page(&lead, before)?
+        koji::page(&lead, before, timeline)?
     } else {
         read_lead(&lead, before, timeline)?
     };

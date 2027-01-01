@@ -235,7 +235,7 @@ fn release_session(
                             && sid.bytes().all(|c| c.is_ascii_hexdigit()))
                 );
                 let prefix = match a {
-                    "koji" => &format!("{} resume", koji::EXE),
+                    "koji" => &format!("{} resume", koji::executable()),
                     "codex" => "codex resume",
                     _ => "claude --resume",
                 };

@@ -217,6 +217,14 @@ pub(super) fn input(
         if stopping || Some(field(body, "steer")?) != token.as_deref() {
             return Ok(json!({"status":"turn ended"}));
         }
+        if !images.is_empty() {
+            ensure!(
+                !tx.query_row("SELECT agent='koji' FROM sessions WHERE id=?", [id], |r| {
+                    r.get::<_, bool>(0)
+                })?,
+                "Koji only accepts text during a turn"
+            );
+        }
         let prompt = field(body, "prompt")?;
         ensure!(!prompt.trim().is_empty() && !prompt.contains('\0'));
         if op == "answer" {

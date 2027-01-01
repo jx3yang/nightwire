@@ -95,7 +95,7 @@ In an idle **read-only thread**, `/schedule minutes:60 repeat:daily runs:7 promp
         r#"koji-code cook agent swarm bash"#,
         r#"Use `/ask agent:koji prompt:Check my tests`. Koji and its workers share Codex write and network defaults. Check `/permissions scope:codex-default` or use `write:False` for read-only inspection. Koji and delegation use **paid OpenAI API credits**.
 
-Koji uses Git Bash on Windows and `codex sandbox` for restricted turns. Ask mode prompts once per writable turn. Saved Koji sessions with `--ask` still require individual approvals. Try `!agent Find the bug`, `!zerg Review the repo` or `!cook Optimize the parser` as plain messages. Follow-ups queue.
+Koji uses Git Bash on Windows and `codex sandbox` for restricted turns. Ask mode prompts once per writable turn. Saved Koji sessions with `--ask` still require individual approvals. Try `!agent Find the bug`, `!zerg Review the repo` or `!cook Optimize the parser` as plain messages. Text follow-ups steer on supported bridges.
 
 Use `/sessions agent:koji`, `/resume session:<32-character ID>`, `/context` and `/handback`. Exit the terminal Koji client before resuming. With a compatible Koji build, workspace chat settings apply unless overridden by /tune. Drafts update the working card. Check /health for API and shell timings."#,
     ),

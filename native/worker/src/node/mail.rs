@@ -159,7 +159,7 @@ async fn identify(host: &Node, id: &str, book: &Value) -> Result<(String, Route)
             let active = app.live.lock().unwrap();
             if !active.contains_key(tid) {
                 active_key(host, id)?
-            } else if b.agent == "koji" || app.waiting(tid) {
+            } else if app.waiting(tid) {
                 Route::Busy
             } else {
                 app.runners
@@ -569,12 +569,12 @@ mod tests {
         Ok(())
     }
     #[tokio::test]
-    async fn busy_koji_can_initiate_but_cannot_be_steered() -> Result<()> {
+    async fn busy_koji_can_initiate_and_receive_steering() -> Result<()> {
         let (_t, host) = create()?;
         let (a, arun) = start(&host, "koji", 1).await?;
         let (b, brun) = start(&host, "codex", 2).await?;
         let blocked = json!({"op":"agent_message","runner":brun,"id":a,"message":"hello","request_id":"5".repeat(32)});
-        assert_eq!(host.handle(blocked).await?["status"], "busy");
+        assert_eq!(host.handle(blocked).await?["status"], "steering");
         let send = json!({"op":"agent_message","runner":arun,"id":b,"message":"hello","request_id":"6".repeat(32)});
         assert_eq!(host.handle(send).await?["status"], "steering");
         Ok(())

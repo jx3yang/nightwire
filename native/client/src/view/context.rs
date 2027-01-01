@@ -98,7 +98,7 @@ fn note(v: &Value) -> &'static str {
     match field(v, "compact_source") {
         "estimated" => "≈ Estimated from model settings. The provider may adjust when it compacts.",
         "replay" => {
-            "Koji trims older tool output by size. Window estimates use the local model catalog."
+            "Koji trims large tool outputs beyond 128 KiB, keeping the newest eight. Window estimates use the local model catalog."
         }
         _ if v["used"].is_null() => "Waiting for the agent to report token usage.",
         _ => "Based on the last reported usage.",
@@ -132,7 +132,7 @@ fn detail(v: &Value) -> String {
         text += "\nContext window unavailable";
     }
     if v["compact_source"] == "replay" {
-        text += "\nKoji trims older tool output by size.";
+        text += "\nKoji trims large tool outputs beyond 128 KiB, keeping the newest eight.";
     } else {
         text += &format!("\nAuto-compact · {}", compact(v, true));
         if let Some(at) = v["compact_at"].as_u64() {

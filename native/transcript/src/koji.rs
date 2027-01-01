@@ -128,16 +128,28 @@ fn snapshot(data: &Value) -> Value {
 pub(super) fn usage(lead: &Lead) -> Result<Value> {
     Ok(snapshot(&read(lead)?))
 }
-pub(super) fn page(lead: &Lead, before: Option<&str>) -> Result<Value> {
+pub(super) fn page(lead: &Lead, before: Option<&str>, timeline: bool) -> Result<Value> {
     let data = read(lead)?;
     context::attach(
-        project(&data, before),
+        project(&data, before, timeline),
         before.is_none().then(|| snapshot(&data)),
     )
 }
 
-fn project(data: &Value, before: Option<&str>) -> Result<Value> {
+fn project(data: &Value, before: Option<&str>, timeline: bool) -> Result<Value> {
     let rows = data["history"].as_array().context("Missing Koji history")?;
+    let mut items: Vec<_> = (0..rows.len()).map(|i| (i, None)).collect();
+    if timeline && let Some(tools) = data["tool_records"].as_array() {
+        for tool in tools {
+            if let Some(i) = tool["history_index"]
+                .as_u64()
+                .filter(|n| *n <= rows.len() as u64)
+            {
+                items.push((i as usize, Some(tool)));
+            }
+        }
+        items.sort_by_key(|(i, tool)| (*i, tool.is_none()));
+    }
     let end = before
         .map(|s| {
             s.strip_prefix("item:")
@@ -146,21 +158,39 @@ fn project(data: &Value, before: Option<&str>) -> Result<Value> {
                 .context("Invalid cursor")
         })
         .transpose()?
-        .unwrap_or(rows.len());
-    ensure!(end <= rows.len());
+        .unwrap_or(items.len());
+    ensure!(end <= items.len());
     let mut page = vec![];
     let mut next = None;
     let mut bytes = 0;
     for i in (0..end).rev() {
-        let Some((role, text)) = visible(&rows[i]) else {
-            continue;
+        let (index, tool) = items[i];
+        let row = if let Some(t) = tool {
+            let Some(id) = t["id"].as_str().filter(|s| !s.is_empty() && s.len() <= 128) else {
+                continue;
+            };
+            let Some(label) = t["summary"].as_str().filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            let status = match t["status"].as_str() {
+                Some("running") => "running",
+                Some("completed") => "done",
+                _ => "failed",
+            };
+            json!({"kind":"tool","text":label.chars().take(200).collect::<String>(),"shell":t["name"]=="bash","mid":format!("koji-tool:{id}"),"duration_ms":t["duration_ms"].as_u64(),"status":status})
+        } else {
+            let Some((role, text)) = visible(&rows[index]) else {
+                continue;
+            };
+            json!({"role":role,"text":text,"mid":format!("koji:{index}")})
         };
+        let text = row["text"].as_str().unwrap_or_default();
         if page.len() >= 60 || bytes + text.len() > 1024 * 1024 {
             next = Some(format!("item:{}", i + 1));
             break;
         }
         bytes += text.len();
-        page.push(json!({"role":role,"text":text,"mid":format!("koji:{i}")}));
+        page.push(row);
     }
     page.reverse();
     Ok(json!({"messages":page,"before":next,"timeline":true}))
@@ -172,9 +202,19 @@ fn checkpoints_only_project_conversation_rows() {
         {"type":"function_call_output","role":"assistant","content":"ignore"},
         {"role":"developer","content":"ignore"},
         {"role":"assistant","type":"message","content":[{"type":"output_text","text":"done"}]}]});
-    let page = project(&data, None).unwrap();
+    let page = project(&data, None, true).unwrap();
     assert_eq!(page["messages"].as_array().unwrap().len(), 2);
+    let mut saved = data.clone();
+    saved["tool_records"] = json!([{"name":"bash","summary":"Checking files","id":"a","history_index":1,"status":"completed","output":"secret"}]);
+    let detailed = project(&saved, None, true).unwrap();
+    assert_eq!(detailed["messages"][1]["kind"], "tool");
+    assert_eq!(detailed["messages"][2], page["messages"][1]);
+    assert!(!detailed.to_string().contains("secret"));
+    assert_eq!(
+        project(&saved, None, false).unwrap()["messages"],
+        page["messages"]
+    );
     assert_eq!(page["messages"][1]["text"], "done");
     assert!(!page.to_string().contains("ignore"));
-    assert!(project(&data, Some("item:99")).is_err());
+    assert!(project(&data, Some("item:99"), true).is_err());
 }
