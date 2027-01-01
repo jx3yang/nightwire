@@ -103,6 +103,7 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
         }
         addView(scrim, MATCH_PARENT, MATCH_PARENT)
         library.visibility = GONE
+        library.closeDrawer.setOnClickListener { showLibrary(false) }
         library.elevation = k.dp(4).toFloat()
         addView(library, LayoutParams(k.dp(320), MATCH_PARENT))
         mount(dashboard)
@@ -120,6 +121,7 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
             (library.layoutParams as LayoutParams).width = paneWidth
             (content.layoutParams as LayoutParams).marginStart = if (wide) paneWidth else 0
             menuSlot.visibility = if (wide) GONE else VISIBLE
+            library.closeDrawer.visibility = menuSlot.visibility
             showLibrary(drawer && !wide, false)
         }
         // Keep the agent visible when the keyboard collapses the selector row.
@@ -163,13 +165,16 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
         if (wide) return false
         if (e.actionMasked == MotionEvent.ACTION_DOWN) {
             startX = e.x; startY = e.y
-            tracking = if (drawer) startX >= paneWidth - k.dp(48) else startX < k.dp(42)
+            tracking = drawer || startX < k.dp(42)
             moving = false
         } else if (e.actionMasked == MotionEvent.ACTION_MOVE && tracking) {
             val distance = if (drawer) startX - e.x else e.x - startX
-            if (abs(e.y - startY) > k.dp(14)) tracking = false
-            else if (distance > k.dp(15)) {
+            val vertical = abs(e.y - startY)
+            if (vertical > k.dp(10) && vertical >= abs(distance)) tracking = false
+            else if (distance > k.dp(12) && distance > vertical * 1.25f) {
                 moving = true
+                library.animate().cancel()
+                scrim.animate().cancel()
                 if (!drawer) { library.visibility = VISIBLE; scrim.visibility = VISIBLE }
                 return true
             }
@@ -187,7 +192,16 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 moving = false
-                showLibrary(if (event.actionMasked == MotionEvent.ACTION_CANCEL) drawer else x > -paneWidth * .5f)
+                val open = when {
+                    event.actionMasked == MotionEvent.ACTION_CANCEL -> drawer
+                    !drawer -> x > -paneWidth * .5f
+                    else -> {
+                        val elapsed = (event.eventTime - event.downTime).coerceAtLeast(1)
+                        val flick = -x >= k.dp(20) && -x * 1000 >= k.dp(400) * elapsed
+                        !flick && -x < k.dp(48)
+                    }
+                }
+                showLibrary(open)
             }
         }
         return true

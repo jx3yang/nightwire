@@ -3,6 +3,7 @@ package io.github.jx3yang.nightwire
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Looper
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -172,6 +173,36 @@ class MainActivityTest {
         a.release.countDown()
         waitFor { echo.delivery == "Sent" }
         assertEquals(1, a.log.count { it.chatString("op") == "answer" })
+    }
+
+    @Test fun drawerClosesFromTheMiddleButLeavesScrollingAndTabletsAlone() = withClient { a, s ->
+        fun gesture(dx: Int, dy: Int, ms: Long, cancel: Boolean = false) {
+            s.showLibrary(true, false)
+            val start = android.os.SystemClock.uptimeMillis()
+            fun touch(action: Int, fraction: Float) {
+                val event = MotionEvent.obtain(start, start + (ms * fraction).toLong(), action,
+                    a.k.dp(150) + a.k.dp(dx) * fraction, a.k.dp(230) + a.k.dp(dy) * fraction, 0)
+                s.dispatchTouchEvent(event)
+                event.recycle()
+            }
+            touch(MotionEvent.ACTION_DOWN, 0f)
+            touch(MotionEvent.ACTION_MOVE, .8f)
+            touch(if (cancel) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, 1f)
+        }
+        s.resize(a.k.dp(360), a.k.dp(740))
+        gesture(-60, 24, 350)
+        assertFalse(s.drawer)
+        gesture(-28, 2, 55)
+        assertFalse(s.drawer)
+        gesture(-30, 90, 150)
+        assertTrue(s.drawer)
+        gesture(-80, 5, 150, cancel = true)
+        assertTrue(s.drawer)
+        s.click("Close sessions")
+        assertFalse(s.drawer)
+        s.resize(a.k.dp(840), a.k.dp(740))
+        assertTrue(s.wide)
+        assertEquals(View.GONE, s.library.closeDrawer.visibility)
     }
 
     @Test fun aNewChatShowsItsChosenAgentOnceAtEitherHeight() = withClient { a, s ->

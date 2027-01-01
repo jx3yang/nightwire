@@ -52,6 +52,7 @@ internal class LibraryView(private val k: Kit, private val actions: Actions) : L
     private val adapter = Rows()
     private val list = TreeList()
     private val heading = k.row()
+    val closeDrawer = k.action("close", "Close sessions") {}.apply { visibility = GONE }
     private val modes = k.row()
     private val footer = k.row()
     private val separator = k.divider()
@@ -92,6 +93,7 @@ internal class LibraryView(private val k: Kit, private val actions: Actions) : L
                 contentDescription = "New session"
                 setOnClickListener { actions.create("") }
             }, chatWeight())
+            addView(closeDrawer)
         }, MATCH_PARENT, WRAP_CONTENT)
         search.apply {
             setSingleLine()
@@ -176,7 +178,7 @@ internal class LibraryView(private val k: Kit, private val actions: Actions) : L
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
-        val small = width < k.dp(300 * resources.configuration.fontScale)
+        val small = width - (if (closeDrawer.visibility == VISIBLE) k.dp(48) else 0) < k.dp(300 * resources.configuration.fontScale)
         if (small != homeButton.text.isEmpty()) {
             homeButton.text = if (small) "" else "Home"
             homeButton.compoundDrawablePadding = if (small) 0 else k.dp(8)
