@@ -95,6 +95,10 @@ fn render_synthetic_conversations() {
         ("persistent", vec2(420., 555.), 1.5),
         ("blue", vec2(1170., 800.), 1.),
         ("steering", vec2(1000., 650.), 1.),
+        ("live", vec2(1060., 720.), 1.),
+        ("live-compact", vec2(420., 555.), 1.5),
+        ("live-question", vec2(990., 680.), 1.),
+        ("live-answer", vec2(420., 555.), 1.5),
         ("compact", vec2(690., 510.), 1.),
         ("scaled", vec2(930., 690.), 1.5),
         ("welcome", vec2(1110., 760.), 1.),
@@ -129,6 +133,23 @@ fn render_synthetic_conversations() {
             "activity" | "activity-open" | "organize" | "persistent"
         ) {
             activity_fixture(&mut s);
+        }
+        if name.starts_with("live") {
+            s.local = Some(0);
+            s.history.update(&json!({"state":"Running","owned":true,"steer":"fixture","source":"provider",
+                "messages":[
+                    {"role":"You","text":"Compare the three builds and save the findings."},
+                    {"role":"Codex","text":"**The warm start is faster.** Read the [comparison report](C:/Projects/Bench/Comparison.html) for the measurements.\n\nI’ll check the remaining tests and update the [results](C:/Projects/Bench/Results.csv)."},
+                    {"role":"You","text":"Include the memory measurements too."}
+                ],"followups":[{"state":"recorded","key":"fixture"}],"progress":{"age":2,"text":"Running the tests"}}),"Codex",false);
+            s.draft().text = "Break it down by provider.".into();
+            if matches!(name, "live-question" | "live-answer") {
+                let mut q: history::Question = serde_json::from_value(json!({"key":"q",
+                    "text":"Which format should I use?\n1. HTML — Interactive charts\n2. CSV — Raw results",
+                    "options":["HTML","CSV"]})).unwrap();
+                q.open = name == "live-answer";
+                s.history.question = Some(q);
+            }
         }
         if name == "steering" {
             s.select("linked:1");

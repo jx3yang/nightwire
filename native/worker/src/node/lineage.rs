@@ -8,7 +8,7 @@ use std::path::Path;
 fn leads(store: &Store) -> Result<Vec<Lead>> {
     let db = Connection::open_with_flags(&store.file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut query=db.prepare("SELECT t.id,t.agent,t.session,t.cwd FROM threads t JOIN discord_cursor c ON c.tid=t.id
-        WHERE t.owner=? AND c.guild=? AND c.channel=? AND t.agent IN ('codex','claude') AND t.session IS NOT NULL")?;
+        WHERE t.owner=? AND c.guild=? AND c.channel=? AND t.agent IN ('codex','claude','koji') AND t.session IS NOT NULL")?;
     let rows = query.query_map(params![store.owner, store.guild, store.parent], |r| {
         Ok(Lead {
             tid: r.get(0)?,
@@ -18,12 +18,20 @@ fn leads(store: &Store) -> Result<Vec<Lead>> {
         })
     })?;
     let mut leads = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-    leads.retain(|r| history::valid(&r.sid));
+    leads.retain(valid);
     Ok(leads)
 }
 
+fn valid(l: &Lead) -> bool {
+    if l.agent == "koji" {
+        nightwire_transcript::koji::valid(&l.sid)
+    } else {
+        history::valid(&l.sid)
+    }
+}
+
 fn local_leads(db: &Connection, cwd: &Path) -> Result<Vec<Lead>> {
-    let mut stmt=db.prepare("SELECT id, agent, sid FROM sessions WHERE cwd=? AND id NOT LIKE 'linked:%' AND agent IN ('codex','claude') AND sid IS NOT NULL")?;
+    let mut stmt=db.prepare("SELECT id, agent, sid FROM sessions WHERE cwd=? AND id NOT LIKE 'linked:%' AND id NOT LIKE 'external-%' AND agent IN ('codex','claude','koji') AND sid IS NOT NULL")?;
     let rows = stmt.query_map([cwd.to_str().context("Invalid workspace")?], |row| {
         Ok(Lead {
             tid: format!("local-{}", row.get::<_, String>(0)?),
@@ -33,7 +41,7 @@ fn local_leads(db: &Connection, cwd: &Path) -> Result<Vec<Lead>> {
         })
     })?;
     let mut leads = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-    leads.retain(|l| history::valid(&l.sid));
+    leads.retain(valid);
     Ok(leads)
 }
 pub(crate) fn append(
@@ -47,8 +55,47 @@ pub(crate) fn append(
     };
     if let Some(node) = node {
         all.extend(local_leads(&node.db.lock().unwrap(), &node.cwd)?);
+        node.inventory.append(all, rows)?;
+        let db = node.db.lock().unwrap();
+        let mut settings = db.prepare_cached(
+            "SELECT state,model,effort FROM sessions LEFT JOIN preferences USING(id) WHERE id=?",
+        )?;
+        for row in rows
+            .iter_mut()
+            .filter(|r| r["external"] == true && r["parent"].is_null())
+        {
+            let mut found = settings.query([row["id"].as_str()])?;
+            if let Some(saved) = found.next()? {
+                let state: String = saved.get(0)?;
+                if state == "Running" || row["state"] != "External" {
+                    row["state"] = state.into();
+                }
+                row["model"] = saved.get::<_, Option<String>>(1)?.into();
+                row["effort"] = saved.get::<_, Option<String>>(2)?.into();
+            }
+        }
+        return Ok(());
     }
-    nightwire_transcript::append(all, rows, node.is_some())
+    nightwire_transcript::append(all, rows, false)
+}
+
+fn resolve(store: Option<&Store>, node: Option<&Node>, tid: &str) -> Result<Lead> {
+    let catalog = if let Some(id) = tid.strip_prefix("local-") {
+        let host = node.context("Local session missing")?;
+        if id.starts_with(PREFIX) {
+            return host
+                .inventory
+                .lookup(id)
+                .context("Unknown external session");
+        }
+        local_leads(&host.db.lock().unwrap(), &host.cwd)?
+    } else {
+        leads(store.context("Linked sessions disabled")?)?
+    };
+    catalog
+        .into_iter()
+        .find(|l| l.tid == tid)
+        .context("Unknown lead")
 }
 
 // Callers have already checked the linked Discord binding, when present.
@@ -62,11 +109,14 @@ pub(crate) fn picture(store: Option<&Store>, node: Option<&Node>, req: &Value) -
         if let Some(tid) = id.strip_prefix("linked:") {
             (tid.to_owned(), None)
         } else {
-            ensure!(host.db.lock().unwrap().query_row(
-                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND cwd=?)",
-                params![id, host.cwd.to_str()],
-                |r| r.get::<_, bool>(0)
-            )?);
+            ensure!(
+                host.inventory.lookup(id).is_some()
+                    || host.db.lock().unwrap().query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND cwd=?)",
+                        params![id, host.cwd.to_str()],
+                        |r| r.get::<_, bool>(0)
+                    )?
+            );
             (format!("local-{id}"), None)
         }
     } else {
@@ -84,7 +134,8 @@ pub(crate) fn picture(store: Option<&Store>, node: Option<&Node>, req: &Value) -
         // A filename mentioned in ordinary text does not grant access.
         let exists = {
             let mut q =
-                db.prepare("SELECT prompt FROM desktop_history WHERE id=? AND instr(prompt,?)>0")?;
+                db.prepare("SELECT prompt FROM desktop_history WHERE id=?1 AND instr(prompt,?2)>0
+                    UNION ALL SELECT prompt FROM desktop_followups WHERE id=?1 AND state IN ('unconfirmed','rejected') AND instr(prompt,?2)>0")?;
             q.query_map(params![key, stored], |r| r.get::<_, String>(0))?
                 .any(|prompt| {
                     prompt.ok().is_some_and(|p| {
@@ -98,16 +149,7 @@ pub(crate) fn picture(store: Option<&Store>, node: Option<&Node>, req: &Value) -
         ensure!(exists);
         return Ok(json!({"data":STANDARD.encode(pictures::read(&node.picture_dir()?,stored)?)}));
     }
-    let all = if root.starts_with("local-") {
-        let host = node.context("Local session missing")?;
-        local_leads(&host.db.lock().unwrap(), &host.cwd)?
-    } else {
-        leads(store.context("Linked sessions disabled")?)?
-    };
-    let lead = all
-        .into_iter()
-        .find(|l| l.tid == root)
-        .context("Unknown session")?;
+    let lead = resolve(store, node, &root)?;
     let index = req["index"]
         .as_u64()
         .context("Image index required")?
@@ -131,18 +173,25 @@ pub(crate) fn lead(
 }
 
 pub(super) fn local(node: &Node, id: &str, before: Option<&str>) -> Result<Value> {
-    let (lead, state) = {
-        let db = node.db.lock().unwrap();
-        let lead = local_leads(&db, &node.cwd)?
-            .into_iter()
-            .find(|l| l.tid.strip_prefix("local-") == Some(id))
-            .context("Unknown local lead")?;
-        let state: String =
-            db.query_row("SELECT state FROM sessions WHERE id=?", [id], |r| r.get(0))?;
-        (lead, state)
-    };
+    let lead = resolve(None, Some(node), &format!("local-{id}"))?;
+    let mut state: String = node
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT state FROM sessions WHERE id=?", [id], |r| r.get(0))
+        .optional()?
+        .unwrap_or_else(|| "Saved".into());
+    if state != "Running" && id.starts_with(PREFIX) && history::occupied(&lead.agent, &lead.sid) {
+        state = "External".into();
+    }
     let mut result = lead_page(lead, before, true)?;
-    ensure!(before.is_some() || result["messages"].as_array().is_some_and(|m| !m.is_empty()));
+    // A terminal can create its rollout before it receives any input.
+    // These sessions have no desktop history to fall back to yet.
+    ensure!(
+        before.is_some()
+            || matches!(state.as_str(), "Saved" | "External")
+            || result["messages"].as_array().is_some_and(|m| !m.is_empty())
+    );
     result["owned"] = (state == "Running").into();
     result["state"] = state.into();
     result["source"] = "provider".into();
@@ -160,15 +209,5 @@ pub(crate) fn read(
         .strip_prefix("child:")
         .and_then(|s| s.split_once(':'))
         .context("Unknown subagent")?;
-    let all = if tid.starts_with("local-") {
-        let host = node.context("Local session missing")?;
-        local_leads(&host.db.lock().unwrap(), &host.cwd)?
-    } else {
-        leads(store.context("Linked sessions disabled")?)?
-    };
-    let lead = all
-        .into_iter()
-        .find(|l| l.tid == tid)
-        .context("Unknown lead")?;
-    child_page(lead, sid, before, timeline)
+    child_page(resolve(store, node, tid)?, sid, before, timeline)
 }

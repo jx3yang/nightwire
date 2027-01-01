@@ -60,9 +60,13 @@ fn selector(ui: &mut Ui, t: &Theme, s: &mut State, id: usize, width: f32) {
     }
 }
 
-fn submit_key(ui: &Ui, id: Id) -> bool {
+pub(super) fn submit_key(ui: &Ui, id: Id) -> bool {
     let ime = id.with("ime");
-    if !ui.memory(|m| m.has_focus(id) && m.top_modal_layer().is_none()) {
+    if !ui.memory(|m| {
+        m.has_focus(id)
+            && m.top_modal_layer()
+                .is_none_or(|layer| layer == ui.layer_id())
+    }) {
         ui.data_mut(|d| d.remove::<bool>(ime));
         return false;
     }
@@ -167,9 +171,10 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
     let mut editor = ui.new_child(UiBuilder::new().max_rect(field_rect).id_salt("composer"));
     editor.set_clip_rect(ui.clip_rect().intersect(field_rect.expand(2.)));
     let mut send = false;
-    let mut stop = false;
     let focus = std::mem::take(&mut s.focus_editor);
-    let hint = if s.is_new() {
+    let hint = if s.history.steer.is_some() {
+        "Steer this turn…"
+    } else if s.is_new() {
         "What would you like to work on?"
     } else {
         "Write a message…"
@@ -217,7 +222,10 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
             .layout(Layout::left_to_right(Align::Center)),
     );
     bar.spacing_mut().item_spacing.x = 6.;
-    let available = controls.width();
+    let running = s.history.owned && !s.service_session();
+    let steering = s.history.steer.is_some() || (s.service_session() && s.active());
+    let show_send = !running || steering;
+    let available = controls.width() - if running && show_send { 44. } else { 0. };
     let compact = available < 490.;
     let agent = if available < 395. {
         if s.is_new() { 52. } else { 37. }
@@ -245,61 +253,72 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
     for (id, w) in [(AGENT, agent), (MODEL, model), (EFFORT, effort)] {
         selector(&mut bar, t, s, id, w);
     }
-    let running = s.history.owned || (s.active() && !s.target.1.contains(':'));
-    let enabled = !writing && (running || (s.draft().has_content() && s.draft().loading == 0));
-    let action = Rect::from_center_size(controls.right_center() - vec2(18., 0.), Vec2::splat(36.));
-    let r = ui.interact(
-        action,
-        ui.id().with("submit"),
-        if enabled {
-            Sense::click()
+    let action = |stop: bool, enabled: bool, offset: f32, title: &str| {
+        let rect = Rect::from_center_size(
+            controls.right_center() - vec2(18. + offset, 0.),
+            Vec2::splat(36.),
+        );
+        let r = ui.interact(
+            rect,
+            ui.id().with(if stop { "stop" } else { "submit" }),
+            if enabled {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let hot = hover(ui, &r);
+        let accent = if stop {
+            Color32::from_rgb(255, 158, 157)
         } else {
-            Sense::hover()
-        },
-    );
-    let hot = hover(ui, &r);
-    let accent = if running {
-        Color32::from_rgb(255, 158, 157)
-    } else {
-        t.accent
+            t.accent
+        };
+        ui.painter().circle_filled(
+            rect.center(),
+            17. + hot,
+            if enabled {
+                accent.lerp_to_gamma(Color32::WHITE, hot * 0.28)
+            } else {
+                accent.gamma_multiply(0.32)
+            },
+        );
+        icon(
+            ui.painter(),
+            rect.center(),
+            if stop { Icon::Stop } else { Icon::Arrow },
+            if enabled {
+                t.bg
+            } else {
+                TEXT.gamma_multiply(0.72)
+            },
+        );
+        r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, title));
+        enabled
+            && r.on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(title)
+                .clicked()
     };
-    ui.painter().circle_filled(
-        action.center(),
-        17. + hot,
-        if enabled {
-            accent.lerp_to_gamma(Color32::WHITE, hot * 0.28)
-        } else {
-            accent.gamma_multiply(0.32)
-        },
-    );
-    icon(
-        ui.painter(),
-        action.center(),
-        if running { Icon::Stop } else { Icon::Arrow },
-        if enabled {
-            t.bg
-        } else {
-            TEXT.gamma_multiply(0.72)
-        },
-    );
-    let title = if running {
-        "Stop desktop turn"
-    } else {
-        "Send   Enter"
-    };
-    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, title));
-    if enabled
-        && r.on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(title)
-            .clicked()
-    {
-        if running {
-            stop = true;
-        } else {
-            send = true;
-        }
+    let stop = running
+        && action(
+            true,
+            !writing,
+            if show_send { 44. } else { 0. },
+            "Stop desktop turn",
+        );
+    let enabled = !writing && s.can_send() && s.draft().has_content() && s.draft().loading == 0;
+    if show_send {
+        send |= action(
+            false,
+            enabled,
+            0.,
+            if steering {
+                "Steer current turn   Enter"
+            } else {
+                "Send   Enter"
+            },
+        );
     }
-    if stop || (send && !running) {
+    if stop || (send && enabled) {
         s.write(stop);
     }
     let note = Rect::from_min_max(
@@ -307,8 +326,13 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
         full.right_bottom() - vec2(8., 0.),
     );
     let active = s.active();
+    let elsewhere = s.status() == "External";
     let online = s.online;
     let loading = s.draft().loading > 0;
+    let receipt = s.history.followup;
+    let question = s.history.question.is_some();
+    let archive = s.archive();
+    let koji = s.row().is_some_and(|r| r["agent"] == "koji");
     let notice = &s.draft().notice;
     let msg = if loading {
         "Preparing images…"
@@ -316,8 +340,20 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
         notice.as_str()
     } else if !online {
         "Host offline   ·   Drafts stay here while reconnecting"
+    } else if archive {
+        "Update this PC’s desktop host to continue this session"
+    } else if elsewhere {
+        "Open in another client   ·   Close it there to continue here"
+    } else if question {
+        "Follow-ups wait for your answer to Codex"
+    } else if let Some(receipt) = receipt {
+        receipt
+    } else if steering {
+        "Enter to steer this turn   ·   Shift + Enter for a new line"
+    } else if running && koji {
+        "Koji accepts follow-ups after this turn"
     } else if running {
-        "Working   ·   You can draft your next message here"
+        "Working   ·   This host hasn’t enabled steering for this turn"
     } else if active {
         "Active in another client   ·   Keep your draft here until it finishes"
     } else {

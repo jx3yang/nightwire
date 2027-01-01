@@ -64,6 +64,18 @@ fn role(agent: &str) -> &str {
     }
 }
 
+pub(super) fn caption(message: &mut Value, text: String) {
+    if let Some((caption, files)) = pictures::unpack(&text) {
+        message["text"] = caption.into();
+        message["pictures"] = files
+            .iter()
+            .map(|f| json!({"stored":f["nightwire_picture"]}))
+            .collect::<Vec<_>>()
+            .into();
+    } else {
+        message["text"] = text.into();
+    }
+}
 fn turn(row: &rusqlite::Row<'_>, agent: &str) -> rusqlite::Result<Vec<Value>> {
     let seq: i64 = row.get(0)?;
     let mut messages = Vec::new();
@@ -72,15 +84,8 @@ fn turn(row: &rusqlite::Row<'_>, agent: &str) -> rusqlite::Result<Vec<Value>> {
         let time: i64 = row.get(i + 2)?;
         if !text.is_empty() {
             let mut message = json!({"mid":format!("desktop:{seq}:{i}"),"role":label,"unix":time});
-            if i == 1
-                && let Some((caption, files)) = pictures::unpack(&text)
-            {
-                message["text"] = caption.into();
-                message["pictures"] = files
-                    .iter()
-                    .map(|f| json!({"stored":f["nightwire_picture"]}))
-                    .collect::<Vec<_>>()
-                    .into();
+            if i == 1 {
+                caption(&mut message, text);
             } else {
                 message["text"] = text.into();
             }
@@ -297,6 +302,43 @@ mod tests {
 
     fn send() -> Value {
         json!({"op":"send","id":"linked:100","prompt":"review","request_id":"a".repeat(32),"model":"test-model","effort":"high"})
+    }
+
+    #[tokio::test]
+    async fn live_linked_steering_keeps_the_original_binding_and_never_submits_to_a_second_process()
+    -> Result<()> {
+        let (_dir, node) = fixture()?;
+        let s = &node.linked.as_ref().unwrap().store;
+        let original = fs::read(&s.file)?;
+        let (input, mut rx) = mpsc::unbounded_channel();
+        let b = binding(s, "100")?;
+        node.db.lock().unwrap().execute(
+            "INSERT INTO sessions(id,state,updated) VALUES(?,'Running',unixepoch())",
+            [&b.key],
+        )?;
+        node.turns.lock().unwrap().insert(
+            b.key,
+            Turn {
+                input,
+                steer: Some("active".into()),
+                question: None,
+                progress: None,
+            },
+        );
+        let mut body = send();
+        body["op"] = "steer".into();
+        body["steer"] = "active".into();
+        let result = node.handle(body.clone()).await?;
+        assert_eq!(result["status"], "steering");
+        assert!(matches!(rx.try_recv(),Ok(Command::Steer(text,Some(_))) if text=="review"));
+        body["request_id"] = "f".repeat(32).into();
+        body["id"] = "linked:200".into();
+        let response = node.handle(body).await;
+        assert!(response.is_err() || response?["status"] == "turn ended");
+        assert!(rx.try_recv().is_err());
+        assert_eq!(node.turns.lock().unwrap().len(), 1);
+        assert_eq!(fs::read(&s.file)?, original);
+        Ok(())
     }
 
     #[tokio::test]

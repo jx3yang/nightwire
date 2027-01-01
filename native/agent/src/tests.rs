@@ -163,11 +163,20 @@ async fn resume_steer_question_and_final_message() {
         assert_eq!(read(&mut lines).await["result"]["decision"], "decline");
         send(&mut reply,json!({"id":"q","method":"item/tool/requestUserInput","params":{"threadId":SID,"turnId":"t","questions":[{"id":"field","question":"Which?"}]}})).await.unwrap();
         assert!(matches!(received.recv().await,Some(Event::Question(text)) if text=="Which?"));
+        tx.send(Command::Steer("separate follow-up".into(), Some(-1)))
+            .unwrap();
         tx.send(Command::Steer("answer".into(), None)).unwrap();
         assert_eq!(
             read(&mut lines).await["result"]["answers"]["field"]["answers"][0],
             "answer"
         );
+        let held = read(&mut lines).await;
+        assert_eq!(held["method"], "turn/steer");
+        assert_eq!(held["params"]["input"][0]["text"], "separate follow-up");
+        send(&mut reply, json!({"id":held["id"],"result":{"turnId":"t"}}))
+            .await
+            .unwrap();
+        assert!(matches!(received.recv().await, Some(Event::Steered(r)) if r.message == Some(-1)));
         send(&mut reply,json!({"id":"q2","method":"item/tool/requestUserInput","params":{"threadId":SID,"turnId":"t","questions":[{"id":"field","question":"Pick","options":[{"label":"A","description":"First"},{"label":"B"}]}]}})).await.unwrap();
         let Some(Event::Choice(question, labels, choice)) = received.recv().await else {
             panic!("missing buttons")

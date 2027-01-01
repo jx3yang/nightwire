@@ -39,9 +39,29 @@ Use `mesh serve --linked` on the Discord machine. This adds the owner’s existi
 
 Sending in an idle linked chat resumes its original provider session with the saved working directory and permissions. Desktop turns run on the standalone host. Explicit approval settings still apply. If the thread needs approval, has pending work or is busy elsewhere, Nightwire keeps the draft in the open window. Stop only controls a turn on this host. A service with transcript sync enabled may mirror external messages to Discord.
 
-The **Transcript** source reads local Codex and Claude conversation records, including messages sent from the terminal. **Discord** shows the thread and desktop turns. If a local transcript is missing, Nightwire uses Discord automatically. This includes Koji. Older messages load in pages as you scroll up. The first Discord page covers up to 100 raw messages. Status posts and unrelated authors are filtered out. Attachments appear as filenames.
+The **Transcript** source reads local Codex, Claude and Koji conversation records, including messages sent from the terminal. **Discord** shows the thread and desktop turns. If a local transcript is missing, Nightwire uses Discord automatically. Older messages load in pages as you scroll up. The first Discord page covers up to 100 raw messages. Status posts and unrelated authors are filtered out. Attachments appear as filenames.
 
 Claude records some mid-turn follow-ups in its input queue before writing the text to the transcript. While you have that chat open, Nightwire can show your recent Discord message with a **Discord** timestamp. This temporary preview matches the posting time to a pending input. It doesn’t confirm that Claude acted on the message. Once the transcript catches up, the recorded prompt takes its place. If the preview is unavailable, the recorded prompt still appears. Nightwire never resubmits a message during sync.
+
+### Continue a session from a terminal or editor
+
+Open **Default** or press **Ctrl+K** to find a conversation. The standalone host checks the Windows user's Codex, Claude Code and Koji histories when the list refreshes. Press **F5** to check immediately. Each paired client sees the history on its selected host. Sessions already represented by a desktop or linked chat keep their existing row and folder.
+
+Expand a lead to see its subagents. Nightwire checks provider relationships first. It can also match a launch by Claude to a separate Codex or Claude session using the corresponding tool result, launch time and session metadata. An ambiguous match stays in **Default**. Select a child to inspect it and use **Alt+Left** to return to its lead.
+
+Opening a chat reads history without starting an agent. Sending resumes its saved session in its original working directory under the host's existing permissions. If the session says **Open elsewhere**, close its other writer before continuing here. A completed background job may still have a transcript after its temporary folder is gone.
+
+### Steer a running turn
+
+During a Codex or Claude turn started on the desktop host, type a follow-up or paste an image and press **Enter**. The arrow sends to that turn. The separate red square stops it. New model and effort choices apply when a new turn starts.
+
+If Codex asks a question, click **Answer** above the composer. Select an option or type your own answer. The normal composer stays separate. A follow-up sent while Codex is waiting goes to the turn after the question is answered. Tool approvals keep their existing permissions.
+
+![A working Codex turn with a recorded follow-up, linked files and separate Stop and Send controls](desktop-live.png)
+
+The footer distinguishes sending to the host, acceptance by Codex or a write to Claude's input, and a recorded message. A receipt can't tell you whether the model acted on the instruction. If a turn ends before delivery, check the draft or the message marked **Not delivered**. Nightwire never automatically resubmits a late follow-up. Koji accepts the next message when it finishes.
+
+The window and host update separately. A newer window can show local history on **This PC** while an older standalone host finishes its work. Restart that host with the same folder and flags when idle to enable steering and continuing newly discovered sessions. An outside terminal owns its own active turn.
 
 ### Using the desktop client
 
@@ -49,6 +69,8 @@ Claude records some mid-turn follow-ups in its input queue before writing the te
 | --- | --- |
 | Start a conversation | **New session** or Ctrl+N |
 | Send or insert a line break | Enter or Shift+Enter |
+| Steer a running Codex or Claude turn | Enter or the send arrow |
+| Open a linked file or show it in Explorer | Click the link or right-click for both actions |
 | Add a screenshot or copied image files | Ctrl+V or Shift+Insert |
 | Open a picture, zoom or close it | Click the thumbnail, click the picture, then Esc |
 | Delete the previous word | Ctrl+Backspace |
@@ -77,7 +99,7 @@ Snap the window beside your work to give the conversation the full width. In a n
 
 You can start typing your next message as soon as you send. If delivery fails, Nightwire restores the original above anything you’ve typed since. Switching chats preserves unfinished drafts and their model and effort selections in memory. The sidebar marks chats with unsent text. Closing the window discards drafts after confirmation.
 
-The client renders Markdown, tables, code and LaTeX locally. Use the message actions to quote a message or copy the source. Web links open on click. A linked absolute Windows path on **This PC** reveals the file in Explorer. For another machine the link copies the target.
+The client renders Markdown, tables, code and LaTeX locally. Use the message actions to quote a message or copy the source. Blue underlined file links on **This PC** open in the default app. Right-click for **Open**, **Open in Explorer** or **Copy path**. HTML links keep their query and section when opened in the browser. Scripts, executables and files without an associated app use the Windows app picker. Web links open in the browser. A file on another machine stays on that machine and clicking copies the target.
 
 ## Send and view images
 

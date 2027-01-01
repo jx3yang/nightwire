@@ -12,7 +12,9 @@ use std::{
 
 mod activity;
 pub mod compatible;
+pub mod discovery;
 pub mod history;
+pub mod koji;
 pub mod pictures;
 pub mod record;
 
@@ -55,7 +57,9 @@ fn label(raw: &str) -> String {
 // The spawn index avoids opening every rollout (some have hundreds of MiB of
 // inherited history) at every sidebar refresh. The header is checked on read.
 fn codex_index() -> Result<Vec<Child>> {
-    let home = history::home()?;
+    codex_index_in(&history::home()?)
+}
+fn codex_index_in(home: &Path) -> Result<Vec<Child>> {
     let path = home.join("state_5.sqlite");
     ensure!(history::regular(&path, false));
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -103,6 +107,9 @@ fn codex_index() -> Result<Vec<Child>> {
 fn claude_children(root: &str) -> Result<Vec<Child>> {
     let projects =
         PathBuf::from(env::var_os("USERPROFILE").context("profile")?).join(".claude/projects");
+    claude_children_in(&projects, root)
+}
+fn claude_children_in(projects: &Path, root: &str) -> Result<Vec<Child>> {
     let mut children = vec![];
     for entry in fs::read_dir(projects)?.flatten() {
         let project = entry.path();
@@ -152,6 +159,7 @@ fn claude_children(root: &str) -> Result<Vec<Child>> {
     Ok(children)
 }
 
+#[derive(Clone)]
 pub struct Lead {
     pub tid: String,
     pub agent: String,
@@ -180,10 +188,27 @@ fn branch<'a>(children: &'a [Child], root: &str) -> Vec<&'a Child> {
 }
 
 pub fn append(all: Vec<Lead>, rows: &mut Vec<Value>, standalone: bool) -> Result<()> {
+    let home = env::var_os("USERPROFILE").map(PathBuf::from);
+    if let Some(home) = home {
+        append_from(&all, rows, standalone, &home)?;
+    }
+    Ok(())
+}
+
+fn append_from(all: &[Lead], rows: &mut Vec<Value>, standalone: bool, home: &Path) -> Result<()> {
     if all.is_empty() {
         return Ok(());
     }
     let codex = std::cell::OnceCell::new();
+    let mut existing: HashSet<_> = rows
+        .iter()
+        .filter_map(|r| {
+            r["id"]
+                .as_str()
+                .filter(|s| s.starts_with("child:"))
+                .map(str::to_owned)
+        })
+        .collect();
     for lead in all {
         let root = if let Some(id) = lead.tid.strip_prefix("local-") {
             id.to_owned()
@@ -197,13 +222,19 @@ pub fn append(all: Vec<Lead>, rows: &mut Vec<Value>, standalone: bool) -> Result
         }
         let claude;
         let children = if lead.agent == "codex" {
-            codex.get_or_init(|| codex_index().unwrap_or_default())
-        } else {
-            claude = claude_children(&lead.sid).unwrap_or_default();
+            codex.get_or_init(|| codex_index_in(&home.join(".codex")).unwrap_or_default())
+        } else if lead.agent == "claude" {
+            claude =
+                claude_children_in(&home.join(".claude/projects"), &lead.sid).unwrap_or_default();
             &claude
+        } else {
+            continue;
         };
         let id = |sid: &str| format!("child:{}:{sid}", lead.tid);
         for child in branch(children, &lead.sid) {
+            if !existing.insert(id(&child.sid)) {
+                continue;
+            }
             let parent = if child.parent == lead.sid {
                 root.clone()
             } else {
@@ -239,7 +270,11 @@ fn indexed_path(lead: &Lead) -> Option<PathBuf> {
             .any(|c| c == std::path::Component::ParentDir)
         && history::regular(&path, false)
         && path.ancestors().skip(1).all(|p| history::regular(p, true))
-        && history::metadata(&path, &lead.sid)? == lead.cwd)
+        && (if lead.tid.starts_with("local-external-") {
+            history::header(&path, &lead.sid)?.0
+        } else {
+            history::metadata(&path, &lead.sid)?
+        }) == lead.cwd)
         .then_some(path)
 }
 
@@ -259,7 +294,11 @@ fn lead_file(lead: &Lead) -> Result<File> {
 }
 
 pub fn lead_page(lead: Lead, before: Option<&str>, timeline: bool) -> Result<Value> {
-    let mut result = read_lead(&lead, before, timeline)?;
+    let mut result = if lead.agent == "koji" {
+        koji::page(&lead, before)?
+    } else {
+        read_lead(&lead, before, timeline)?
+    };
     if timeline {
         result["cwd"] = lead.cwd.to_str().into();
     }

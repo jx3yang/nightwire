@@ -3,6 +3,7 @@
 //! row must match the host verbatim. A different cursor space, changed binding
 //! or racing append leaves the original response intact.
 use super::*;
+pub mod desktop;
 
 pub fn eligible(request: &Value, reply: &Value) -> bool {
     request["op"] == "read"
@@ -34,7 +35,11 @@ pub fn enrich(file: &Path, request: &Value, reply: &mut Value) -> Result<()> {
     merge(reply, rich)
 }
 pub fn picture(file: &Path, id: &str, mid: &str, index: usize) -> Result<Vec<u8>> {
-    let (lead, child) = binding(file, id)?;
+    let (lead, child) = if desktop::external(id) {
+        desktop::binding(id)?
+    } else {
+        binding(file, id)?
+    };
     pictures::read(lead, child, mid, index)
 }
 fn binding<'a>(file: &Path, id: &'a str) -> Result<(Lead, Option<&'a str>)> {

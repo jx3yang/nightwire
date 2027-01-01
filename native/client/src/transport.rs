@@ -25,7 +25,7 @@ fn payload(
     if uploads.is_empty() {
         return Ok(body);
     }
-    if !native && !local {
+    if !native && (!local || body["op"] == "steer") {
         return Err("images unsupported");
     }
     let size: usize = uploads.iter().map(|p| p.data.len()).sum();
@@ -40,7 +40,12 @@ fn payload(
         .collect::<Vec<_>>()
         .into();
     if native {
-        body["op"] = "send_images".into();
+        body["op"] = if body["op"] == "steer" {
+            "steer_images"
+        } else {
+            "send_images"
+        }
+        .into();
         if serde_json::to_vec(&body)
             .map_or(true, |b| b.len() + size > nightwire_mesh::PICTURE_LIMIT)
         {
@@ -103,9 +108,38 @@ impl Transport {
                                 .unwrap_or(Err("image failed"))
                             };
                             let mut answer = match body {
+                                Ok(body)
+                                    if m.url == LOCAL
+                                        && body["op"] == "read"
+                                        && body["archive"] == true =>
+                                {
+                                    tokio::task::spawn_blocking(move || {
+                                        nightwire_transcript::compatible::desktop::read(&body)
+                                    })
+                                    .await
+                                    .ok()
+                                    .and_then(Result::ok)
+                                }
                                 Ok(body) => request(&m.url, &m.secret, body).await.ok(),
                                 Err(status) => Some(json!({"status":status})),
                             };
+                            if m.url == LOCAL
+                                && job.body["op"] == "list"
+                                && answer.as_ref().is_some_and(
+                                    nightwire_transcript::compatible::desktop::eligible,
+                                )
+                                && let Ok(dir) = nightwire_mesh::config::root()
+                            {
+                                let mut list = answer.take().unwrap();
+                                answer = tokio::task::spawn_blocking(move || {
+                                    let _ = nightwire_transcript::compatible::desktop::extend(
+                                        &dir, &mut list,
+                                    );
+                                    list
+                                })
+                                .await
+                                .ok();
+                            }
                             // Only the paired loopback host can request local enrichment.
                             // Leave remote hosts, Discord, and upgraded providers alone.
                             if let Some(page) = answer.as_ref()

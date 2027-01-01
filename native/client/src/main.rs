@@ -44,6 +44,8 @@ struct Draft {
     loading: usize,
     text: String,
     retry: Option<(history::Message, String)>,
+    #[serde(default)]
+    retry_turn: Option<String>,
     #[serde(skip)]
     writing: bool,
     notice: String,
@@ -127,7 +129,7 @@ impl State {
         self.target.1.starts_with("linked:") || self.row().is_some_and(|r| r["linked"] == true)
     }
     fn is_child(&self) -> bool {
-        self.target.1.starts_with("child:")
+        self.target.1.starts_with("child:") || self.row().is_some_and(|r| r["parent"].is_string())
     }
     // Reply only through the owning lead. Nested child IDs are never send targets.
     fn lead(&self) -> Option<&Value> {
@@ -157,7 +159,9 @@ impl State {
         self.drafts.entry(self.target.clone()).or_default()
     }
     fn status(&self) -> &str {
-        if !self.history.state.is_empty() {
+        if self.is_child() {
+            "Subagent"
+        } else if !self.history.state.is_empty() {
             &self.history.state
         } else {
             self.row().map_or("", |s| field(s, "state"))
@@ -169,10 +173,25 @@ impl State {
             "Running" | "Working" | "Queued" | "Waiting" | "Starting"
         )
     }
+    fn service_session(&self) -> bool {
+        // The integrated Discord endpoint already routes ordinary sends
+        // through its live runner. Standalone hosts use a turn capability.
+        self.is_linked() && !self.target.1.starts_with("linked:")
+    }
+    fn can_send(&self) -> bool {
+        !self.is_child()
+            && !self.archive()
+            && ((!self.active() && !self.history.owned)
+                || self.history.steer.is_some()
+                || self.service_session())
+    }
+    fn archive(&self) -> bool {
+        self.row().is_some_and(|row| row["archive"] == true)
+    }
     fn request(&mut self, body: Value) -> u64 {
         self.serial += 1;
         let job = Job {
-            images: if body["op"] == "send" {
+            images: if body["op"] == "send" || body["op"] == "steer" {
                 self.draft()
                     .retry
                     .as_ref()
@@ -188,8 +207,10 @@ impl State {
         };
         if let Err(unsent) = self.transport.jobs.send(job) {
             self.online = false;
-            if matches!(field(&unsent.0.body, "op"), "send" | "stop") {
+            if matches!(field(&unsent.0.body, "op"), "send" | "steer" | "stop") {
                 self.write_reply(unsent.0, None);
+            } else if unsent.0.body["op"] == "answer" {
+                self.reply((unsent.0, None));
             }
         }
         self.serial
@@ -204,6 +225,9 @@ impl State {
             return;
         }
         let mut body = json!({"op":"read","id":self.target.1});
+        if self.archive() {
+            body["archive"] = true.into();
+        }
         if older {
             let Some(before) = &self.history.before else {
                 return;
@@ -281,7 +305,14 @@ impl State {
         if self.is_child() || self.row().is_none() || self.draft().writing {
             return;
         }
+        if !stop && !self.can_send() {
+            return;
+        }
+        let mut turn = self.history.steer.clone();
         let mut body = json!({"op":if stop{"stop"}else{"send"},"id":self.target.1});
+        if stop && let Some(token) = &turn {
+            body["target_turn"] = token.clone().into();
+        }
         let draft = self.draft();
         if !stop && (!draft.has_content() || draft.loading > 0) {
             return;
@@ -297,7 +328,13 @@ impl State {
                 && message.uploads == draft.images
             {
                 key = retry.clone();
+                turn = draft.retry_turn.clone();
             }
+            if let Some(token) = &turn {
+                body["op"] = "steer".into();
+                body["steer"] = token.clone().into();
+            }
+            draft.retry_turn = turn.clone();
             // Clear the editor in this frame. Text typed while the host is
             // responding is the *next* draft, never part of this request.
             let prompt = std::mem::take(&mut draft.text);
@@ -313,7 +350,12 @@ impl State {
         body["request_id"] = key.into();
         if !stop {
             self.history.jump = true;
-            self.settings.apply(&mut body);
+            // A provider page can beat the send receipt. Refresh it once
+            // the echo exists so an early read cannot duplicate a follow-up.
+            self.read_job = None;
+            if turn.is_none() && !self.active() {
+                self.settings.apply(&mut body);
+            }
         }
         self.request(body);
     }
@@ -324,7 +366,7 @@ impl State {
         let status = field(&result, "status");
         let ok = matches!(
             status,
-            "accepted" | "started" | "queued" | "held" | "duplicate"
+            "accepted" | "started" | "steering" | "queued" | "held" | "duplicate"
         );
         let draft = self.drafts.entry(job.target.clone()).or_default();
         draft.writing = false;
@@ -344,6 +386,7 @@ impl State {
         }
         if !stop && !status.is_empty() {
             draft.retry = None;
+            draft.retry_turn = None;
         }
         draft.notice = match status {
             "images unsupported" => {
@@ -352,6 +395,10 @@ impl State {
             "image failed" => "Couldn’t prepare the images. Your draft is saved.",
             "images too large" => "Images too large for one send. Split them into smaller groups.",
             "busy" => "This session is working in another turn. Your draft is saved.",
+            "session unavailable" => {
+                "Check the saved session and its original folder. Your draft is saved."
+            }
+            "turn ended" => "That turn ended. Your draft is saved. Send again to start a new turn.",
             "approval required" => {
                 "Confirm this session’s approval setting in Discord. Draft saved."
             }
@@ -363,7 +410,7 @@ impl State {
             "held" => "Saved. Review the queue in Discord.",
             "stop requested" | "stopped" | "stopping" | "queue cleared" => "Stop requested.",
             "duplicate" => "Already received.",
-            "accepted" | "started" => "",
+            "accepted" | "started" | "steering" => "",
             _ => "Delivery unconfirmed. Check the conversation before retrying.",
         }
         .into();
@@ -407,13 +454,15 @@ impl State {
             }
             self.focus_editor = true;
             if !stop
-                && matches!(status, "started" | "accepted")
+                && matches!(status, "started" | "accepted" | "steering")
                 && (self.target == job.target || job.target.1 == NEW)
             {
                 self.history.acknowledge(
                     field(&job.body, "prompt"),
                     field(&job.body, "request_id"),
                     job.images,
+                    result["steer"].as_str(),
+                    status == "steering",
                 );
             }
             if (ok || stop) && self.target == job.target {
@@ -427,9 +476,45 @@ impl State {
         self.refresh();
     }
 
+    fn answer(&mut self, text: String) {
+        let Some(q) = &mut self.history.question else {
+            return;
+        };
+        if q.sending || text.trim().is_empty() {
+            return;
+        }
+        let Ok(id) = config::random() else { return };
+        q.sending = true;
+        q.uncertain = false;
+        q.answer = text;
+        let body = json!({"op":"answer", "id":self.target.1, "steer":self.history.steer,
+            "question":q.key, "prompt":q.answer, "request_id":&id[..32]});
+        self.request(body);
+    }
+
     fn reply(&mut self, (job, result): Reply) {
         let op = field(&job.body, "op");
-        if matches!(op, "send" | "stop") {
+        if op == "answer" {
+            if job.target == self.target
+                && let Some(q) = &mut self.history.question
+                && job.body["question"] == q.key
+            {
+                if matches!(
+                    result.as_ref().map(|r| field(r, "status")),
+                    Some("answered" | "turn ended" | "question ended" | "duplicate")
+                ) {
+                    self.history.question = None;
+                    self.focus_editor = true;
+                } else {
+                    q.sending = false;
+                    q.uncertain = true;
+                }
+                self.read_job = None;
+                self.read(false);
+            }
+            return;
+        }
+        if matches!(op, "send" | "steer" | "stop") {
             self.write_reply(job, result);
             return;
         }
@@ -533,7 +618,7 @@ impl State {
             12
         } else if self.history.owned {
             2
-        } else if self.active() {
+        } else if self.active() || self.status() == "External" {
             4
         } else if self.is_child() {
             20
@@ -553,7 +638,9 @@ impl State {
         if self.next_list <= now {
             self.refresh();
         }
-        let poll = !self.is_new() && !self.target.1.is_empty();
+        let poll = !self.is_new()
+            && !self.target.1.is_empty()
+            && !self.drafts.get(&self.target).is_some_and(Draft::sending);
         if poll && self.next_read <= now {
             self.read(false);
         }

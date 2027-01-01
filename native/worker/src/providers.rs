@@ -1,6 +1,6 @@
 //! Local provider metadata. Keep transcript text out of Discord discovery.
 use super::*;
-use sha2::{Digest, Sha256};
+use nightwire_transcript::koji;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 struct Saved {
@@ -10,44 +10,6 @@ struct Saved {
     modified: std::time::SystemTime,
 }
 
-fn koji(path: &Path) -> Result<(PathBuf, Option<String>)> {
-    use std::ptr::{null, null_mut};
-    use windows_sys::Win32::{
-        Foundation::LocalFree,
-        Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptUnprotectData},
-    };
-    let mut data = fs::read(path)?;
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: data.len().try_into()?,
-        pbData: data.as_mut_ptr(),
-    };
-    let mut out = CRYPT_INTEGER_BLOB::default();
-    // DPAPI allocates the output buffer for this user. Copy before releasing it.
-    let value: Value = unsafe {
-        ensure!(CryptUnprotectData(&input, null_mut(), null(), null(), null(), 1, &mut out) != 0);
-        let parsed =
-            serde_json::from_slice(std::slice::from_raw_parts(out.pbData, out.cbData as usize));
-        LocalFree(out.pbData.cast());
-        parsed?
-    };
-    ensure!(value["version"] == 1);
-    let raw = field(&value, "cwd")?;
-    ensure!(
-        path.parent()
-            .and_then(Path::file_name)
-            .and_then(|s| s.to_str())
-            == Some(format!("{:x}", Sha256::digest(raw.as_bytes())).as_str())
-    );
-    let cwd = history::workspace(raw).context("Folder unavailable")?;
-    let usage = &value["usage"];
-    Ok((
-        cwd,
-        usage["input_tokens"]
-            .as_u64()
-            .zip(usage["output_tokens"].as_u64())
-            .map(|(i, o)| format!("Koji · API session total · {i} input · {o} output tokens")),
-    ))
-}
 fn claude(path: &Path, id: &str, detail: bool) -> Result<(PathBuf, Option<String>)> {
     use std::io::{Seek, SeekFrom};
     let file = fs::File::open(path)?;
@@ -124,13 +86,7 @@ fn claude(path: &Path, id: &str, detail: bool) -> Result<(PathBuf, Option<String
 fn scan(agent: &str, target: Option<&str>) -> Result<Vec<Saved>> {
     let home = PathBuf::from(env::var_os("USERPROFILE").context("home")?);
     let (root, ext) = match agent {
-        "koji" => (
-            env::var_os("XDG_STATE_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".local/state"))
-                .join("koji-code"),
-            "json",
-        ),
+        "koji" => (koji::root(&home), "json"),
         "claude" => (home.join(".claude/projects"), "jsonl"),
         _ => anyhow::bail!("Unknown provider"),
     };
@@ -151,9 +107,7 @@ fn scan(agent: &str, target: Option<&str>) -> Result<Vec<Saved>> {
                 continue;
             }
             let result = match agent {
-                "koji" if id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()) => {
-                    koji(&path)
-                }
+                "koji" if koji::valid(id) => koji::metadata(&path),
                 "claude" if history::valid(id) => claude(&path, id, target.is_some()),
                 _ => continue,
             };

@@ -549,6 +549,7 @@ impl App {
                     }
                     continue;
                 }
+                Event::SteerRejected(_) => continue, // Receipt belongs to the desktop sender.
                 Event::SteerFailed(prompt) => {
                     queue::unsent(&self.store, tid, &prompt)?;
                     "Follow-up queued. It will run automatically after this turn succeeds.".into()

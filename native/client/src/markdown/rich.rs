@@ -160,6 +160,7 @@ impl Run {
 }
 #[derive(Default)]
 struct Style {
+    has_bold: bool,
     strong: usize,
     italic: usize,
     strike: usize,
@@ -178,8 +179,10 @@ impl Style {
         };
         let color = if self.link > 0 {
             BLUE
-        } else if self.strong + self.heading > 0 {
+        } else if self.heading > 0 {
             accent
+        } else if self.strong > 0 {
+            Color32::from_rgb(249, 250, 254)
         } else if mono {
             GOLD
         } else {
@@ -193,6 +196,9 @@ impl Style {
             },
             color,
         );
+        if self.has_bold && self.strong > 0 && self.link == 0 && !mono {
+            format.font_id.family = crate::fonts::strong();
+        }
         format.italics = self.italic > 0;
         if self.strike > 0 {
             format.strikethrough = Stroke::new(1_f32, color);
@@ -322,7 +328,11 @@ pub(super) fn show(ui: &mut Ui, source: &str, accent: Color32) {
     use Event::*;
     let events = parsed(ui.ctx(), source);
     let mut run = Run::default();
-    let mut style = Style::default();
+    let mut style = Style {
+        has_bold: source.contains(['*', '_'])
+            && ui.fonts(|f| f.families().contains(&crate::fonts::strong())),
+        ..Default::default()
+    };
     let mut lists = Vec::new();
     let mut target = None;
     let mut table = Table::default();

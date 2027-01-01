@@ -1,0 +1,162 @@
+//! Desktop session inventory. Enumerate only provider-owned records. A peer
+//! addresses an entry already advertised by the host, never a path or raw CLI ID.
+use super::*;
+use sha2::{Digest, Sha256};
+use std::{
+    sync::{Mutex, RwLock},
+    time::SystemTime,
+};
+
+mod lineage;
+mod sources;
+#[cfg(test)]
+mod tests;
+
+pub const PREFIX: &str = "external-";
+
+#[derive(Default)]
+pub struct Inventory {
+    profile: Option<PathBuf>,
+    scan: Mutex<sources::Scanner>,
+    visible: RwLock<HashMap<String, Entry>>,
+}
+
+#[derive(Clone)]
+struct Entry {
+    lead: Lead,
+    name: String,
+    path: PathBuf,
+    modified: SystemTime,
+    started: Option<i64>,
+    exec: bool,
+    child: bool,
+}
+
+impl Entry {
+    fn new(agent: &str, sid: &str, cwd: PathBuf, path: &Path, name: &str) -> Option<Self> {
+        let key = format!("{:x}", Sha256::digest(format!("{agent}:{sid}")));
+        let mut name = label(name.trim());
+        if name.is_empty() {
+            let folder = cwd
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Session");
+            name = format!("{folder} · {}", sid.get(..6)?);
+        }
+        Some(Self {
+            lead: Lead {
+                tid: format!("local-{PREFIX}{}", &key[..32]),
+                agent: agent.into(),
+                sid: sid.into(),
+                cwd,
+            },
+            name,
+            path: path.to_owned(),
+            modified: path.metadata().ok()?.modified().ok()?,
+            started: None,
+            exec: false,
+            child: false,
+        })
+    }
+    fn current(&self) -> bool {
+        if !history::regular(&self.path, false)
+            || !self
+                .path
+                .ancestors()
+                .skip(1)
+                .all(|p| history::regular(p, true))
+        {
+            return false;
+        }
+        let l = &self.lead;
+        match l.agent.as_str() {
+            "codex" => history::metadata(&self.path, &l.sid).as_ref() == Some(&l.cwd),
+            "claude" => {
+                record::resolve("claude", &l.sid, &l.cwd, &record::CodexFiles::new()).as_ref()
+                    == Some(&self.path)
+            }
+            "koji" => koji::metadata(&self.path).is_ok_and(|(cwd, _)| cwd == l.cwd),
+            _ => false,
+        }
+    }
+}
+
+fn desktop_id(lead: &Lead) -> String {
+    lead.tid
+        .strip_prefix("local-")
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("linked:{}", lead.tid))
+}
+
+impl Inventory {
+    pub fn local() -> Self {
+        env::var_os("USERPROFILE")
+            .map(|p| Self::for_profile(p.into()))
+            .unwrap_or_default()
+    }
+    pub fn for_profile(profile: PathBuf) -> Self {
+        Self {
+            profile: Some(profile),
+            ..Default::default()
+        }
+    }
+
+    /// Build a snapshot off the I/O loop. Neither chat reads nor live
+    /// submission take the scanner mutex, even on a cold inventory.
+    pub fn append(&self, mut known: Vec<Lead>, rows: &mut Vec<Value>) -> Result<()> {
+        let Some(profile) = &self.profile else {
+            return super::append(known, rows, true);
+        };
+        let mut scan = self.scan.lock().unwrap();
+        let (mut entries, evidence) = scan.refresh(profile);
+        let mut bound: HashSet<_> = known
+            .iter()
+            .map(|l| (l.agent.clone(), l.sid.clone()))
+            .collect();
+        let mut visible = HashMap::new();
+        entries.sort_by_key(|e| std::cmp::Reverse(e.modified));
+        for e in &entries {
+            let lead = &e.lead;
+            if !bound.insert((lead.agent.clone(), lead.sid.clone())) {
+                continue;
+            }
+            let id = desktop_id(lead);
+            let state = if history::occupied(&lead.agent, &lead.sid) {
+                "External"
+            } else {
+                "Saved"
+            };
+            rows.push(
+                json!({"id":id,"name":e.name,"agent":lead.agent,"external":true,"state":state}),
+            );
+            visible.insert(id, e.clone());
+            known.push(lead.clone());
+        }
+        super::append_from(&known, rows, true, profile)?;
+        lineage::attach(&known, &entries, &evidence, rows);
+        for row in rows {
+            if let Some(e) = row["id"].as_str().and_then(|id| visible.get_mut(id)) {
+                e.child = row["parent"].is_string();
+            }
+        }
+        *self.visible.write().unwrap() = visible;
+        Ok(())
+    }
+    pub fn lookup(&self, id: &str) -> Option<Lead> {
+        self.visible.read().unwrap().get(id).map(|e| e.lead.clone())
+    }
+    pub fn resume(&self, id: &str) -> Result<(Lead, String)> {
+        let entry = self
+            .visible
+            .read()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .context("Refresh the session list")?;
+        ensure!(
+            !entry.child && entry.current(),
+            "Session changed. Refresh the list."
+        );
+        Ok((entry.lead, entry.name))
+    }
+}

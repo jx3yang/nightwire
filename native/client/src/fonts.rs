@@ -56,6 +56,9 @@ pub fn observe(ctx: &Context, text: &str) {
         ctx.data_mut(|d| *d.get_temp_mut_or_default::<u8>(Id::new("script coverage")) |= needs);
     }
 }
+pub fn strong() -> egui::FontFamily {
+    egui::FontFamily::Name("Nightwire Strong".into())
+}
 pub fn apply(ctx: &Context, current: &mut u8) -> bool {
     let requested =
         ctx.data(|d| d.get_temp::<u8>(Id::new("script coverage")).unwrap_or(0)) | 3 | *current;
@@ -84,6 +87,14 @@ pub fn apply(ctx: &Context, current: &mut u8) -> bool {
             }
         }
     }
+    static BOLD: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+    let mut family = defs.families[&egui::FontFamily::Proportional].clone();
+    if let Some(data) = BOLD.get_or_init(|| read(&folder.join("segoeuib.ttf"))) {
+        defs.font_data
+            .insert("segoe-bold".into(), FontData::from_static(data).into());
+        family.insert(0, "segoe-bold".into());
+    }
+    defs.families.insert(strong(), family);
     ctx.set_fonts(defs);
     true
 }

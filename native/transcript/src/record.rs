@@ -29,16 +29,19 @@ pub fn resolve(agent: &str, sid: &str, cwd: &Path, index: &CodexFiles) -> Option
     if paths.next().is_some() {
         return None;
     }
-    for line in BufReader::new(fs::File::open(&path).ok()?.take(2097152))
+    (claude_workspace(&path, sid)? == cwd).then_some(path)
+}
+
+pub(super) fn claude_workspace(path: &Path, sid: &str) -> Option<PathBuf> {
+    for line in BufReader::new(fs::File::open(path).ok()?.take(2097152))
         .lines()
         .take(64)
     {
         let v: Value = serde_json::from_str(&line.ok()?).ok()?;
         if let Some(raw) = v["cwd"].as_str() {
-            return (v["sessionId"] == sid
-                && v["isSidechain"] == false
-                && history::workspace(raw)? == cwd)
-                .then_some(path);
+            return (v["sessionId"] == sid && v["isSidechain"] == false)
+                .then(|| history::workspace(raw))
+                .flatten();
         }
     }
     None

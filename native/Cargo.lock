@@ -2057,6 +2057,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "percent-encoding",
  "reqwest",
  "serde_json",
  "sha2",
@@ -2085,7 +2086,9 @@ dependencies = [
  "memchr",
  "rusqlite",
  "serde_json",
+ "sha2",
  "tempfile",
+ "time",
  "windows-sys 0.61.2",
 ]
 

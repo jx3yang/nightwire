@@ -1,9 +1,10 @@
 use super::*;
+use nightwire_mesh::documents::{browser_target, local, route};
 use regex::Regex;
 use rusqlite::params;
 use std::{
     os::windows::{ffi::OsStrExt, fs::MetadataExt},
-    path::{Component, Path, Prefix},
+    path::Path,
     sync::LazyLock,
 };
 
@@ -17,28 +18,6 @@ pub fn extension(path: &Path) -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase()
-}
-fn local(path: &Path) -> bool {
-    path.is_absolute()
-        && matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
-        && path.components().skip(1).all(|p| match p {
-            Component::Normal(name) => {
-                let s = name.to_string_lossy();
-                !s.ends_with([' ', '.'])
-                    && !s.contains([':', '*', '?', '"', '<', '>', '|'])
-                    && !s.chars().any(char::is_control)
-                    && !matches!(
-                        s.split('.')
-                            .next()
-                            .unwrap_or("")
-                            .to_ascii_uppercase()
-                            .as_str(),
-                        "CON" | "AUX" | "PRN" | "NUL" | "CONIN$" | "CONOUT$"
-                    )
-            }
-            Component::RootDir => true,
-            _ => false,
-        })
 }
 pub fn regular(path: &Path, dir: bool) -> bool {
     local(path)
@@ -87,24 +66,6 @@ fn allowed_in(root: &Path, path: &Path, folder: bool, home: &Path) -> bool {
         && (among(&ext, MEDIA) || among(&ext, DOCS) || among(&ext, "html htm txt md zip"))
 }
 // Split URL syntax before decoding so %23 remains a literal filename character.
-// Escape Markdown delimiters without changing query separators or existing escapes.
-fn route(value: &str) -> String {
-    let raw = value.trim().trim_end_matches('>');
-    let Some(i) = raw.find(['?', '#']) else {
-        return String::new();
-    };
-    const ESCAPE: &percent_encoding::AsciiSet = &percent_encoding::CONTROLS
-        .add(b' ')
-        .add(b'(')
-        .add(b')')
-        .add(b'<')
-        .add(b'>')
-        .add(b'"')
-        .add(b'\\')
-        .add(b'`');
-    percent_encoding::utf8_percent_encode(&raw[i..], ESCAPE).to_string()
-}
-
 fn resolve(root: &Path, value: &str) -> Option<PathBuf> {
     let raw = value.trim().trim_matches(['<', '>']);
     let raw = raw
@@ -321,39 +282,6 @@ fn with_shell_item(
     };
     ensure!(result >= 0, "Explorer selection failed ({result:#x})");
     Ok(())
-}
-
-fn browser_target(path: &Path, suffix: &str) -> Result<(Vec<u16>, Vec<u16>)> {
-    use windows_sys::Win32::UI::Shell::{
-        ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, AssocQueryStringW,
-    };
-    ensure!(
-        among(&extension(path), "html htm")
-            && suffix.starts_with(['?', '#'])
-            && route(suffix) == suffix
-    );
-    let file =
-        reqwest::Url::from_file_path(path).map_err(|_| anyhow::anyhow!("Invalid HTML path"))?;
-    let args = format!("\"{file}{suffix}\"")
-        .encode_utf16()
-        .chain([0])
-        .collect();
-    let mut exe = vec![0u16; 32768];
-    let mut size = exe.len() as u32;
-    // Windows drops query strings when opening a document by path. Give the
-    // browser the complete file URI as one quoted argument instead.
-    let hr = unsafe {
-        AssocQueryStringW(
-            ASSOCF_IS_PROTOCOL,
-            ASSOCSTR_EXECUTABLE,
-            windows_sys::w!("https"),
-            std::ptr::null(),
-            exe.as_mut_ptr(),
-            &mut size,
-        )
-    };
-    ensure!(hr == 0 && size > 1);
-    Ok((exe, args))
 }
 
 fn launch(path: &Path, action: &str) -> Result<()> {

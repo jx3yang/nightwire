@@ -63,6 +63,9 @@ pub enum Event {
     Steered(Receipt),
     /// Definitely unsent or rejected input. Ambiguous delivery must never be replayed.
     SteerFailed(String),
+    /// A caller that retains its own draft needs the exact receipt identity,
+    /// even when two simultaneous follow-ups have identical text.
+    SteerRejected(i64),
     FiveHourLimit(u64),
     Answer(String),
     Stopped,
@@ -123,7 +126,7 @@ impl Receipt {
         images: Vec<PathBuf>,
     ) -> Event {
         if msg.get("error").is_some() {
-            return rejected(prompt, images);
+            return reject_followup(prompt, images, self.message);
         }
         if msg["result"]["turnId"] != turn {
             return Event::Commentary(
@@ -492,6 +495,15 @@ impl Request {
     }
 }
 
+fn reject_followup(prompt: String, images: Vec<PathBuf>, message: Option<i64>) -> Event {
+    // Desktop attachments have durable originals. Let their owner mark the
+    // matching input as undelivered, without replaying it as a new turn.
+    if let Some(id) = message.filter(|m| *m < 0) {
+        return Event::SteerRejected(id);
+    }
+    rejected(prompt, images)
+}
+
 fn rejected(prompt: String, images: Vec<PathBuf>) -> Event {
     // A binary-only upload can have temporary paths even without an image.
     let temporary = prompt
@@ -683,7 +695,9 @@ async fn converse(
             _=events.closed()=>return Ok(Event::Stopped),
             command=next_command=>match command{
                 Some(Command::Steer(reply,mid))=>{
-                    if let Some(q)=questions.as_mut(){
+                    // A desktop steer may already be in flight when a question
+                    // opens. Only a deliberate answer may fill that field.
+                    if let Some(q)=questions.as_mut().filter(|_|mid.is_none_or(|m|m>=0)){
                         let field=q.remaining.pop_front().ok_or(PROTOCOL)?;
                         q.answers[field["id"].as_str().ok_or(PROTOCOL)?]=json!({"answers":[reply]});
                         if q.remaining.is_empty(){
@@ -840,8 +854,8 @@ async fn converse(
                     Command::Stop => {}
                 }
             }
-            for (s, paths, _) in queued {
-                emit(rejected(s, paths))?;
+            for (s, paths, mid) in queued {
+                emit(reject_followup(s, paths, mid))?;
             }
             return match p["turn"]["status"].as_str() {
                 Some("completed") => Ok(Event::Answer(if answer.is_empty() {

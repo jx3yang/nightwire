@@ -191,7 +191,15 @@ impl Scope {
                 Ok(STANDARD.decode(data)?)
             }
             Source::Stored(key) if self.local() => wire::read(&wire::folder()?, key),
-            Source::Transcript(mid, index) if self.local() && !self.native => {
+            Source::Transcript(mid, index)
+                if self.local()
+                    && (!self.native
+                        || (nightwire_transcript::compatible::desktop::external(
+                            &self.session,
+                        ) && nightwire_transcript::compatible::desktop::has_entry(
+                            &self.session,
+                        ))) =>
+            {
                 nightwire_transcript::compatible::picture(
                     &config::root()?.with_file_name("sessions.sqlite"),
                     &self.session,

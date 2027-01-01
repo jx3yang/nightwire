@@ -1,5 +1,6 @@
 //! Authenticated loopback RPC. The remote TLS endpoint is Tailscale Serve.
 pub mod config;
+pub mod documents;
 pub mod pictures;
 
 use anyhow::{Result, ensure};
@@ -30,7 +31,10 @@ const RESPONSE_LIMIT: usize = 8 * REQUEST_LIMIT;
 pub const PICTURE_LIMIT: usize = 64 * REQUEST_LIMIT;
 
 fn pictures_op(body: &Value) -> bool {
-    matches!(body["op"].as_str(), Some("send_images" | "picture"))
+    matches!(
+        body["op"].as_str(),
+        Some("send_images" | "steer_images" | "picture")
+    )
 }
 
 pub fn validate_secret(secret: &str) -> Result<()> {

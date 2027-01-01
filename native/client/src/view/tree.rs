@@ -358,6 +358,7 @@ pub(super) fn short_state(status: &str) -> &str {
         "Working" | "Running" => "Working",
         "Completed" | "Done" | "Complete" | "Succeeded" => "Done",
         "Subagent" => "Subagent",
+        "External" => "Open elsewhere",
         "Idle" | "Ready" | "" => "Ready",
         s => s,
     }

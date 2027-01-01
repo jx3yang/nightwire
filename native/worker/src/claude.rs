@@ -286,7 +286,8 @@ async fn stream(pipe: &mut Pipe, mut current: Option<String>) -> Result<()> {
                     _=>return pipe.emit(Event::Stopped),
                 };
                 if answer.is_some(){
-                    if images.is_empty(){pipe.emit(Event::SteerFailed(prompt))?}
+                    if let Some(id)=message.filter(|m|*m<0){pipe.emit(Event::SteerRejected(id))?}
+                    else if images.is_empty(){pipe.emit(Event::SteerFailed(prompt))?}
                     else{pipe.emit(Event::Commentary("Claude finished before the files arrived. Please resend.".into()))?}
                     continue
                 }

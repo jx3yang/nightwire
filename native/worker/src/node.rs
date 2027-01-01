@@ -3,12 +3,14 @@
 use super::*;
 use nightwire_mesh::config;
 use nightwire_mesh::pictures;
+use nightwire_transcript::discovery::{Inventory, PREFIX};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::io::IsTerminal;
 
 mod dispatch;
 pub(crate) mod lineage;
 pub(crate) mod linked;
+mod steering;
 const ADDR: &str = "127.0.0.1:8420";
 
 pub fn attach(app: &Arc<App>) {
@@ -94,6 +96,7 @@ pub async fn cli(args: &[&str]) -> Result<()> {
                 env::current_dir()?,
                 full,
             )?;
+            host.inventory = Inventory::local();
             if args.contains(&"--linked") {
                 host.linked = Some(linked::Linked::open().await?);
             }
@@ -117,10 +120,13 @@ pub async fn cli(args: &[&str]) -> Result<()> {
 }
 
 struct Turn {
+    steer: Option<String>,
+    question: Option<steering::Question>,
     input: UnboundedSender<Command>,
     progress: Option<(std::time::Instant, String)>,
 }
 pub(crate) struct Node {
+    inventory: Inventory,
     linked: Option<linked::Linked>,
     cwd: PathBuf,
     full: bool,
@@ -159,6 +165,9 @@ impl Node {
     fn open(db: Connection, cwd: PathBuf, full: bool) -> Result<Self> {
         db.execute_batch("CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,agent TEXT,cwd TEXT,sid TEXT,name TEXT,prompt TEXT,answer TEXT,state TEXT,updated INTEGER);
             CREATE TABLE IF NOT EXISTS sent(key TEXT PRIMARY KEY,id TEXT);
+            CREATE TABLE IF NOT EXISTS desktop_followups(seq INTEGER PRIMARY KEY,id TEXT NOT NULL,key TEXT UNIQUE,prompt TEXT,state TEXT);
+            CREATE INDEX IF NOT EXISTS desktop_receipts ON desktop_followups(id,seq);
+            UPDATE desktop_followups SET state='unconfirmed' WHERE state='sending';
             CREATE TABLE IF NOT EXISTS preferences(id TEXT PRIMARY KEY,model TEXT,effort TEXT);
             CREATE TABLE IF NOT EXISTS desktop_history(seq INTEGER PRIMARY KEY,id TEXT NOT NULL,prompt TEXT,answer TEXT,created INTEGER,updated INTEGER);
             CREATE INDEX IF NOT EXISTS desktop_by_session ON desktop_history(id,seq);
@@ -172,24 +181,13 @@ impl Node {
             END;
             UPDATE sessions SET state='Interrupted' WHERE state='Running';")?;
         Ok(Self {
+            inventory: Inventory::default(),
             linked: None,
             cwd,
             full,
             db: Mutex::new(db),
             turns: Mutex::new(HashMap::new()),
         })
-    }
-    fn progress(&self, id: &str, reply: &mut Value) {
-        if reply["owned"] == true
-            && let Some((at, action)) = self
-                .turns
-                .lock()
-                .unwrap()
-                .get(id)
-                .and_then(|t| t.progress.as_ref())
-        {
-            reply["progress"] = json!({"text":action,"age":at.elapsed().as_secs()});
-        }
     }
     async fn handle(self: &Arc<Self>, v: Value) -> Result<Value> {
         let op = field(&v, "op")?;
@@ -260,17 +258,20 @@ impl Node {
                         page["state"] = binding.state.clone().into();
                         dispatch::decorate(&self.db.lock().unwrap(), &binding, &mut page)?;
                         page["source"] = "provider".into();
-                        if timeline {
-                            self.progress(&binding.key, &mut page);
-                        }
+                        self.progress(&binding.key, &mut page)?;
                         return Ok(page);
                     }
                     ensure!(!provider_page, "History unavailable");
                 }
                 let page = linked.read(id, dispatch::cursor(before)?.0).await?;
-                return self.merge(&linked.store, id, page, before);
+                let mut page = self.merge(&linked.store, id, page, before)?;
+                self.progress(&dispatch::binding(&linked.store, id)?.key, &mut page)?;
+                return Ok(page);
             }
-            ensure!(matches!(op, "send" | "send_images" | "stop"));
+            ensure!(matches!(
+                op,
+                "send" | "send_images" | "steer" | "steer_images" | "answer" | "stop"
+            ));
             dispatch::check(linked, id).await?;
             Some((&linked.store, id))
         } else {
@@ -286,7 +287,7 @@ impl Node {
             }
             let provider_page =
                 before.is_some_and(|c| c.starts_with("item:") || c.starts_with("line:"));
-            if timeline && (before.is_none() || provider_page) {
+            if (timeline || id.starts_with(PREFIX)) && (before.is_none() || provider_page) {
                 let node = self.clone();
                 let local = id.to_owned();
                 let cursor = before.map(str::to_owned);
@@ -295,24 +296,24 @@ impl Node {
                 })
                 .await?;
                 if let Ok(mut page) = result {
-                    self.progress(id, &mut page);
+                    self.progress(id, &mut page)?;
                     return Ok(page);
                 }
                 ensure!(!provider_page, "History unavailable");
             }
+            let saved = self.inventory.lookup(id);
+            let cwd = saved.as_ref().map_or(&self.cwd, |l| &l.cwd);
             let mut page = dispatch::page(
                 &self.db.lock().unwrap(),
                 id,
-                self.cwd.to_str().context("Workspace path unavailable")?,
+                cwd.to_str().context("Workspace path unavailable")?,
                 before,
             )?;
-            if timeline {
-                self.progress(id, &mut page);
-            }
+            self.progress(id, &mut page)?;
             return Ok(page);
         }
-        let profiles = commands::catalog::profiles().await;
         if op == "list" {
+            let profiles = commands::catalog::profiles().await;
             let mut linked = vec![];
             if let Some(l) = &self.linked {
                 linked = l.list().await?;
@@ -322,8 +323,18 @@ impl Node {
             return tokio::task::spawn_blocking(move || node.list(linked, profiles.menu.clone()))
                 .await?;
         }
-        ensure!(matches!(op, "send" | "send_images" | "stop"));
-        if op == "send_images" {
+        ensure!(matches!(
+            op,
+            "send" | "send_images" | "steer" | "steer_images" | "answer" | "stop"
+        ));
+        // Live input and Stop are independent of model discovery. A slow
+        // catalog refresh must not stall control of an existing process.
+        let profiles = if matches!(op, "send" | "send_images") {
+            Some(commands::catalog::profiles().await)
+        } else {
+            None
+        };
+        if matches!(op, "send_images" | "steer_images") {
             let dir = self.picture_dir()?;
             let (body, images) = tokio::task::spawn_blocking(move || {
                 let mut body = v;
@@ -331,9 +342,9 @@ impl Node {
                 Ok::<_, anyhow::Error>((body, files))
             })
             .await??;
-            return self.mutate(&body, link, &profiles, images);
+            return self.mutate(&body, link, profiles.as_deref(), images);
         }
-        self.mutate(&v, link, &profiles, vec![])
+        self.mutate(&v, link, profiles.as_deref(), vec![])
     }
     fn list(&self, linked: Vec<Value>, menu: Value) -> Result<Value> {
         let cwd = self.cwd.to_str().context("Workspace path unavailable")?;
@@ -341,7 +352,7 @@ impl Node {
         {
             let db = self.db.lock().unwrap();
             let mut q = db.prepare(
-                "SELECT id,name,agent,state,model,effort FROM sessions LEFT JOIN preferences USING(id) WHERE cwd=? AND id NOT LIKE 'linked:%' ORDER BY updated DESC",
+                "SELECT id,name,agent,state,model,effort FROM sessions LEFT JOIN preferences USING(id) WHERE cwd=? AND id NOT LIKE 'linked:%' AND id NOT LIKE 'external-%' ORDER BY updated DESC",
             )?;
             for row in q.query_map([cwd],|r|Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"agent":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?,"model":r.get::<_,Option<String>>(4)?,"effort":r.get::<_,Option<String>>(5)?})))?{sessions.push(row?);}
         }
@@ -360,19 +371,31 @@ impl Node {
                 )
             })
             .count();
-        Ok(json!({"sessions":sessions,"health":health(active),"catalog":menu,"pictures":1}))
+        Ok(
+            json!({"sessions":sessions,"health":health(active),"catalog":menu,"pictures":1,"discovery":1}),
+        )
     }
     fn mutate(
         self: &Arc<Self>,
         v: &Value,
         link: Option<(&Store, &str)>,
-        profiles: &commands::catalog::Profiles,
+        profiles: Option<&commands::catalog::Profiles>,
         images: Vec<PathBuf>,
     ) -> Result<Value> {
         let external = field(v, "id")?;
         let op = field(v, "op")?;
         let binding = link.map(|(s, id)| dispatch::binding(s, id)).transpose()?;
         let target = binding.as_ref().map_or(external, |b| b.key.as_str());
+        // Resolve independently of the request body. A client cannot choose
+        // another cwd, provider, saved ID or access mode by editing its row.
+        let outside = if op == "send" && external.starts_with(PREFIX) {
+            let Ok(found) = self.inventory.resume(external) else {
+                return Ok(json!({"status":"session unavailable"}));
+            };
+            Some(found)
+        } else {
+            None
+        };
         let mut db = self.db.lock().unwrap();
         let cwd = self.cwd.to_str().context("Workspace path unavailable")?;
         let new = target.strip_prefix("new:");
@@ -397,12 +420,25 @@ impl Node {
                 .turns
                 .lock()
                 .unwrap()
-                .get(target)
-                .is_some_and(|turn| turn.input.send(Command::Stop).is_ok());
+                .get_mut(target)
+                .filter(|turn| {
+                    v.get("target_turn").is_none()
+                        || (turn.steer.is_some()
+                            && turn.steer.as_deref() == v["target_turn"].as_str())
+                })
+                .is_some_and(|turn| {
+                    turn.steer = None;
+                    turn.question = None;
+                    turn.input.send(Command::Stop).is_ok()
+                });
             return Ok(json!({"status":if stopped{"stopping"}else{"idle"}}));
         }
         let prompt = field(v, "prompt")?;
         ensure!(!prompt.trim().is_empty() && !prompt.contains('\0'));
+        if matches!(op, "steer" | "answer") {
+            return self.steer(tx, v, target, images);
+        }
+        ensure!(v.get("steer").is_none());
         let mut resumed = None;
         let (id, agent, sid) = if let (Some(b), Some((s, tid))) = (&binding, link) {
             if b.busy || s.pending(tid)? > 0 {
@@ -423,6 +459,21 @@ impl Node {
             )?;
             resumed = Some(req);
             (target.to_owned(), b.agent.clone(), b.sid.clone())
+        } else if let Some((lead, name)) = &outside {
+            tx.execute(
+                "INSERT OR IGNORE INTO sessions(id,agent,cwd,sid,name) VALUES(?,?,?,?,?)",
+                params![external, lead.agent, lead.cwd.to_str(), lead.sid, name],
+            )?;
+            ensure!(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND agent=? AND cwd=? AND sid=?)",
+                params![external, lead.agent, lead.cwd.to_str(), lead.sid],
+                |r| r.get::<_, bool>(0)
+            )?);
+            (
+                external.to_string(),
+                lead.agent.clone(),
+                Some(lead.sid.clone()),
+            )
         } else if let Some(agent) = new {
             let id = config::random()?[..32].to_owned();
             let title = pictures::unpack(prompt).map_or(prompt, |(title, _)| title);
@@ -467,7 +518,9 @@ impl Node {
                     .map(|r| (r.model.clone(), r.effort.clone()))
             })
             .unwrap_or_default();
-        let (model, effort) = profiles.resolve(&agent, v, saved)?;
+        let (model, effort) = profiles
+            .context("Missing session profiles")?
+            .resolve(&agent, v, saved)?;
         tx.execute(
             "INSERT OR REPLACE INTO preferences VALUES(?,?,?)",
             params![id, model, effort],
@@ -478,6 +531,7 @@ impl Node {
             id.clone()
         };
         tx.execute("INSERT INTO sent VALUES(?,?)", params![key, response_id])?;
+        tx.execute("DELETE FROM desktop_followups WHERE id=?", [&id])?;
         tx.execute("INSERT INTO desktop_history(id,prompt,answer,created,updated) VALUES(?,?,'',unixepoch(),unixepoch())",params![id,prompt])?;
         tx.execute(
             "UPDATE sessions SET state='Running',prompt=?,answer='',updated=unixepoch() WHERE id=?",
@@ -485,7 +539,7 @@ impl Node {
         )?;
         tx.commit()?;
         let mut req = resumed.unwrap_or_else(|| nightwire_agent::Request {
-            cwd: self.cwd.clone(),
+            cwd: outside.map_or_else(|| self.cwd.clone(), |(lead, _)| lead.cwd),
             session: sid,
             prompt: prompt.into(),
             images: vec![],
@@ -501,15 +555,18 @@ impl Node {
         req.model = model;
         req.effort = effort;
         let (input, rx) = mpsc::unbounded_channel();
+        let steer = matches!(agent.as_str(), "codex" | "claude").then(|| key.to_owned());
         turns.insert(
             id.clone(),
             Turn {
+                steer: steer.clone(),
+                question: None,
                 input,
                 progress: None,
             },
         );
         tokio::spawn(self.clone().run(id.clone(), agent, req, rx));
-        Ok(json!({"status":"accepted","id":response_id}))
+        Ok(json!({"status":"accepted","id":response_id,"steer":steer}))
     }
     async fn run(
         self: Arc<Self>,
@@ -519,6 +576,7 @@ impl Node {
         rx: mpsc::UnboundedReceiver<Command>,
     ) {
         let (tx, mut events) = mpsc::unbounded_channel();
+        let codex = agent == "codex";
         #[cfg(not(test))]
         let task = tokio::spawn(async move { workflow::run(&agent, req, rx, tx).await });
         #[cfg(test)]
@@ -542,6 +600,18 @@ impl Node {
         while let Some(event) = events.recv().await {
             let db = self.db.lock().unwrap();
             let saved = match event {
+                Event::Steered(r) => {
+                    if steering::receipt(&db, &id, &r).is_err() {
+                        log_event("Desktop receipt unavailable");
+                    }
+                    continue;
+                }
+                Event::SteerRejected(mid) => {
+                    if steering::rejected(&db, &id, mid).is_err() {
+                        log_event("Desktop rejection unavailable");
+                    }
+                    continue;
+                }
                 Event::Progress(label) => {
                     // The public stream has action labels only, never tool input or draft tokens.
                     if let Some(turn) = self.turns.lock().unwrap().get_mut(&id) {
@@ -568,6 +638,14 @@ impl Node {
                     state = "Stopped";
                     continue;
                 }
+                Event::Choice(text, options, answer) if codex => {
+                    self.ask(&id, text, options, Some(answer));
+                    continue;
+                }
+                Event::Question(text) if codex => {
+                    self.ask(&id, text, vec![], None);
+                    continue;
+                }
                 Event::Choice(..) | Event::Question(_) => {
                     answer = "Interactive decision required. Continue locally.".into();
                     if let Some(sender) = self.turns.lock().unwrap().get(&id) {
@@ -588,6 +666,15 @@ impl Node {
         self.turns.lock().unwrap().remove(&id);
         if db
             .execute(
+                "UPDATE desktop_followups SET state='unconfirmed' WHERE id=? AND state='sending'",
+                [&id],
+            )
+            .is_err()
+        {
+            log_event("Desktop receipt unavailable");
+        }
+        if db
+            .execute(
                 "UPDATE sessions SET state=?,answer=?,updated=unixepoch() WHERE id=?",
                 params![state, answer, id],
             )
@@ -601,6 +688,73 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn external_resume_keeps_provider_id_and_working_folder_without_duplicate_rows()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cwd = dir.path().join("original");
+        let root = dir.path().join(".codex/sessions/2026/01/01");
+        fs::create_dir_all(&cwd)?;
+        fs::create_dir_all(&root)?;
+        let sid = "10000000-0000-4000-8000-000000000003";
+        let path = root.join(format!("rollout-{sid}.jsonl"));
+        fs::write(
+            &path,
+            format!(
+                "{}\n{}\n",
+                json!({"type":"session_meta","payload":{"cwd":cwd,"id":sid,"source":"cli"}}),
+                json!({"type":"event_msg","payload":{"type":"user_message","message":"Outside chat"}})
+            ),
+        )?;
+        let mut host = Node::open(Connection::open_in_memory()?, dir.path().into(), false)?;
+        host.inventory = Inventory::for_profile(dir.path().into());
+        let node = Arc::new(host);
+        let list = node.handle(json!({"op":"list"})).await?;
+        let external = list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["external"] == true)
+            .unwrap();
+        assert_eq!(external["name"], "Outside chat");
+        let id = field(external, "id")?;
+        let mut send = json!({"op":"send","id":id,"request_id":"a".repeat(32),"cwd":"C:/wrong","agent":"claude","prompt":"continue"});
+        let reply = node.handle(send.clone()).await?;
+        assert_eq!(reply["id"], id);
+        assert_eq!(reply["status"], "accepted");
+        assert!(reply["steer"].is_string());
+        assert_eq!(node.handle(send.clone()).await?["status"], "duplicate");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !node.turns.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        let data: (String, String, String) = node.db.lock().unwrap().query_row(
+            "SELECT sid,cwd,agent FROM sessions WHERE id=?",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!(
+            data,
+            (sid.into(), cwd.to_str().unwrap().into(), "codex".into())
+        );
+        let again = node.handle(json!({"op":"list"})).await?;
+        assert_eq!(
+            again["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|s| s["id"] == id)
+                .count(),
+            1
+        );
+        fs::write(&path, b"changed")?;
+        send["request_id"] = "b".repeat(32).into();
+        assert_eq!(node.handle(send).await?["status"], "session unavailable");
+        assert!(node.turns.lock().unwrap().is_empty());
+        Ok(())
+    }
     #[tokio::test]
     async fn image_send_reaches_each_provider_once_and_preserves_the_original() -> Result<()> {
         use base64::{Engine, engine::general_purpose::STANDARD};

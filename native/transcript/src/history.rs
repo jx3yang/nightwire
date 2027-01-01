@@ -45,7 +45,9 @@ pub fn regular(path: &Path, directory: bool) -> bool {
     }
 }
 
-pub fn workspace(raw: &str) -> Option<PathBuf> {
+// Historical launch receipts can outlive a temporary working directory.
+// This check only validates syntax. Never launch an agent from it.
+fn recorded_path(raw: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     let raw = raw.strip_prefix(r"\\?\").unwrap_or(raw);
     let path = Path::new(raw);
@@ -63,6 +65,11 @@ pub fn workspace(raw: &str) -> Option<PathBuf> {
             return None;
         }
     }
+    Some(path.to_owned())
+}
+
+pub fn workspace(raw: &str) -> Option<PathBuf> {
+    let path = recorded_path(raw)?;
     if !path
         .ancestors()
         .skip(1)
@@ -70,14 +77,19 @@ pub fn workspace(raw: &str) -> Option<PathBuf> {
         .into_iter()
         .rev()
         .all(|p| regular(p, true))
-        || !regular(path, true)
+        || !regular(&path, true)
     {
         return None;
     }
-    Some(path.to_owned())
+    Some(path)
 }
 
 pub fn metadata(path: &Path, sid: &str) -> Option<PathBuf> {
+    let (_, event) = header(path, sid)?;
+    workspace(event["payload"]["cwd"].as_str()?)
+}
+
+pub(super) fn header(path: &Path, sid: &str) -> Option<(PathBuf, Value)> {
     let mut buf = Vec::new();
     let mut file = BufReader::new(File::open(path).ok()?.take(1024 * 1024));
     if file.read_until(b'\n', &mut buf).ok()? >= 1024 * 1024 {
@@ -88,7 +100,7 @@ pub fn metadata(path: &Path, sid: &str) -> Option<PathBuf> {
     if event["type"] != "session_meta" || meta["id"] != sid || meta["source"].is_object() {
         return None;
     }
-    workspace(meta["cwd"].as_str()?)
+    Some((recorded_path(meta["cwd"].as_str()?)?, event))
 }
 
 pub fn locate(sid: &str) -> Result<PathBuf> {
@@ -219,7 +231,10 @@ fn locked(path: &Path) -> bool {
 }
 
 pub fn files() -> Result<Vec<(std::time::SystemTime, String, PathBuf)>> {
-    let mut dirs = vec![home()?.join("sessions")];
+    files_in(&home()?)
+}
+pub(super) fn files_in(root: &Path) -> Result<Vec<(std::time::SystemTime, String, PathBuf)>> {
+    let mut dirs = vec![root.join("sessions")];
     for length in [4, 2, 2] {
         let mut next = vec![];
         for dir in dirs {

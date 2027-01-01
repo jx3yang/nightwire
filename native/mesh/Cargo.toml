@@ -12,11 +12,12 @@ getrandom = "0.3"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json"] }
 serde_json = "1"
 subtle = "2.6"
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_UI_Shell"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros"] }

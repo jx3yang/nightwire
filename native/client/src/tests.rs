@@ -5,6 +5,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 mod pictures;
 #[path = "snapshots.rs"]
 mod snapshots;
+mod steering;
 
 pub(super) fn fixture() -> (super::State, UnboundedReceiver<Job>) {
     let (jobs, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -382,6 +383,9 @@ fn the_next_draft_survives_both_slow_creation_and_failed_delivery() {
     assert!(s.draft().text.is_empty());
     s.select("new-thread");
     assert_eq!(s.draft().text, "Second");
+    // Koji accepts the next draft only once the original turn is done.
+    s.history
+        .update(&json!({"state":"Done","messages":[]}), "koji", false);
     while rx.try_recv().is_ok() {}
     s.write(false);
     let send = rx.try_recv().unwrap();

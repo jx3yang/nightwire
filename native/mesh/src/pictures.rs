@@ -128,7 +128,12 @@ pub fn prepare(dir: &Path, body: &mut Value, legacy: bool) -> Result<Vec<PathBuf
     )
     .into();
     body.as_object_mut().unwrap().remove("images");
-    body["op"] = "send".into();
+    body["op"] = if body["op"] == "steer_images" {
+        "steer"
+    } else {
+        "send"
+    }
+    .into();
     Ok(paths)
 }
 

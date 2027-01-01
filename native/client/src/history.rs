@@ -130,6 +130,21 @@ fn latest_action(v: &Value, page: &[Message]) -> Option<String> {
     }
 }
 
+#[derive(serde::Deserialize)]
+pub struct Question {
+    pub key: String,
+    pub text: String,
+    pub options: Vec<String>,
+    #[serde(skip)]
+    pub open: bool,
+    #[serde(skip)]
+    pub answer: String,
+    #[serde(skip)]
+    pub sending: bool,
+    #[serde(skip)]
+    pub uncertain: bool,
+}
+
 #[derive(Default)]
 pub struct History {
     pub workspace: Option<std::path::PathBuf>,
@@ -144,6 +159,9 @@ pub struct History {
     pub before: Option<String>,
     pub loaded: bool,
     pub owned: bool,
+    pub steer: Option<String>,
+    pub question: Option<Question>,
+    pub followup: Option<&'static str>,
     pub state: String,
     pub source: String,
     pub prepended: usize,
@@ -212,9 +230,22 @@ impl History {
         previews.reverse();
         self.previews = previews;
     }
-    pub fn acknowledge(&mut self, text: &str, key: &str, uploads: Vec<crate::pictures::Upload>) {
-        let mut msg = Message::outgoing(text.into(), key, "Sent");
+    pub fn acknowledge(
+        &mut self,
+        text: &str,
+        key: &str,
+        uploads: Vec<crate::pictures::Upload>,
+        token: Option<&str>,
+        steering: bool,
+    ) {
+        let mut msg = Message::outgoing(
+            text.into(),
+            key,
+            if steering { "Steering…" } else { "Sent" },
+        );
         msg.uploads = uploads;
+        self.steer = token.map(str::to_owned);
+        self.followup = steering.then_some("Follow-up sent to host   ·   Awaiting agent receipt");
         self.messages.push(msg);
         self.jump = true;
         self.state = "Running".into();
@@ -257,6 +288,35 @@ impl History {
             return;
         }
         self.owned = v["owned"].as_bool().unwrap_or(false);
+        self.steer = v["steer"]
+            .as_str()
+            .filter(|_| self.owned)
+            .map(str::to_owned);
+        let key = v["question"]["key"]
+            .as_str()
+            .filter(|_| self.steer.is_some());
+        if self.question.as_ref().map(|q| q.key.as_str()) != key {
+            self.question = key.and_then(|_| serde_json::from_value(v["question"].clone()).ok());
+        }
+        let receipts = v["followups"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let priority = receipts
+            .iter()
+            .find(|r| matches!(field(r, "state"), "rejected" | "unconfirmed"))
+            .or_else(|| receipts.first());
+        self.followup = priority.and_then(|r| match field(r, "state") {
+            "sending" => Some("Follow-up sent to host   ·   Awaiting agent receipt"),
+            "accepted" if self.owned && agent.eq_ignore_ascii_case("claude") => {
+                Some("Follow-up written to Claude   ·   Awaiting transcript")
+            }
+            "accepted" if self.owned => Some("Follow-up accepted   ·   Awaiting transcript"),
+            "recorded" if self.owned => Some("Follow-up recorded in this turn"),
+            "rejected" => Some("Follow-up not delivered   ·   Copy it from the chat to resend"),
+            "unconfirmed" => Some("Follow-up delivery unconfirmed   ·   Check before resending"),
+            _ => None,
+        });
         self.state = field(v, "state").into();
         self.action = latest_action(v, &page);
         self.action_time = if let Some(age) = v["progress"]["age"].as_u64() {
@@ -284,15 +344,21 @@ impl History {
         self.source = field(v, "source").into();
         // A transcript can lag the acknowledgement while the CLI starts up.
         // Keep the local echo until this specific prompt reaches the provider.
-        let echo = if self
+        let tail = self
             .messages
-            .last()
-            .is_some_and(|m| m.key.starts_with("sending:"))
-        {
-            self.messages.pop()
-        } else {
-            None
-        };
+            .iter()
+            .rposition(|m| !m.key.starts_with("sending:"))
+            .map_or(0, |i| i + 1);
+        let mut echoes = self.messages.split_off(tail);
+        for receipt in receipts.iter().rev() {
+            if receipt["draft"].is_object()
+                && let Some(draft) = Message::parse(&receipt["draft"], 0)
+                && draft.key.starts_with("sending:")
+                && !echoes.iter().any(|m| m.key == draft.key)
+            {
+                echoes.push(draft);
+            }
+        }
         // Refresh just the overlapping tail. Older pages and measured heights survive polls.
         let cut = start.unwrap_or(0);
         if cut == 0 {
@@ -309,22 +375,44 @@ impl History {
             }
         }
         let old_last = self.messages.last().map(|m| m.key.as_str());
-        let first_new = old_last
+        let mut first_new = old_last
             .and_then(|key| page.iter().rposition(|m| m.key == key))
             .map_or(0, |n| n + 1);
-        let pending = echo.filter(|m| {
+        echoes.retain_mut(|m| {
+            let key = m.key.trim_start_matches("sending:");
+            let receipt = receipts.iter().find(|r| r["key"] == key);
+            if receipt.is_some_and(|r| r["state"] == "rejected") {
+                m.stamp = "Not delivered".into();
+                return true;
+            }
+            // Consume each observed user row once. Two identical follow-ups
+            // can arrive before the reader sees the first provider entry.
+            if let Some(pos) = page[first_new..].iter().position(|row| {
+                row.role == "You"
+                    && (row.text.trim() == m.text.trim()
+                        || (!m.uploads.is_empty()
+                            && row.pictures.len() == m.uploads.len()
+                            && row.text.starts_with(m.text.trim())))
+            }) {
+                first_new += pos + 1;
+                return false;
+            }
+            if let Some(r) = receipt {
+                m.stamp = match field(r, "state") {
+                    "recorded" => "Recorded",
+                    "accepted" if agent.eq_ignore_ascii_case("claude") => "Written to Claude",
+                    "accepted" => "Accepted",
+                    "unconfirmed" => "Delivery unconfirmed",
+                    _ => "Steering…",
+                }
+                .into();
+                return true;
+            }
             self.owned
-                && !page[first_new..].iter().any(|row| {
-                    row.role == "You"
-                        && (row.text.trim() == m.text.trim()
-                            || (!m.uploads.is_empty()
-                                && row.pictures.len() == m.uploads.len()
-                                && row.text.starts_with(m.text.trim())))
-                })
         });
         self.messages.truncate(cut);
         self.messages.extend(page);
-        self.messages.extend(pending);
+        self.messages.extend(echoes);
         self.jump |= !self.loaded;
         self.loaded = true;
     }

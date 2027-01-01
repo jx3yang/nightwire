@@ -5,6 +5,7 @@ mod activity;
 mod composer;
 mod organize;
 mod preferences;
+mod question;
 mod timeline;
 mod tree;
 mod widgets;
@@ -86,7 +87,10 @@ impl Desktop {
         }
     }
     fn shortcuts(&mut self, ctx: &Context, s: &mut State) {
-        if self.editor.open() || crate::pictures::viewing(ctx) {
+        if self.editor.open()
+            || crate::pictures::viewing(ctx)
+            || s.history.question.as_ref().is_some_and(|q| q.open)
+        {
             return;
         }
         if ctx.input_mut(|i| {
@@ -568,7 +572,12 @@ impl Desktop {
                     if self.last.0 != s.target.0 {
                         self.tree = Default::default();
                     }
-                    if self.last.1.starts_with("child:") && !s.is_child() {
+                    if !s.is_child()
+                        && (self.last.1.starts_with("child:")
+                            || s.sessions
+                                .iter()
+                                .any(|row| row["id"] == self.last.1 && row["parent"].is_string()))
+                    {
                         self.tree.show_lead();
                     }
                     self.last = s.target.clone();
@@ -584,7 +593,11 @@ impl Desktop {
                 );
                 area.max.y = bottom.top() - 9.;
                 if s.active() && !s.is_child() && !s.is_new() {
-                    activity::live(ui, s, bottom, &self.theme);
+                    if let Some(q) = &mut s.history.question {
+                        question::row(ui, q, bottom, &self.theme);
+                    } else {
+                        activity::live(ui, s, bottom, &self.theme);
+                    }
                     area.max.y -= 32.;
                 }
                 let mut messages = panel(ui, area, "messages");
@@ -607,6 +620,9 @@ impl Desktop {
                 ui.label(self.updates.label());
             });
             return;
+        }
+        if !self.closing && !self.settings_open && !self.editor.open() {
+            question::dialog(ctx, s, &self.theme);
         }
         if self.settings_open && !self.closing {
             self.preferences(ctx);

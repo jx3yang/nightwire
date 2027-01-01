@@ -29,6 +29,6 @@ ratex-types = { version = "0.1.16", default-features = false }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 
 windows-sys = { version = "0.61", features = [
-    "Win32_Foundation", "Win32_System_Time", "Win32_UI_Shell",
+    "Win32_Foundation", "Win32_System_Time", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_Graphics_Gdi", "Win32_System_DataExchange",
 ] }
