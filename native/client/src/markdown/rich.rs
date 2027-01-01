@@ -230,7 +230,7 @@ impl Table {
                                 let w = widths[j];
                                 if i == 0 {
                                     for section in &mut cell.job.sections {
-                                        section.format.color = Color32::from_rgb(190, 181, 202);
+                                        section.format.color = Color32::from_rgb(174, 199, 217);
                                         section.format.font_id.size = 13.;
                                     }
                                 }

@@ -14,9 +14,20 @@ use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
     event::WindowEvent,
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    platform::windows::{IconExtWindows, WindowExtWindows},
     raw_window_handle::{HasWindowHandle, RawWindowHandle},
-    window::{Window, WindowId},
+    window::{Icon, Window, WindowId},
 };
+
+fn set_icons(window: &Window, scale: f64) {
+    // Use the same native resource for the title bar, taskbar and Explorer.
+    let load = |points: f64| {
+        let px = (points * scale).round() as u32;
+        Icon::from_resource(1, Some(PhysicalSize::new(px, px))).ok()
+    };
+    window.set_window_icon(load(16.));
+    window.set_taskbar_icon(load(32.));
+}
 
 // Winit creates the hidden HWND on the chosen display. Fit the frame in
 // that display's work area before showing it, including a docked taskbar.
@@ -113,7 +124,6 @@ impl ApplicationHandler<Wake> for App {
             .with_title("Nightwire")
             .with_inner_size([1170., 800.])
             .with_min_inner_size([420., 460.])
-            .with_icon(super::icon())
             .with_visible(false);
         let Ok(window) = egui_winit::create_window(&self.ctx, event_loop, &viewport) else {
             self.failed = true;
@@ -121,6 +131,7 @@ impl ApplicationHandler<Wake> for App {
             return;
         };
         window.set_theme(Some(winit::window::Theme::Dark));
+        set_icons(&window, window.scale_factor());
         fit_work_area(&window);
         let mut input = egui_winit::State::new(
             self.ctx.clone(),
@@ -158,6 +169,10 @@ impl ApplicationHandler<Wake> for App {
             }
             WindowEvent::CloseRequested => {
                 view.close = true;
+                view.window.request_redraw();
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                set_icons(&view.window, scale_factor);
                 view.window.request_redraw();
             }
             WindowEvent::Destroyed => event_loop.exit(),

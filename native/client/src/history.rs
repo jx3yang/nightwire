@@ -40,6 +40,11 @@ impl Message {
 #[derive(Default)]
 pub struct History {
     pub messages: Vec<Message>,
+    // A live Discord copy is transient. It has no provider page cursor and
+    // disappears on the same refresh that supplies the actual Claude row.
+    pub previews: Vec<Message>,
+    pub preview_job: Option<u64>,
+    pending_inputs: Vec<i64>,
     pub before: Option<String>,
     pub loaded: bool,
     pub owned: bool,
@@ -52,6 +57,65 @@ pub struct History {
     pub deferred_tail: bool,
 }
 impl History {
+    pub fn track_inputs(&mut self, page: &Value) -> bool {
+        let pending: Vec<_> = page["pending_inputs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| item.as_str())
+            .filter(|t| {
+                !page["messages"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|m| m["role"] == "You" && m["timestamp"] == **t)
+            })
+            .filter_map(local_time::unix_seconds)
+            .collect();
+        if self.pending_inputs == pending {
+            return false;
+        }
+        self.preview_job = None;
+        if !pending.starts_with(&self.pending_inputs) {
+            self.previews.clear();
+        }
+        self.pending_inputs = pending;
+        !self.pending_inputs.is_empty()
+    }
+
+    pub fn preview_inputs(&mut self, discord: &Value) {
+        // A clock match is only a reason to show an owner-authored Discord
+        // post. Never mark it as accepted or write it to the provider.
+        let Some(rows) = discord["messages"]
+            .as_array()
+            .filter(|_| discord["source"] == "discord")
+        else {
+            return;
+        };
+        let mut end = rows.len();
+        let mut previews = vec![];
+        for queued in self.pending_inputs.iter().rev() {
+            let found = rows[..end].iter().enumerate().rev().find(|(_, row)| {
+                row["from_owner"] == true
+                    && row["role"] == "You"
+                    && local_time::unix_seconds(field(row, "timestamp"))
+                        .is_some_and(|sent| (-1..=15).contains(&(queued - sent)))
+            });
+            if let Some((i, row)) = found
+                && let Some(mut msg) = Message::parse(row, i)
+            {
+                msg.key.insert_str(0, "discord:");
+                msg.stamp = format!(
+                    "Discord · {}",
+                    msg.stamp.rsplit(' ').next().unwrap_or_default()
+                );
+                previews.push(msg);
+                end = i;
+            }
+        }
+        previews.reverse();
+        self.previews = previews;
+    }
     pub fn acknowledge(&mut self, text: &str, key: &str) {
         self.messages
             .push(Message::outgoing(text.into(), key, "Sent"));
@@ -142,7 +206,7 @@ impl History {
         self.loaded = true;
     }
     pub fn invalidate(&mut self) {
-        for m in &mut self.messages {
+        for m in self.messages.iter_mut().chain(&mut self.previews) {
             m.height = None;
         }
     }

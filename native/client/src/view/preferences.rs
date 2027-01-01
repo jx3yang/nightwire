@@ -1,0 +1,125 @@
+//! The sidebar gear and F1 open the same lightweight panel.
+use super::*;
+use crate::glass::Palette;
+
+const SHORTCUTS: &[(&str, &str)] = &[
+    ("Ctrl+N", "New session"),
+    ("Ctrl+K", "Find a session"),
+    ("Ctrl+Tab", "Next visible session"),
+    ("Ctrl+Shift+Tab", "Previous visible session"),
+    ("Ctrl+B", "Toggle sidebar"),
+    ("Alt+Left", "Return to the lead"),
+    ("Ctrl+F", "Find in conversation"),
+    ("PgUp / PgDn", "Scroll history"),
+    ("Ctrl+End", "Jump to latest"),
+    ("Enter", "Send message"),
+    ("Shift+Enter", "Insert a new line"),
+    ("Ctrl+Backspace", "Delete previous word"),
+    ("F5", "Refresh"),
+    ("F1 or Ctrl+,", "Settings and shortcuts"),
+];
+
+impl Desktop {
+    pub(super) fn preferences(&mut self, ctx: &Context) {
+        let style = Frame::window(&ctx.style())
+            .fill(self.theme.panel)
+            .inner_margin(17)
+            .corner_radius(18)
+            .stroke(Stroke::new(1_f32, self.theme.accent.gamma_multiply(0.24)));
+        let id = Id::new("preferences");
+        let modal = Modal::new(id)
+            .area(Modal::default_area(id).default_height(ctx.content_rect().height().min(680.)))
+            .frame(style)
+            .show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 62.).clamp(264., 376.));
+                ui.horizontal(|ui| {
+                    ui.heading("Settings and shortcuts");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if tool(ui, Icon::Close, "Close", MUTED).clicked() {
+                            self.settings_open = false;
+                        }
+                    });
+                });
+                ui.add_space(4.);
+                ui.label(RichText::new("Theme").color(MUTED).size(13.));
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.;
+                    for palette in [Palette::BlackGlass, Palette::MidnightBlue] {
+                        let [bg, panel, accent, _] = palette.colors();
+                        let selected = self.theme.palette == palette;
+                        let (rect, r) = ui.allocate_exact_size(vec2(width, 42.), Sense::click());
+                        r.widget_info(|| {
+                            WidgetInfo::selected(
+                                WidgetType::RadioButton,
+                                true,
+                                selected,
+                                palette.label(),
+                            )
+                        });
+                        let p = ui.painter();
+                        let hot = hover(ui, &r);
+                        let base = if selected {
+                            panel.lerp_to_gamma(accent, 0.10)
+                        } else {
+                            bg
+                        };
+                        p.rect_filled(rect, 10, base.lerp_to_gamma(accent, 0.09 * hot));
+                        p.rect_stroke(
+                            rect,
+                            10,
+                            Stroke::new(
+                                1_f32,
+                                accent.gamma_multiply(if selected { 0.8 } else { 0.25 }),
+                            ),
+                            StrokeKind::Inside,
+                        );
+                        p.circle_filled(rect.left_center() + vec2(17., 0.), 6., accent);
+                        label(
+                            p,
+                            Rect::from_min_max(rect.min + vec2(31., 0.), rect.max - vec2(24., 0.)),
+                            palette.label(),
+                            14.,
+                            TEXT,
+                        );
+                        if selected {
+                            icon(p, rect.right_center() - vec2(17., 0.), Icon::Check, accent);
+                        }
+                        if r.on_hover_cursor(CursorIcon::PointingHand).clicked()
+                            && (!selected || self.preference_error)
+                        {
+                            self.preference_error = !self.theme.choose(ctx, palette);
+                        }
+                    }
+                });
+                if self.preference_error {
+                    ui.small("Couldn’t save this color. It applies to this window only.");
+                }
+                ui.add_space(5.);
+                ui.separator();
+                ui.label(RichText::new("Keyboard shortcuts").color(MUTED).size(13.));
+                ScrollArea::vertical()
+                    .max_height((ctx.content_rect().height() - 244.).clamp(100., 480.))
+                    .show(ui, |ui| {
+                        Grid::new("keys")
+                            .min_col_width(128.)
+                            .spacing(vec2(16., 7.))
+                            .show(ui, |ui| {
+                                for &(keys, what) in SHORTCUTS {
+                                    ui.colored_label(self.theme.accent, keys);
+                                    ui.label(what);
+                                    ui.end_row();
+                                }
+                            });
+                        ui.add_space(6.);
+                        ui.separator();
+                        ui.collapsing("KaTeX font license", |ui| {
+                            ui.label(include_str!("../licenses/katex/FONT_NOTICE.txt"));
+                            ui.label(include_str!("../licenses/katex/OFL.txt"));
+                        });
+                    });
+            });
+        if modal.should_close() {
+            self.settings_open = false;
+        }
+    }
+}

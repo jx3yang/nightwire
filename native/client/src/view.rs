@@ -2,6 +2,7 @@ use crate::{NEW, State, field, glass::Theme};
 use egui::*;
 use serde_json::Value;
 mod composer;
+mod preferences;
 mod timeline;
 mod tree;
 mod widgets;
@@ -9,9 +10,9 @@ use widgets::*;
 pub const AGENT: usize = 13;
 pub const MODEL: usize = 14;
 pub const EFFORT: usize = 15;
-const TEXT: Color32 = Color32::from_rgb(239, 237, 246);
-const MUTED: Color32 = Color32::from_rgb(176, 170, 188);
-const MINT: Color32 = Color32::from_rgb(118, 227, 188);
+const TEXT: Color32 = Color32::from_rgb(228, 232, 239);
+const MUTED: Color32 = Color32::from_rgb(158, 168, 183);
+const LIVE: Color32 = Color32::from_rgb(141, 174, 218);
 
 pub struct Desktop {
     theme: Theme,
@@ -21,8 +22,8 @@ pub struct Desktop {
     browsing: bool,
     last: crate::Target,
     sidebar_width: f32,
-    logo: TextureHandle,
-    shortcuts_open: bool,
+    preference_error: bool,
+    pub(crate) settings_open: bool,
     closing: bool,
     discard: bool,
     fonts: u8,
@@ -45,12 +46,6 @@ impl Desktop {
     }
     pub(crate) fn with_theme(ctx: &Context, theme: Theme) -> Self {
         theme.configure(ctx);
-        let icon = crate::icon();
-        let image = ColorImage::from_rgba_unmultiplied(
-            [icon.width as usize, icon.height as usize],
-            &icon.rgba,
-        );
-        let logo = ctx.load_texture("Nightwire", image, TextureOptions::LINEAR);
         let mut fonts = 0;
         crate::fonts::apply(ctx, &mut fonts);
         Self {
@@ -62,8 +57,8 @@ impl Desktop {
             browsing: false,
             last: (0, String::new()),
             sidebar_width: 279.,
-            logo,
-            shortcuts_open: false,
+            preference_error: false,
+            settings_open: false,
             closing: false,
             discard: false,
         }
@@ -79,10 +74,12 @@ impl Desktop {
         }
     }
     fn shortcuts(&mut self, ctx: &Context, s: &mut State) {
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
-            self.shortcuts_open = !self.shortcuts_open;
+        if ctx.input_mut(|i| {
+            i.consume_key(Modifiers::NONE, Key::F1) || i.consume_key(Modifiers::COMMAND, Key::Comma)
+        }) {
+            self.settings_open = !self.settings_open;
         }
-        if self.shortcuts_open || Popup::is_any_open(ctx) {
+        if self.settings_open || Popup::is_any_open(ctx) {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab)) {
@@ -136,68 +133,51 @@ impl Desktop {
         inside.max.y = footer.top() - 10.;
         let mut side = panel(ui, inside, "sidebar");
         side.spacing_mut().item_spacing.y = 9.;
-        let (brand, _) = side.allocate_exact_size(vec2(inside.width(), 40.), Sense::hover());
-        let brand_button = side.interact(
-            Rect::from_min_size(brand.min, vec2(156., 40.)),
-            side.id().with("shortcuts"),
-            Sense::click(),
-        );
-        if self.browsing {
-            let close =
-                Rect::from_center_size(brand.right_center() - vec2(17., 0.), Vec2::splat(32.));
+        let available = s.sessions.iter().any(|v| v["id"] == NEW);
+        let button_width = if self.browsing {
+            let close = Rect::from_min_size(inside.right_top() + vec2(-31., 5.), Vec2::splat(30.));
             let mut region = panel(&mut side, close, "back");
             if tool(&mut region, Icon::Close, "Back to chat   Esc", TEXT).clicked() {
                 self.browsing = false;
                 s.focus_editor = true;
             }
-        }
-        brand_button
-            .widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Keyboard shortcuts"));
-        let fade = hover(&side, &brand_button);
-        if brand_button
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text("Keyboard shortcuts   F1")
-            .clicked()
-        {
-            self.shortcuts_open = true;
-        }
-        let logo = Rect::from_center_size(brand.left_center() + vec2(21., 0.), Vec2::splat(34.));
-        Image::new((self.logo.id(), logo.size()))
-            .corner_radius(10)
-            .paint_at(&side, logo);
-        side.painter().text(
-            logo.right_center() + vec2(10., 0.),
-            Align2::LEFT_CENTER,
-            "Nightwire",
-            FontId::proportional(21.),
-            TEXT.lerp_to_gamma(t.accent, fade),
-        );
-        let available = s.sessions.iter().any(|v| v["id"] == NEW);
+            if !available {
+                side.add_space(40.);
+            }
+            inside.width() - 42.
+        } else {
+            inside.width()
+        };
         if available {
-            let (rect, r) = side.allocate_exact_size(vec2(inside.width(), 39.), Sense::click());
+            let (rect, r) = side.allocate_exact_size(vec2(button_width, 39.), Sense::click());
             r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "New session"));
             let h = hover(&side, &r);
-            side.painter()
-                .rect_filled(rect, 11, t.accent.lerp_to_gamma(Color32::WHITE, h * 0.18));
+            side.painter().rect(
+                rect,
+                11,
+                t.accent.gamma_multiply(0.09 + h * 0.08),
+                Stroke::new(1_f32, t.accent.gamma_multiply(0.24 + h * 0.18)),
+                StrokeKind::Inside,
+            );
             icon(
                 side.painter(),
                 rect.left_center() + vec2(20., 0.),
                 Icon::New,
-                t.bg,
+                TEXT,
             );
             side.painter().text(
                 rect.left_center() + vec2(37., 0.),
                 Align2::LEFT_CENTER,
                 "New session",
                 FontId::proportional(14.5),
-                t.bg,
+                TEXT,
             );
             side.painter().text(
                 rect.right_center() - vec2(12., 0.),
                 Align2::RIGHT_CENTER,
                 "Ctrl+N",
                 FontId::proportional(12.),
-                t.bg.gamma_multiply(0.72),
+                t.accent,
             );
             if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 s.select(NEW);
@@ -208,12 +188,20 @@ impl Desktop {
         if self.tree.show(&mut side, s, t) {
             self.browsing = false;
         }
-        let p = ui.painter();
-        p.hline(
+        ui.painter().hline(
             footer.x_range(),
             footer.top() - 2.,
             Stroke::new(1_f32, t.accent.gamma_multiply(0.21)),
         );
+        let controls =
+            Rect::from_center_size(footer.right_center() - vec2(17., 0.), Vec2::splat(29.));
+        let mut slot = panel(ui, controls, "preferences");
+        if tool(&mut slot, Icon::Gear, "Settings and shortcuts   F1", MUTED).clicked() {
+            self.settings_open = true;
+        }
+        let mut footer = footer;
+        footer.max.x -= 38.;
+        let p = ui.painter();
         let r = ui
             .interact(footer, ui.id().with("machine"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -227,7 +215,7 @@ impl Desktop {
         p.circle_filled(
             a + vec2(7., 5.),
             4.,
-            if s.online { MINT } else { Color32::LIGHT_RED },
+            if s.online { LIVE } else { Color32::LIGHT_RED },
         );
         let title = s
             .machines
@@ -248,7 +236,15 @@ impl Desktop {
             "Offline"
         };
         let line = Rect::from_min_max(a + vec2(22., 1.), footer.right_bottom() - vec2(16., 0.));
-        label(p, line, &status.replace(" | ", "   ·   "), 11.5, MUTED);
+        let compact = status
+            .replace(" | ", "   ·   ")
+            .replace(" GiB RAM available", " GiB free");
+        let summary = if line.width() < 116. {
+            compact.split('·').next().unwrap_or(&compact).trim()
+        } else {
+            &compact
+        };
+        label(p, line, summary, 11.5, MUTED);
         icon(p, footer.right_center() - vec2(10., 0.), Icon::Down, MUTED);
         let r = r.on_hover_text(format!("{title}\n{}", status.replace(" | ", "\n")));
         if let Some(i) = popup(ui, &r, &s.machines, s.target.0, t.accent) {
@@ -300,7 +296,7 @@ impl Desktop {
                 r.left_bottom() + vec2(4., -11.),
                 3.,
                 match state {
-                    "Working" => MINT,
+                    "Working" => LIVE,
                     "Failed" => Color32::LIGHT_RED,
                     _ => agent_color(&s.settings.label(AGENT)),
                 },
@@ -482,57 +478,8 @@ impl Desktop {
             s.history.invalidate();
             ctx.request_repaint();
         }
-        if self.shortcuts_open && !self.closing {
-            let modal = Modal::new(Id::new("shortcuts")).show(ctx, |ui| {
-                ui.set_width(352.);
-                ui.horizontal(|ui| {
-                    ui.heading("Keyboard shortcuts");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if tool(ui, Icon::Close, "Close", MUTED).clicked() {
-                            self.shortcuts_open = false;
-                        }
-                    });
-                });
-                ui.separator();
-                ScrollArea::vertical()
-                    .max_height((ctx.content_rect().height() - 128.).clamp(100., 480.))
-                    .show(ui, |ui| {
-                        Grid::new("keys")
-                            .min_col_width(136.)
-                            .spacing(vec2(18., 8.))
-                            .show(ui, |ui| {
-                                for (keys, what) in [
-                                    ("Ctrl+N", "New session"),
-                                    ("Ctrl+K", "Find a session"),
-                                    ("Ctrl+Tab", "Next visible session"),
-                                    ("Ctrl+Shift+Tab", "Previous visible session"),
-                                    ("Ctrl+B", "Toggle sidebar"),
-                                    ("Alt+Left", "Return to the lead"),
-                                    ("Ctrl+F", "Find in conversation"),
-                                    ("PgUp / PgDn", "Scroll history"),
-                                    ("Ctrl+End", "Jump to latest"),
-                                    ("Enter", "Send message"),
-                                    ("Shift+Enter", "Insert a new line"),
-                                    ("Ctrl+Backspace", "Delete previous word"),
-                                    ("F5", "Refresh"),
-                                    ("F1", "Keyboard shortcuts"),
-                                ] {
-                                    ui.colored_label(self.theme.accent, keys);
-                                    ui.label(what);
-                                    ui.end_row();
-                                }
-                            });
-                        ui.add_space(7.);
-                        ui.separator();
-                        ui.collapsing("KaTeX font license", |ui| {
-                            ui.label(include_str!("licenses/katex/FONT_NOTICE.txt"));
-                            ui.label(include_str!("licenses/katex/OFL.txt"));
-                        });
-                    });
-            });
-            if modal.should_close() {
-                self.shortcuts_open = false;
-            }
+        if self.settings_open && !self.closing {
+            self.preferences(ctx);
         }
         if self.closing {
             let modal = Modal::new(Id::new("unsent")).show(ctx, |ui| {
@@ -571,7 +518,7 @@ fn crystal(x: f32, y: f32, a: Color32, b: Color32) -> Color32 {
     let edge = (1. - r).max(0.).sqrt();
     let light = ((x + 0.38).powi(2) + (y + 0.55).powi(2)).sqrt();
     let band = (y + 0.45 * x + 0.16 * (x * 5.).sin()).abs();
-    let base = blend(Color32::from_rgb(16, 16, 38), b, 0.35 + 0.55 * y);
+    let base = blend(Color32::from_rgb(9, 29, 47), b, 0.35 + 0.55 * y);
     let base = blend(
         base,
         a,

@@ -614,3 +614,145 @@ fn a_pending_send_has_one_bubble_and_disappears_on_failure() {
     assert!(!s.draft().writing);
     assert!(!s.online);
 }
+
+#[test]
+fn live_claude_discord_previews_give_way_to_the_recorded_followups() {
+    let (mut s, mut rx) = fixture();
+    s.select("linked:1");
+    let mut page = json!({
+        "source":"provider","state":"Running","messages":[
+            {"mid":"line:1","role":"Claude","text":"Working"}
+        ],"pending_inputs":["2026-01-01T00:01:02Z","2026-01-01T00:01:06Z"]
+    });
+    s.reply((rx.try_recv().unwrap(), Some(page.clone())));
+    let preview = rx.try_recv().unwrap();
+    assert_eq!(
+        preview.body,
+        json!({"op":"read","id":"linked:1","source":"discord"})
+    );
+    let discord = json!({"source":"discord","messages":[
+        {"mid":"0","from_owner":true,"role":"You","text":"earlier","timestamp":"2026-01-01T00:00:00Z"},
+        {"mid":"1","from_owner":true,"role":"You","text":"first","timestamp":"2026-01-01T00:01:00.900+00:00"},
+        {"mid":"2","role":"You","text":"mirror","timestamp":"2026-01-01T00:01:01Z"},
+        {"mid":"3","from_owner":true,"role":"You","text":"second","timestamp":"2026-01-01T00:01:05Z"},
+        {"mid":"4","role":"Claude","text":"working","timestamp":"2026-01-01T00:01:06Z"}
+    ]});
+    s.reply((preview, Some(discord)));
+    assert_eq!(s.history.previews.len(), 2);
+    assert_eq!(s.history.previews[0].text, "first");
+    assert_eq!(s.history.previews[1].text, "second");
+    assert!(s.history.previews[0].stamp.starts_with("Discord · "));
+    s.read(false);
+    s.reply((rx.try_recv().unwrap(), Some(page.clone())));
+    assert!(
+        rx.try_recv().is_err(),
+        "Don't poll Discord for an unchanged queue"
+    );
+    assert_eq!(s.history.previews.len(), 2);
+    assert_eq!(s.history.source, "provider");
+    page["pending_inputs"] = json!([]);
+    page["messages"].as_array_mut().unwrap().extend([
+        json!({"role":"You","text":"first","mid":"line:2"}),
+        json!({"role":"You","text":"second","mid":"line:3"}),
+    ]);
+    s.read(false);
+    s.reply((rx.try_recv().unwrap(), Some(page)));
+    assert!(s.history.previews.is_empty());
+    assert_eq!(s.history.messages.len(), 3);
+    assert_eq!(s.history.messages[1].text, "first");
+    assert_eq!(s.history.messages[2].text, "second");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn slow_preview_does_not_delay_or_duplicate_the_durable_input() {
+    let (mut s, mut rx) = fixture();
+    s.select("linked:1");
+    let mut page = json!({"source":"provider","state":"Running",
+        "pending_inputs":["2026-01-01T00:01:02Z"],"messages":[]});
+    s.reply((rx.try_recv().unwrap(), Some(page.clone())));
+    let preview = rx.try_recv().unwrap();
+    assert!(!s.reading());
+    s.read(false);
+    page["messages"] =
+        json!([{"role":"You","text":"here","timestamp":"2026-01-01T00:01:02Z","mid":"line:1"}]);
+    s.reply((rx.try_recv().unwrap(), Some(page)));
+    s.reply((preview,Some(json!({"source":"discord","messages":[
+        {"mid":"1","from_owner":true,"role":"You","text":"here","timestamp":"2026-01-01T00:01:00Z"}
+    ]}))));
+    assert_eq!(s.history.messages.len(), 1);
+    assert_eq!(s.history.messages[0].text, "here");
+    assert!(s.history.previews.is_empty());
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn missing_or_late_steer_previews_never_replace_the_selected_conversation() {
+    let (mut s, mut rx) = fixture();
+    s.select("linked:1");
+    let mut page = json!({"source":"provider","state":"Working",
+        "pending_inputs":["2026-01-01T00:01:02Z"],
+        "messages":[{"mid":"line:1","role":"Claude","text":"working"}]});
+    s.reply((rx.try_recv().unwrap(), Some(page.clone())));
+    s.reply((rx.try_recv().unwrap(), None));
+    assert!(!s.history.error);
+    assert_eq!(s.history.messages[0].text, "working");
+    page["pending_inputs"][0] = "2026-01-01T00:02:00Z".into();
+    s.read(false);
+    s.reply((rx.try_recv().unwrap(), Some(page)));
+    let previous = rx.try_recv().unwrap();
+    s.select("linked:0");
+    s.reply((
+        rx.try_recv().unwrap(),
+        Some(json!({"source":"provider","messages":[{"mid":"1","role":"Codex","text":"active"}]})),
+    ));
+    s.reply((previous,Some(json!({"source":"discord","messages":[
+        {"mid":"1","from_owner":true,"role":"You","text":"late","timestamp":"2026-01-01T00:02:00Z"}
+    ]}))));
+    assert!(s.history.previews.is_empty());
+    assert_eq!(s.history.messages[0].text, "active");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn sidebar_gear_and_keyboard_open_the_same_settings_without_sending() {
+    let (mut s, mut rx) = fixture();
+    let ctx = Context::default();
+    let mut ui = view::Desktop::new(&ctx);
+    frame(&ctx, &mut ui, &mut s, vec![]);
+    s.draft().text = "keep this draft".into();
+    let pos = pos2(260., 729.);
+    for pressed in [true, false] {
+        frame(
+            &ctx,
+            &mut ui,
+            &mut s,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert!(ui.settings_open);
+    frame(&ctx, &mut ui, &mut s, vec![]);
+    frame(&ctx, &mut ui, &mut s, stroke(Key::Enter, Modifiers::NONE));
+    assert!(rx.try_recv().is_err());
+    frame(&ctx, &mut ui, &mut s, stroke(Key::Escape, Modifiers::NONE));
+    assert!(!ui.settings_open);
+    frame(
+        &ctx,
+        &mut ui,
+        &mut s,
+        stroke(Key::Comma, Modifiers::COMMAND),
+    );
+    assert!(ui.settings_open);
+    frame(&ctx, &mut ui, &mut s, stroke(Key::F1, Modifiers::NONE));
+    assert!(!ui.settings_open);
+    assert_eq!(s.draft().text, "keep this draft");
+    assert!(rx.try_recv().is_err());
+}

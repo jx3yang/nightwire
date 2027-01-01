@@ -25,7 +25,11 @@ Nightwire requests optional Koji events with `KOJI_NIGHTWIRE_EVENTS=1` on the br
 
 `client/src/platform.rs` hosts one winit window. egui lays out the controls, a software renderer caches tiles and Windows presents the pixels through GDI. The event loop waits for input, a network response or a scheduled repaint. It skips rendering when minimized. The client needs neither a browser runtime nor a dedicated GPU context.
 
-`view` draws the session tree, transcript and composer. It uses Reality Marble’s palette and glass material when available. Only the selected conversation is paged into the reader. Screen positions are anchored as older pages arrive or text wraps again. `transport.rs` runs network requests on a separate thread. Changing machines can cancel reads while sends retain their original destination and request ID.
+`view` draws the session tree, transcript and composer. The sidebar gear opens color settings and keyboard shortcuts. Nightwire keeps its own palette and can use Reality Marble’s glass material. The Windows client embeds the idle Agents mark as a multi-resolution icon using the Windows SDK resource compiler.
+
+Only the selected conversation is paged into the reader. Screen positions are anchored as older pages arrive or text wraps again. `transport.rs` runs network requests on a separate thread. Changing machines can cancel reads while sends retain their original destination and request ID.
+
+The shared transcript reader treats Claude’s local `queued_command` prompts as user messages and skips task notifications and duplicate queue bookkeeping. For outstanding inputs without text, the newest lead page exposes timestamps. The desktop can preview owner-authored Discord messages near those times while waiting for Claude to write the prompt. The optional read runs independently of transcript polling. Previews live only in the open chat and never enter the send queue.
 
 Run these optional checks from the repository root. They draw synthetic conversations into memory using the production renderer. No desktop capture, host connection or agent call is involved. The timing sample covers layout, tessellation and software rasterization. It excludes window presentation and network time.
 

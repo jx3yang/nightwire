@@ -1913,11 +1913,33 @@ async fn external_transcripts_only_mirror_new_visible_messages_once() -> Result<
         );
         assert_eq!(posts[1].1["flags"], 4100);
         assert!(app.live.lock().unwrap().is_empty());
+        let count = if agent == "claude" {
+            for row in [
+                json!({"type":"queue-operation","operation":"remove","sessionId":sid,"content":"follow-up"}),
+                json!({"type":"attachment","sessionId":sid,"isSidechain":false,
+                    "attachment":{"type":"queued_command","commandMode":"task-notification","rowSource":"recorded","prompt":"private"}}),
+                json!({"type":"attachment","sessionId":sid,"isSidechain":false,
+                    "attachment":{"type":"queued_command","commandMode":"prompt","rowSource":"local","prompt":"follow-up"}}),
+            ] {
+                data.push_str(&format!("{row}\n"));
+            }
+            fs::write(&file, &data)?;
+            poll().await?;
+            poll().await?;
+            assert_eq!(
+                ui.posts()[2].1["content"],
+                "**You / External session**\n> follow-up"
+            );
+            assert!(app.live.lock().unwrap().is_empty());
+            3
+        } else {
+            2
+        };
         recovery::starting(&app.store, "100")?;
         data.push_str(&line(false, "already delivered"));
         fs::write(&file, &data)?;
         poll().await?;
-        assert_eq!(ui.posts().len(), 2);
+        assert_eq!(ui.posts().len(), count);
     }
     Ok(())
 }

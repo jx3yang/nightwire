@@ -17,6 +17,7 @@ pub(super) enum Icon {
     Code,
     Stop,
     Back,
+    Gear,
 }
 
 pub(super) fn icon(p: &Painter, c: Pos2, symbol: Icon, color: Color32) {
@@ -36,6 +37,17 @@ pub(super) fn icon(p: &Painter, c: Pos2, symbol: Icon, color: Color32) {
         );
     };
     match symbol {
+        Icon::Gear => {
+            let mut points = Vec::with_capacity(32);
+            let step = std::f32::consts::TAU / 8.;
+            for i in 0..8 {
+                for (offset, radius) in [(-0.30, 6.9), (-0.17, 9.), (0.17, 9.), (0.30, 6.9)] {
+                    points.push(c + Vec2::angled(step * (i as f32 + offset)) * radius);
+                }
+            }
+            p.add(Shape::closed_line(points, Stroke::new(1.45_f32, color)));
+            p.circle_stroke(c, 2.7, stroke);
+        }
         Icon::Check => line(&[[-6., 0.], [-1., 5.], [7., -5.]]),
         Icon::Search => {
             p.circle_stroke(c - vec2(1.5, 1.5), 5.4, stroke);
@@ -140,7 +152,7 @@ pub(super) fn agent_color(agent: &str) -> Color32 {
         "claude" => Color32::from_rgb(255, 177, 140),
         "koji" => Color32::from_rgb(191, 169, 254),
         "lead" => Color32::from_rgb(241, 199, 115),
-        _ => Color32::from_rgb(133, 201, 255),
+        _ => Color32::from_rgb(150, 185, 229),
     }
 }
 pub(super) fn agent_name(agent: &str) -> &str {
@@ -162,6 +174,7 @@ pub(super) fn agent_mark(p: &Painter, c: Pos2, agent: &str) {
     );
     let stroke = Stroke::new(1.8_f32, ink);
     match agent {
+        "codex" | "Codex" => codex_mark(p, c, ink),
         "claude" | "Claude" => {
             for i in 0..12 {
                 let ray = Vec2::angled(i as f32 * std::f32::consts::TAU / 12. + 0.1);
@@ -185,6 +198,35 @@ pub(super) fn agent_mark(p: &Painter, c: Pos2, agent: &str) {
             ));
             p.line_segment([c + vec2(0., 5.), c + vec2(7., 5.)], stroke);
         }
+    }
+}
+
+// The Codex desktop mark is a sixfold knot. A single curved arm, repeated
+// around a hexagonal opening, keeps the strokes smooth at fractional DPI.
+fn codex_mark(p: &Painter, center: Pos2, ink: Color32) {
+    use std::f32::consts::{FRAC_PI_3, PI};
+    use std::sync::LazyLock;
+    static ARMS: LazyLock<[[Vec2; 13]; 6]> = LazyLock::new(|| {
+        let a = 2.9;
+        let h = a * 3_f32.sqrt();
+        let shoulder = vec2(-a / 2., -h);
+        let mut arm = [Vec2::ZERO; 13];
+        arm[0] = vec2(0., h * 2. / 3.);
+        arm[1] = vec2(-2. * a, 0.);
+        for (step, point) in arm[2..].iter_mut().enumerate() {
+            let angle = PI + step as f32 * 141_f32.to_radians() / 10.;
+            *point = shoulder + Vec2::angled(angle) * (1.5 * a);
+        }
+        std::array::from_fn(|turn| {
+            let rotation = emath::Rot2::from_angle(turn as f32 * FRAC_PI_3);
+            arm.map(|v| rotation * v)
+        })
+    });
+    for arm in ARMS.iter() {
+        p.add(Shape::line(
+            arm.iter().map(|v| center + *v).collect(),
+            Stroke::new(1.35_f32, ink),
+        ));
     }
 }
 

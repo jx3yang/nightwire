@@ -78,7 +78,7 @@ fn card(ui: &mut Ui, message: &Message, t: &Theme, raw: bool, quote: &mut Option
         t.panel.gamma_multiply(0.8)
     };
     let rim = if user {
-        ink.gamma_multiply(0.33)
+        ink.gamma_multiply(0.21)
     } else {
         ink.gamma_multiply(0.15)
     };
@@ -133,7 +133,7 @@ fn card(ui: &mut Ui, message: &Message, t: &Theme, raw: bool, quote: &mut Option
     let copy = if until > now {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs_f64(until - now));
-        tool(&mut buttons, Icon::Check, "Copied", MINT)
+        tool(&mut buttons, Icon::Check, "Copied", LIVE)
     } else {
         tool(&mut buttons, Icon::Copy, "Copy original text", color)
     };
@@ -288,7 +288,13 @@ impl Timeline {
             }
             first = column.next_widget_position().y - origin.y;
             let mut count = 0;
-            for (i, m) in history.messages.iter_mut().chain(pending).enumerate() {
+            for (i, m) in history
+                .messages
+                .iter_mut()
+                .chain(&mut history.previews)
+                .chain(pending)
+                .enumerate()
+            {
                 if prepended > 0 && i == prepended {
                     inserted = column.next_widget_position().y - origin.y;
                 }

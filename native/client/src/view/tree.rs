@@ -313,20 +313,20 @@ impl Tree {
                 let h = hover(ui, &resp);
                 let p = ui.painter();
                 let base = if active {
-                    t.panel.lerp_to_gamma(t.accent, 0.16)
+                    t.panel.lerp_to_gamma(t.accent, 0.12)
                 } else {
                     Color32::TRANSPARENT
                 };
                 p.rect_filled(
                     area,
                     12,
-                    base.lerp_to_gamma(t.panel.lerp_to_gamma(t.accent, 0.22), h * 0.78),
+                    base.lerp_to_gamma(t.panel.lerp_to_gamma(t.accent, 0.17), h * 0.78),
                 );
                 if active {
                     p.rect_stroke(
                         area,
                         12,
-                        Stroke::new(1_f32, t.accent.gamma_multiply(0.57)),
+                        Stroke::new(1_f32, t.accent.gamma_multiply(0.30)),
                         StrokeKind::Inside,
                     );
                 }
@@ -360,7 +360,7 @@ impl Tree {
                     12.,
                     match state {
                         _ if draft => t.accent,
-                        "Working" => MINT,
+                        "Working" => LIVE,
                         "Failed" => Color32::LIGHT_RED,
                         _ if active => t.accent,
                         _ => MUTED,

@@ -140,16 +140,32 @@ pub(super) fn visible_message(
         return None;
     }
     let m = &v["message"];
-    let user = match v["type"].as_str()? {
-        "user" if m["role"] == "user" && v["toolUseResult"].is_null() => true,
+    let (user, content) = match v["type"].as_str()? {
+        "user" if m["role"] == "user" && v["toolUseResult"].is_null() => (true, &m["content"]),
         "assistant"
             if m["role"] == "assistant" && (v["madeBy"].is_null() || v["madeBy"] == "model") =>
         {
-            false
+            (false, &m["content"])
+        }
+        // Mid-turn Claude prompts are stored here instead of in a user row.
+        // Queue bookkeeping can repeat the text, and task notifications share
+        // this attachment type. Neither is a user message.
+        "attachment"
+            if agent == "claude" && sidechain.is_none() && v["toolUseResult"].is_null() =>
+        {
+            let a = &v["attachment"];
+            if a["type"] != "queued_command"
+                || a["commandMode"] != "prompt"
+                || a["rowSource"] != "local"
+                || a["isMeta"] == true
+                || !a["origin"].is_null()
+            {
+                return None;
+            }
+            (true, &a["prompt"])
         }
         _ => return None,
     };
-    let content = &m["content"];
     let text = if let Some(s) = content.as_str() {
         s.to_owned()
     } else {
@@ -179,6 +195,43 @@ pub(super) fn visible_message(
         return None;
     }
     Some((user, text.into()))
+}
+
+#[test]
+fn only_local_claude_prompts_are_visible_steers() {
+    let row = json!({
+        "type":"attachment","sessionId":"root","isSidechain":false,
+        "attachment":{"type":"queued_command","commandMode":"prompt","rowSource":"local",
+            "prompt":[{"type":"text","text":"hello"},{"type":"text","text":"world"}]}
+    });
+    let read = |v: &Value| visible_message("claude", "root", None, v);
+    assert_eq!(read(&row), Some((true, "hello\n\nworld".into())));
+    for (path, value) in [
+        ("/type", json!("queue-operation")),
+        ("/sessionId", json!("another")),
+        ("/isSidechain", json!(true)),
+        ("/attachment/type", json!("environment")),
+        ("/attachment/commandMode", json!("task-notification")),
+        ("/attachment/rowSource", json!("recorded")),
+        ("/attachment/prompt", json!("<system-reminder>hidden")),
+        (
+            "/attachment/prompt",
+            json!([{"type":"tool_result"},{"type":"text","text":"hidden"}]),
+        ),
+    ] {
+        let mut changed = row.clone();
+        *changed.pointer_mut(path).unwrap() = value;
+        assert!(read(&changed).is_none(), "{path}");
+    }
+    for key in ["origin", "isMeta"] {
+        let mut changed = row.clone();
+        changed["attachment"][key] = true.into();
+        assert!(read(&changed).is_none());
+    }
+    let mut child = row;
+    child["agentId"] = "child".into();
+    child["isSidechain"] = true.into();
+    assert!(visible_message("claude", "root", Some("child"), &child).is_none());
 }
 
 pub(super) struct Batch {

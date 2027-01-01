@@ -1,13 +1,13 @@
 use windows_sys::Win32::{Foundation::SYSTEMTIME, System::Time::SystemTimeToTzSpecificLocalTimeEx};
 
 // Adapted from Reality Marble's local session timestamps.
-fn convert(t: &str) -> Option<String> {
+fn utc_time(t: &str) -> Option<SYSTEMTIME> {
     let t = t.strip_suffix('Z').or_else(|| t.strip_suffix("+00:00"))?;
     let base = t.split_once('.').map_or(t, |p| p.0);
     if base.len() != 19 || !base.is_ascii() {
         return None;
     }
-    let utc = SYSTEMTIME {
+    Some(SYSTEMTIME {
         wYear: base[..4].parse().ok()?,
         wMonth: base[5..7].parse().ok()?,
         wDay: base[8..10].parse().ok()?,
@@ -15,8 +15,19 @@ fn convert(t: &str) -> Option<String> {
         wMinute: base[14..16].parse().ok()?,
         wSecond: base[17..19].parse().ok()?,
         ..Default::default()
-    };
-    local(utc)
+    })
+}
+
+pub fn unix_seconds(t: &str) -> Option<i64> {
+    use windows_sys::Win32::{Foundation::FILETIME, System::Time::SystemTimeToFileTime};
+    let utc = utc_time(t)?;
+    let mut file = FILETIME::default();
+    // SAFETY: the validated UTC date and output buffer live across the call.
+    if unsafe { SystemTimeToFileTime(&utc, &mut file) } == 0 {
+        return None;
+    }
+    let ticks = (u64::from(file.dwHighDateTime) << 32) | u64::from(file.dwLowDateTime);
+    Some((ticks / 10_000_000) as i64 - 11_644_473_600)
 }
 fn local(utc: SYSTEMTIME) -> Option<String> {
     let mut local = SYSTEMTIME::default();
@@ -52,7 +63,7 @@ pub fn stamp(v: &serde_json::Value) -> String {
     String::new()
 }
 fn local_stamp(t: &str) -> String {
-    convert(t).unwrap_or_else(|| t.into())
+    utc_time(t).and_then(local).unwrap_or_else(|| t.into())
 }
 
 #[test]

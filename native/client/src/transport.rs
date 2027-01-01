@@ -23,12 +23,17 @@ impl Transport {
             .spawn(move || {
                 runtime.block_on(async move {
                     let mut previous_read: Option<tokio::task::JoinHandle<()>> = None;
+                    let mut previous_discord: Option<tokio::task::JoinHandle<()>> = None;
                     let mut previous_list: Option<tokio::task::JoinHandle<()>> = None;
                     while let Some(job) = rx.recv().await {
                         let machines = machines.clone();
                         let done = done.clone();
                         let ctx = ctx.clone();
                         let slot = match job.body["op"].as_str() {
+                            // A slow Discord preview must not delay the live provider tail.
+                            Some("read") if job.body["source"] == "discord" => {
+                                Some(&mut previous_discord)
+                            }
                             Some("read") => Some(&mut previous_read),
                             Some("list") => Some(&mut previous_list),
                             _ => None,

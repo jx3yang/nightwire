@@ -83,6 +83,8 @@ fn render_synthetic_conversations() {
     let path = std::path::PathBuf::from(path);
     for (name, size, dpi) in [
         ("chat", vec2(1170., 800.), 1.),
+        ("blue", vec2(1170., 800.), 1.),
+        ("steering", vec2(1000., 650.), 1.),
         ("compact", vec2(690., 510.), 1.),
         ("scaled", vec2(930., 690.), 1.5),
         ("welcome", vec2(1110., 760.), 1.),
@@ -94,6 +96,7 @@ fn render_synthetic_conversations() {
         ("offline", vec2(935., 630.), 1.),
         ("source", vec2(1060., 730.), 1.),
         ("shortcuts", vec2(835., 610.), 1.),
+        ("narrow-settings", vec2(420., 460.), 1.),
         ("snap", vec2(420., 555.), 1.),
         ("browse", vec2(420., 555.), 1.),
         ("sending", vec2(900., 640.), 1.),
@@ -103,7 +106,28 @@ fn render_synthetic_conversations() {
         }
         let (mut s, _rx) = fixture();
         let ctx = Context::default();
-        let mut ui = view::Desktop::new(&ctx);
+        let mut theme = glass::Theme::from_world(&Value::Null, 72);
+        if name == "blue" {
+            theme.choose(&ctx, glass::Palette::MidnightBlue);
+        }
+        let mut ui = view::Desktop::with_theme(&ctx, theme);
+        if name == "steering" {
+            s.select("linked:1");
+            let page = json!({
+                "state":"Running","source":"provider","pending_inputs":["2026-12-31T17:22:13Z"],
+                "messages":[
+                    {"role":"You","text":"Plot the orbit and label the two focal points.","timestamp":"2026-12-31T17:20:35Z"},
+                    {"role":"Claude","text":"I’ll start with an elliptical orbit and mark both foci.","timestamp":"2026-12-31T17:20:44Z"},
+                    {"role":"You","text":"Use kilometers for the axes.","timestamp":"2026-12-31T17:21:21Z"},
+                ]
+            });
+            s.history.update(&page, "Claude", false);
+            s.history.track_inputs(&page);
+            s.history.preview_inputs(&json!({"source":"discord","messages":[
+                {"role":"You","from_owner":true,"text":"And show the velocity vector in green.","timestamp":"2026-12-31T17:22:11Z"}
+            ]}));
+            s.read_job = None;
+        }
         if matches!(name, "welcome" | "picker") {
             s.select(NEW);
         }
@@ -140,10 +164,10 @@ fn render_synthetic_conversations() {
         }
         let click = match name {
             "source" => Some(pos2(915., 44.)),
-            "shortcuts" => Some(pos2(45., 44.)),
+            "shortcuts" => Some(pos2(260., 559.)),
             "browse" => Some(pos2(35., 43.)),
             "picker" => Some(pos2(380., 683.)),
-            "chat" | "child" => Some(pos2(243., 226.)),
+            "chat" | "blue" | "child" => Some(pos2(243., 177.)),
             _ => None,
         };
         snapshot(
@@ -152,7 +176,12 @@ fn render_synthetic_conversations() {
             dpi,
             &path.join(format!("{name}.png")),
             click,
-            |ctx| ui.show(ctx, &mut s),
+            |ctx| {
+                if name == "narrow-settings" {
+                    ui.settings_open = true;
+                }
+                ui.show(ctx, &mut s)
+            },
         );
     }
 }
@@ -227,17 +256,21 @@ fn render_dpi_transitions_without_a_window_or_gpu() {
         let sample = |x: f32, y: f32| pixels[(y * scale) as usize * width + (x * scale) as usize];
         let bg = sample(4., 4.);
         let sidebar = sample(16., 120.);
+        let new_session = sample(145., 44.);
         let composer = sample(width as f32 / scale - 48., height as f32 / scale - 113.);
         assert_eq!(bg[3], 255);
         assert_ne!(sidebar, bg);
         assert_ne!(composer, bg);
+        // The action should read as tinted glass, even at fractional scale.
+        assert!(new_session[..3].iter().all(|v| *v < 95));
+        assert!(new_session[0] > bg[0] + 10);
         // The sidebar scrollbar should never regress to an opaque white track.
         let right = (width as f32 / scale - 20. - 451.).clamp(214., 279.) + 10. - 12.;
         let mut thumb = false;
         for x in ((right - 20.) * scale) as usize..((right + 10.) * scale) as usize {
             let mut white_run = 0;
             let mut bright_run = 0;
-            for y in (199. * scale) as usize..height - (91. * scale) as usize {
+            for y in (150. * scale) as usize..height - (91. * scale) as usize {
                 let rgb = pixels[y * width + x];
                 white_run = if rgb[..3].iter().all(|v| *v >= 215) {
                     white_run + 1

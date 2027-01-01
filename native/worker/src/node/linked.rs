@@ -170,6 +170,10 @@ fn messages(rows: &[Value], owner: &str, bot: &str, agent: &str) -> Vec<Value> {
         }
         if !text.is_empty() {
             let mut item = json!({"role":role,"text":text});
+            if author == owner {
+                // A bot can also quote an external user turn as "You".
+                item["from_owner"] = true.into();
+            }
             for (key, dest) in [("id", "mid"), ("timestamp", "timestamp")] {
                 if let Some(v) = row[key].as_str() {
                     item[dest] = v.into();
@@ -195,7 +199,7 @@ fn only_visible_owner_and_bot_messages_in_reading_order() {
     assert_eq!(turns.len(), 3);
     assert_eq!(
         turns[0],
-        json!({"role":"You","text":"Question\n📎 photo.jpg"})
+        json!({"role":"You","text":"Question\n📎 photo.jpg","from_owner":true})
     );
     assert_eq!(turns[1]["text"], "Progress");
     assert_eq!(turns[2]["text"], "Answer");

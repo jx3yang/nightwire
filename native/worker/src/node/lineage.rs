@@ -476,6 +476,50 @@ fn bounded(text: &str) -> String {
     body
 }
 
+// Claude sometimes records only a timestamp until it drains its input queue.
+// Replay the newest operations in file order so draining the first of two
+// inputs leaves the second one visible. Never return raw queue contents.
+enum QueueOp {
+    Enqueue(Option<String>),
+    Remove,
+}
+#[derive(Default)]
+struct ClaudeQueue(Vec<QueueOp>);
+impl ClaudeQueue {
+    fn observe(&mut self, row: &Value, sid: &str) {
+        if row["type"] != "queue-operation"
+            || row["sessionId"] != sid
+            || row["isSidechain"] == true
+            || self.0.len() >= 200
+        {
+            return;
+        }
+        match row["operation"].as_str() {
+            Some("dequeue" | "remove") => self.0.push(QueueOp::Remove),
+            Some("enqueue") => {
+                let time = row["timestamp"]
+                    .as_str()
+                    .filter(|t| row["content"].is_null() && t.len() <= 32)
+                    .map(str::to_owned);
+                self.0.push(QueueOp::Enqueue(time));
+            }
+            _ => {}
+        }
+    }
+    fn pending(self) -> Vec<String> {
+        let mut inputs = std::collections::VecDeque::new();
+        for op in self.0.into_iter().rev() {
+            match op {
+                QueueOp::Enqueue(time) => inputs.push_back(time),
+                QueueOp::Remove => {
+                    inputs.pop_front();
+                }
+            }
+        }
+        inputs.into_iter().flatten().collect()
+    }
+}
+
 // Read backwards, retaining only the current page and a partial JSON line.
 // The cursor is a validated byte boundary. Appends do not move older pages.
 fn page(
@@ -502,6 +546,7 @@ fn page(
     let mut messages = Vec::new();
     let mut bytes = 0;
     let mut before = None;
+    let mut queue = (lead && agent == "claude" && end == len).then(ClaudeQueue::default);
     'pages: while right > first {
         let left = first.max(right.saturating_sub(block.len() as u64));
         let chunk = &mut block[..(right - left) as usize];
@@ -524,6 +569,9 @@ fn page(
                 None
             } else {
                 serde_json::from_slice::<Value>(&tail).ok().and_then(|v| {
+                    if let Some(q) = &mut queue {
+                        q.observe(&v, sid);
+                    }
                     transcript::visible_message(agent, sid, side, &v).map(|(user, text)| {
                         (user, text, v["timestamp"].as_str().map(str::to_owned))
                     })
@@ -558,7 +606,14 @@ fn page(
         right = left;
     }
     messages.reverse();
-    Ok(json!({"messages":messages,"state":if lead{"Linked"}else{"Subagent"},"before":before}))
+    let mut result =
+        json!({"messages":messages,"state":if lead{"Linked"}else{"Subagent"},"before":before});
+    if let Some(times) = queue.map(ClaudeQueue::pending)
+        && !times.is_empty()
+    {
+        result["pending_inputs"] = times.into();
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -659,6 +714,107 @@ mod tests {
         assert_eq!(older["messages"][1]["text"], "2");
         assert!(older["before"].is_null());
         assert!(page(&mut f, start, cursor - 1, "codex", "worker", None, false).is_err());
+        Ok(())
+    }
+    #[test]
+    fn only_unresolved_lead_inputs_request_discord_previews() -> Result<()> {
+        let mut file = tempfile::tempfile()?;
+        let input = |stamp| {
+            json!({
+                "type":"queue-operation", "operation":"enqueue",
+                "sessionId":"root", "timestamp":stamp
+            })
+        };
+        let first = "2026-01-01T00:01:00Z";
+        let second = "2026-01-01T00:02:00Z";
+        for event in [
+            json!({"type":"queue-operation","operation":"remove","sessionId":"root","content":"private"}),
+            json!({"type":"queue-operation","operation":"enqueue","sessionId":"other","timestamp":first}),
+            input(first),
+            input(second),
+            json!({"type":"queue-operation","operation":"enqueue","sessionId":"root","timestamp":second,"content":"hidden"}),
+        ] {
+            writeln!(file, "{event}")?;
+        }
+        let end = file.stream_position()?;
+        let lead = page(&mut file, 0, end, "claude", "root", None, true)?;
+        assert_eq!(lead["pending_inputs"], json!([first, second]));
+        assert_eq!(lead["messages"], json!([]));
+        let child = page(&mut file, 0, end, "claude", "root", Some("child"), false)?;
+        assert!(child.get("pending_inputs").is_none());
+        for (op, expected) in [("remove", json!([second])), ("dequeue", Value::Null)] {
+            file.seek(SeekFrom::End(0))?;
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"queue-operation","operation":op,"sessionId":"root"})
+            )?;
+            let next = file.stream_position()?;
+            let live = page(&mut file, 0, next, "claude", "root", None, true)?;
+            assert_eq!(live["pending_inputs"], expected);
+            let older = page(&mut file, 0, end, "claude", "root", None, true)?;
+            assert!(older.get("pending_inputs").is_none());
+        }
+        Ok(())
+    }
+    #[test]
+    fn claude_live_followups_survive_refresh_and_paging_once() -> Result<()> {
+        let mut f = tempfile::tempfile()?;
+        let write_reply = |f: &mut File, text: &str| {
+            writeln!(
+                f,
+                "{}",
+                json!({
+                    "type":"assistant", "sessionId":"root", "isSidechain":false,
+                    "message":{"role":"assistant","content":text}
+                })
+            )
+        };
+        write_reply(&mut f, "working")?;
+        let mut steer = json!({
+            "type":"attachment","sessionId":"root","isSidechain":false,
+            "timestamp":"2026-01-01T00:01:00Z",
+            "attachment":{"type":"queued_command","commandMode":"prompt","rowSource":"local",
+            "hostsOwnTurn":true,"prompt":[{"type":"text","text":"first"},{"type":"image","data":"private"}]}
+        });
+        for _ in 0..2 {
+            writeln!(
+                f,
+                "{}",
+                json!({"type":"queue-operation","operation":"enqueue","sessionId":"root"})
+            )?;
+        }
+        let first_pos = f.stream_position()?;
+        writeln!(f, "{steer}")?;
+        for text in ["first", "second"] {
+            writeln!(
+                f,
+                "{}",
+                json!({"type":"queue-operation","operation":"remove","sessionId":"root","content":text})
+            )?;
+        }
+        steer["timestamp"] = "2026-01-01T00:02:00Z".into();
+        steer["attachment"]["prompt"] = "second".into();
+        writeln!(f, "{steer}")?;
+        let end = f.stream_position()?;
+        let live = page(&mut f, 0, end, "claude", "root", None, true)?;
+        let first = &live["messages"][1];
+        assert_eq!(
+            first,
+            &json!({"role":"You","text":"first","timestamp":"2026-01-01T00:01:00Z","mid":format!("line:{first_pos}")})
+        );
+        assert_eq!(live["messages"][2]["text"], "second");
+        assert_eq!(live["messages"].as_array().unwrap().len(), 3);
+        f.seek(SeekFrom::End(0))?;
+        for _ in 0..49 {
+            write_reply(&mut f, "progress")?;
+        }
+        let end = f.stream_position()?;
+        let tail = page(&mut f, 0, end, "claude", "root", None, true)?;
+        assert_eq!(tail["messages"][0], live["messages"][2]);
+        let cursor = line_cursor(tail["before"].as_str(), end)?;
+        let older = page(&mut f, 0, cursor, "claude", "root", None, true)?;
+        assert_eq!(older["messages"], json!([live["messages"][0], first]));
         Ok(())
     }
     #[test]

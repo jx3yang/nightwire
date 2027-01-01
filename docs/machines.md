@@ -41,6 +41,8 @@ Sending in an idle linked chat resumes its original provider session with the sa
 
 The **Transcript** source reads local Codex and Claude conversation records, including messages sent from the terminal. **Discord** shows the thread and desktop turns. If a local transcript is missing, Nightwire uses Discord automatically. This includes Koji. Older messages load in pages as you scroll up. The first Discord page covers up to 100 raw messages. Status posts and unrelated authors are filtered out. Attachments appear as filenames.
 
+Claude records some mid-turn follow-ups in its input queue before writing the text to the transcript. While you have that chat open, Nightwire can show your recent Discord message with a **Discord** timestamp. This temporary preview matches the posting time to a pending input. It doesn’t confirm that Claude acted on the message. Once the transcript catches up, the recorded prompt takes its place. If the preview is unavailable, the recorded prompt still appears. Nightwire never resubmits a message during sync.
+
 ### Using the desktop client
 
 | Action | Control |
@@ -57,7 +59,7 @@ The **Transcript** source reads local Codex and Claude conversation records, inc
 | Jump to the latest message | Down arrow in the chat or Ctrl+End with an empty editor |
 | Show the original Markdown | Code icon in the header |
 | Hide or show the sidebar | Ctrl+B |
-| Keyboard shortcuts | F1 or the Nightwire logo |
+| Settings and shortcuts | Gear beside the machine selector, F1 or Ctrl+, |
 | Refresh | F5 |
 
 Snap the window beside your work to give the conversation the full width. In a narrow window, Ctrl+B switches between the session list and the chat. On a wider screen, drag the divider to resize the sidebar.
@@ -66,7 +68,7 @@ You can start typing your next message as soon as you send. If delivery fails, N
 
 The client renders Markdown, tables, code and LaTeX locally. Use the message actions to quote a message or copy the source. Web links open on click. A linked absolute Windows path on **This PC** reveals the file in Explorer. For another machine the link copies the target. The client never automatically fetches images from messages.
 
-The desktop uses the saved Reality Marble palette and glass settings when available. Otherwise it uses its built-in dark theme. There’s no need to install Reality Marble.
+The default **Black glass** theme pairs charcoal panels with muted blue-gray accents. Choose **Midnight blue** in settings for a deeper navy tint. Nightwire saves your choice in `%LOCALAPPDATA%\Nightwire\desktop-theme.txt`. If Reality Marble is installed, the client reads its glass finish and opacity. The color choice belongs to Nightwire.
 
 ### Existing Discord host
 

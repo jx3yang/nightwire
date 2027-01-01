@@ -421,7 +421,17 @@ impl State {
             self.sync_settings();
             return;
         }
-        if job.target != self.target || self.read_job != Some(job.serial) {
+        if job.target != self.target {
+            return;
+        }
+        if self.history.preview_job == Some(job.serial) {
+            self.history.preview_job = None;
+            if let Some(v) = result {
+                self.history.preview_inputs(&v);
+            }
+            return;
+        }
+        if self.read_job != Some(job.serial) {
             return;
         }
         self.read_job = None;
@@ -429,6 +439,19 @@ impl State {
         if let Some(v) = result {
             self.history
                 .update(&v, &self.settings.label(view::AGENT), older);
+            if !older && !self.discord && self.is_linked() {
+                let live = self.active()
+                    && self.history.source == "provider"
+                    && !self.history.deferred_tail;
+                if self
+                    .history
+                    .track_inputs(if live { &v } else { &Value::Null })
+                {
+                    self.history.preview_job = Some(
+                        self.request(json!({"op":"read","id":self.target.1,"source":"discord"})),
+                    );
+                }
+            }
         } else {
             self.history.error = true;
         }
@@ -474,19 +497,6 @@ impl State {
 struct Client {
     state: State,
     desktop: view::Desktop,
-}
-fn icon() -> egui::IconData {
-    let image = image::load_from_memory_with_format(
-        include_bytes!("../../worker/src/admin/nightwire.png"),
-        image::ImageFormat::Png,
-    )
-    .expect("embedded Nightwire icon")
-    .into_rgba8();
-    egui::IconData {
-        width: image.width(),
-        height: image.height(),
-        rgba: image.into_raw(),
-    }
 }
 mod platform;
 fn main() -> anyhow::Result<()> {
