@@ -105,6 +105,18 @@ class ChatViewTest {
         } finally { controller.pause().stop().destroy() }
     }
 
+    @Test fun serverDictationSendsOnlyAudioAndRejectsMissingEngine() {
+        val pcm = byteArrayOf(0, 0, 1, 0)
+        val engine = Transport { body ->
+            assertEquals("dictate", body.getString("op"))
+            assertEquals(2, body.length())
+            assertEquals("AAABAA==", body.getString("pcm"))
+            JSONObject().put("ready", true).put("text", "Testing speech")
+        }
+        assertEquals("Testing speech", HostVoice.transcribe(engine, pcm))
+        assertTrue(runCatching { HostVoice.transcribe(Transport { JSONObject() }, pcm) }.isFailure)
+    }
+
     @Test fun speechRevisesOnlyItsOwnWords() {
         val editor = android.widget.EditText(RuntimeEnvironment.getApplication())
         editor.setText("Before old text after")

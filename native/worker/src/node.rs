@@ -12,6 +12,7 @@ use std::io::IsTerminal;
 
 mod android;
 pub(crate) mod clear;
+mod dictate;
 mod dispatch;
 pub(crate) mod durable;
 mod inbox;
@@ -376,6 +377,9 @@ impl Node {
         if matches!(op, "android_build" | "android_build_status") {
             let node = self.clone();
             return tokio::task::spawn_blocking(move || android::build::handle(&node, &v)).await?;
+        }
+        if op == "dictate" {
+            return dictate::handle(v).await;
         }
         if op == "open_link" {
             let id = field(&v, "id")?;

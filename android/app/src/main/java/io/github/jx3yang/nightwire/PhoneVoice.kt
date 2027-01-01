@@ -35,6 +35,41 @@ internal class SpeechDraft(private val editor: EditText) {
 /** A single Android dictation belongs only to the current draft. */
 internal class PhoneVoice(private val k: Kit, private val editor: EditText) {
     companion object { const val REQUEST = 509 }
+    private var remote: HostVoice? = null
+    private var submit: (() -> Unit)? = null
+
+    fun finishBeforeSend(send: () -> Unit): Boolean {
+        val session = remote ?: return false
+        if (submit == null) submit = send
+        listening = false
+        session.finish()
+        return true
+    }
+
+    private fun begin() {
+        val api = (activity as? MainActivity)?.host?.api ?: return start()
+        var draft = SpeechDraft(editor)
+        val session = HostVoice(api, { words, complete ->
+            draft.update(words)
+            if (complete) draft = SpeechDraft(editor)
+        }, { success ->
+            val resume = listening
+            val send = submit
+            cancel()
+            if (success) send?.invoke()
+            else if (resume && button.isShown) {
+                notice("PC speech unavailable. Using Android. Repeat any missing words.")
+                start()
+            } else notice("PC speech interrupted. Check your draft before sending.")
+        })
+        remote = session
+        listening = true
+        button.setColorFilter(k.danger)
+        button.contentDescription = "Finish dictation"
+        button.tooltipText = button.contentDescription
+        session.start()
+    }
+
     private var pending = false
     private var current: SpeechRecognizer? = null
     private val activity get() = k.context as? Activity
@@ -57,6 +92,9 @@ internal class PhoneVoice(private val k: Kit, private val editor: EditText) {
 
     fun pause() { if (!pending) cancel() }
     fun cancel() {
+        remote?.cancel()
+        remote = null
+        submit = null
         pending = false
         listening = false
         retries = 0
@@ -74,7 +112,7 @@ internal class PhoneVoice(private val k: Kit, private val editor: EditText) {
         if (!pending) return
         pending = false
         val host = activity ?: return
-        if (granted && button.isShown) start()
+        if (granted && button.isShown) begin()
         else if (!granted) {
             android.app.AlertDialog.Builder(host).setTitle("Microphone access")
                 .setMessage("Allow Microphone under Nightwire → Permissions to dictate into this chat.")
@@ -88,6 +126,11 @@ internal class PhoneVoice(private val k: Kit, private val editor: EditText) {
 
     private fun toggle() {
         val host = activity ?: return
+        remote?.let {
+            listening = false
+            it.finish()
+            return
+        }
         if (listening) {
             listening = false
             if (current == null) { cancel(); return }
@@ -97,7 +140,7 @@ internal class PhoneVoice(private val k: Kit, private val editor: EditText) {
         else if (host.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             pending = true
             host.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST)
-        } else start()
+        } else begin()
     }
 
     private fun start() {

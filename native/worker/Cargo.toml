@@ -4,6 +4,7 @@ version="0.1.0"
 edition="2024"
 
 [dependencies]
+speech = { git = "https://github.com/jx3yang/speech", rev = "4f106b42b751d1b698e00b0a18f95c7d6d156743" }
 nightwire-transcript = { path = "../transcript" }
 nightwire-mesh={path="../mesh"}
 anyhow="1"

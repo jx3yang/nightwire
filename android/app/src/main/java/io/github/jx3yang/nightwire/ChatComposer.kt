@@ -352,7 +352,7 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
     }
 
     private fun submit() {
-        if (busy) return
+        if (busy || voice.finishBeforeSend(::submit)) return
         val original = text()
         voice.cancel()
         if (original.trim().equals("/resend", true)) {

@@ -70,8 +70,8 @@ internal class SessionTransport(private val machine: Machine) : Transport, AutoC
             if (op == "events") poll = c
             c.instanceFollowRedirects = false
             c.useCaches = false
-            c.connectTimeout = 8_000
-            c.readTimeout = if (image) 45_000 else if (op == "events") 25_000 else 20_000
+            c.connectTimeout = if (op == "dictate") 3_000 else 8_000
+            c.readTimeout = if (op == "dictate") 9_000 else if (image) 45_000 else if (op == "events") 25_000 else 20_000
             c.requestMethod = "POST"
             c.doOutput = true
             c.setFixedLengthStreamingMode(payload.size)

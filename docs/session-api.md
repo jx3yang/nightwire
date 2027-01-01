@@ -1,5 +1,9 @@
 # Developing Nightwire from a live chat
 
+## Voice dictation
+
+A paired client sends `{"op":"dictate"}` to warm the Windows Speech engine. Add `"pcm"` containing standard base64 of 16 kHz mono signed 16-bit little-endian samples for a transcription (up to 16 seconds). Each request stands alone. A successful reply includes `"ready":true` and a `text` string. The phone replaces the current preview as the segment grows, then appends the next segment. No chat or agent turn is created. Use only the authenticated encrypted connection for remote audio. Audio is held in memory and discarded.
+
 ## Remote links
 
 On an explicit click, send `{"op":"open_link","id":"<session>","path":"<original Markdown destination>"}` through the paired Session API. The host checks up to eight recent transcript pages for a matching agent link. An unavailable target returns no URL. Keep the returned URL private. It grants access for up to an hour, including from other devices on the same Tailscale account that have the link. The listener ends if the API restarts.
