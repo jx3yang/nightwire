@@ -27,12 +27,14 @@ impl Linked {
             &self.store.file,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
-        machine::rows(
+        let mut rows = machine::rows(
             &self.store,
             &db,
             |id| names.get(id).cloned().or_else(|| self.api.cached_name(id)),
             |_, state| state,
-        )
+        )?;
+        crate::koji::annotate(&db, &mut rows);
+        Ok(rows)
     }
     pub(super) async fn list(&self) -> Result<Vec<Value>> {
         self.api.check(&self.store, &self.store.parent).await?;

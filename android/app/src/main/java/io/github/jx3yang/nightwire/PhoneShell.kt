@@ -274,6 +274,8 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
                             .withZone(java.time.ZoneId.systemDefault()).format(java.time.Instant.ofEpochSecond(reset))
                         if (due > 0) "5h limit · Auto-resume $time" else "5h limit · Reset $time"
                     }
+                    failed && session.chatString("failure_reason").isNotBlank() -> session.chatString("failure_reason")
+                    failed && session.chatString("agent") == "koji" -> "No detail from Koji. Check credits and connection"
                     enabled -> "Auto-resume on"
                     else -> ""
                 }

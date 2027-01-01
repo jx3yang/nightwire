@@ -16,6 +16,12 @@ pub const AGENT: usize = 13;
 fn failed_label(row: &Value, policy: &Value) -> String {
     let due = policy["due"].as_u64().filter(|_| policy["enabled"] == true);
     let Some(at) = due.or_else(|| row["limit_reset"].as_u64()) else {
+        if let Some(label) = row["failure_reason"].as_str() {
+            return format!("Failed — {label}");
+        }
+        if row["agent"] == "koji" {
+            return "Failed — Koji reported no detail. Check API credits and connection".into();
+        }
         return "Failed — reason unavailable".into();
     };
     let time = crate::local_time::stamp(&serde_json::json!({"unix":at}));
@@ -30,6 +36,13 @@ fn failed_label(row: &Value, policy: &Value) -> String {
 #[test]
 fn only_confirmed_limits_show_a_reset_and_only_armed_ones_promise_resume() {
     use serde_json::json;
+    assert_eq!(
+        failed_label(
+            &json!({"agent":"koji","failure_reason":"OpenAI API credits exhausted"}),
+            &Value::Null
+        ),
+        "Failed — OpenAI API credits exhausted"
+    );
     assert_eq!(
         failed_label(&json!({}), &json!({"enabled":true})),
         "Failed — reason unavailable"

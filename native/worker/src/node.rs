@@ -697,6 +697,7 @@ impl Node {
             )?;
             for row in q.query_map([cwd],|r|Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"agent":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?,"model":r.get::<_,Option<String>>(4)?,"effort":r.get::<_,Option<String>>(5)?,"limit_reset":r.get::<_,Option<i64>>(7)?,"activity_ms":r.get::<_,Option<i64>>(6)?.unwrap_or_default()*1000})))?{sessions.push(row?);}
         }
+        crate::koji::annotate(&self.db.lock().unwrap(), &mut sessions);
         sessions.extend(linked);
         lineage::append(
             self.linked.as_ref().map(|l| &l.store),
@@ -1060,11 +1061,18 @@ impl Node {
                 log_event("Standalone session update failed");
             }
         }
-        if !matches!(task.await, Ok(Ok(()))) && state != "Stopped" {
+        let result = task.await;
+        if !matches!(result, Ok(Ok(()))) && state != "Stopped" {
             state = "Failed";
         }
         let db = self.db.lock().unwrap();
         self.turns.lock().unwrap().remove(&id);
+        if state == "Failed"
+            && let Ok(Err(reason)) = result
+            && crate::koji::remember(&db, &id, &reason, false).is_err()
+        {
+            log_event("Could not save Koji failure");
+        }
         if self.runtime.is_some() {
             if durable::finish_limit(&db, &id, state, Some(&answer), reset).is_err() {
                 log_event("Runner completion unavailable");

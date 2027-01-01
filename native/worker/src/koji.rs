@@ -327,6 +327,113 @@ fn activity_exposes_only_public_labels() {
     assert!(activity_label(&json!({"type":"tool_start","arguments":"private"})).is_none());
 }
 
+const FAILURES: &[(&str, &str)] = &[
+    ("credits", "OpenAI API credits exhausted"),
+    (
+        "quota",
+        "OpenAI API quota exceeded. Check billing and limits",
+    ),
+    ("rate_limit", "OpenAI request rate limit reached"),
+    ("http_429", "OpenAI HTTP 429. Check quota and rate limits"),
+    ("auth", "Koji API credentials unavailable or rejected"),
+    ("access", "OpenAI project or model access denied"),
+    ("model", "OpenAI model unavailable"),
+    ("server", "OpenAI service error"),
+    ("connection", "Koji lost the model connection"),
+    ("session", "Koji could not open or save the session"),
+    ("turn_limit", "Koji turn request limit reached"),
+    ("image", "Koji rejected an image"),
+    ("io", "Koji input or output failed"),
+    ("sandbox", "Koji sandbox setup failed"),
+    ("api", "Koji API error. Check credits and provider status"),
+    (
+        "bridge",
+        "Koji bridge failed. Check the executable and session",
+    ),
+    ("missing", MISSING),
+];
+pub(crate) fn safe_failure(text: &str) -> Option<&'static str> {
+    FAILURES
+        .iter()
+        .find(|(_, label)| *label == text)
+        .map(|(_, label)| *label)
+}
+fn reason(code: &str) -> &'static str {
+    FAILURES.iter().find(|(tag, _)| *tag == code).map_or(
+        "Koji bridge failed. Check the executable and session",
+        |(_, label)| *label,
+    )
+}
+
+// Old profiles and in-flight runners may have no failure record.
+pub(crate) fn remember(
+    db: &rusqlite::Connection,
+    id: &str,
+    label: &str,
+    linked: bool,
+) -> Result<()> {
+    let Some(reason) = safe_failure(label) else {
+        return Ok(());
+    };
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS koji_failure(id TEXT PRIMARY KEY,reason TEXT NOT NULL)",
+    )?;
+    db.execute_batch(if linked {
+        "CREATE TRIGGER IF NOT EXISTS reset_koji_failure AFTER INSERT ON activity WHEN NEW.state!='Failed' BEGIN DELETE FROM koji_failure WHERE id=NEW.tid; END"
+    } else {
+        "CREATE TRIGGER IF NOT EXISTS reset_koji_failure AFTER UPDATE OF state ON sessions WHEN NEW.state!='Failed' BEGIN DELETE FROM koji_failure WHERE id=NEW.id; END"
+    })?;
+    db.execute(
+        "INSERT OR REPLACE INTO koji_failure VALUES(?,?)",
+        [id, reason],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn annotate(db: &rusqlite::Connection, rows: &mut [Value]) {
+    if !rows
+        .iter()
+        .any(|r| r["agent"] == "koji" && r["state"] == "Failed")
+    {
+        return;
+    }
+    let Ok(mut query) = db.prepare("SELECT reason FROM koji_failure WHERE id=?") else {
+        return;
+    };
+    for row in rows {
+        if row["agent"] == "koji"
+            && row["state"] == "Failed"
+            && let Some(id) = row["id"].as_str()
+            && let Ok(label) = query.query_row([id], |r| r.get::<_, String>(0))
+            && let Some(label) = safe_failure(&label)
+        {
+            row["failure_reason"] = label.into();
+        }
+    }
+}
+
+#[test]
+fn failures_are_allowlisted_and_cleared_next_run() -> Result<()> {
+    for linked in [true, false] {
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE activity(tid TEXT,state TEXT); CREATE TABLE sessions(id TEXT,state TEXT); INSERT INTO sessions VALUES('a','Running')")?;
+        let mut rows = [json!({"id":"a","agent":"koji","state":"Failed"})];
+        remember(&db, "a", "private", linked)?;
+        annotate(&db, &mut rows);
+        assert!(rows[0]["failure_reason"].is_null());
+        remember(&db, "a", reason("credits"), linked)?;
+        annotate(&db, &mut rows);
+        assert_eq!(rows[0]["failure_reason"], "OpenAI API credits exhausted");
+        db.execute_batch(
+            "INSERT INTO activity VALUES('a','Running'); UPDATE sessions SET state='Running'",
+        )?;
+        rows[0]["failure_reason"] = Value::Null;
+        annotate(&db, &mut rows);
+        assert!(rows[0]["failure_reason"].is_null());
+    }
+    Ok(())
+}
+
 async fn converse(
     req: Request,
     commands: UnboundedReceiver<Command>,
@@ -429,6 +536,7 @@ async fn converse(
                 ensure!(pipe.child.wait().await?.success());
                 return pipe.finish(answer);
             }
+            Some("error") => bail!("{}", reason(v["reason"].as_str().unwrap_or_default())),
             _ => bail!("Koji failed"),
         }
     }
@@ -443,8 +551,10 @@ pub async fn run(
     if !installed() {
         return Err(MISSING.into());
     }
-    converse(req, commands, events).await.map_err(|_| {
-        "Koji failed. Check the Rust executable, checkpoint, credentials and Git Bash.".into()
+    converse(req, commands, events).await.map_err(|e| {
+        safe_failure(&e.to_string())
+            .unwrap_or(reason("bridge"))
+            .to_owned()
     })
 }
 

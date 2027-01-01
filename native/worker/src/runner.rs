@@ -1,5 +1,6 @@
 //! A private, per-turn mailbox. A runner owns the CLI and remains connected to
 //! it when no Discord application is attached. Only the application owns delivery.
+use crate::koji;
 use anyhow::{Context, Result, ensure};
 use nightwire_agent::{Command, Event, Request};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -202,7 +203,14 @@ async fn drive(
     for id in choices.keys() {
         close_choice(&db, *id)?;
     }
-    let ok = matches!(provider.await, Ok(Ok(())));
+    let result = provider.await;
+    if let Ok(Err(message)) = &result
+        && let Some(label) = koji::safe_failure(message)
+    {
+        db.execute_batch("CREATE TABLE IF NOT EXISTS runner_failure(label TEXT)")?;
+        db.execute("INSERT INTO runner_failure VALUES(?)", [label])?;
+    }
+    let ok = matches!(result, Ok(Ok(())));
     db.execute("INSERT INTO finished VALUES(?)", [ok])?;
     ensure!(ok, "agent failed");
     Ok(())
@@ -304,9 +312,11 @@ pub fn attach(
     acks.db.pragma_update(None, "synchronous", "NORMAL")?;
     Ok((
         tokio::spawn(async move {
-            pump(dir, db, rx, tx, next)
-                .await
-                .map_err(|_| "Runner disconnected.".to_owned())
+            pump(dir, db, rx, tx, next).await.map_err(|e| {
+                koji::safe_failure(&e.to_string())
+                    .unwrap_or("Runner disconnected.")
+                    .to_owned()
+            })
         }),
         acks,
     ))
@@ -375,6 +385,14 @@ async fn pump(
                     finish_inputs(&mut db, &mut rx)?;
                     closed = true;
                     continue;
+                }
+                if done == Some(false)
+                    && let Ok(label) = db.query_row("SELECT label FROM runner_failure", [], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    && let Some(reason) = koji::safe_failure(&label)
+                {
+                    anyhow::bail!("{reason}");
                 }
                 ensure!(done == Some(true), "runner interrupted");
                 return Ok(());

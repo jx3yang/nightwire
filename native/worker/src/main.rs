@@ -639,13 +639,23 @@ impl App {
         if !terminal {
             self.runners.finishing(tid);
         }
-        if task.await?.is_err() {
+        if let Err(message) = task.await? {
+            let safe = koji::safe_failure(&message);
+            if let Some(label) = safe
+                && self
+                    .store
+                    .db()
+                    .and_then(|db| koji::remember(&db, tid, label, true))
+                    .is_err()
+            {
+                log_event("Could not save Koji failure");
+            }
             card.finish(self, tid, State::Failed).await;
             self.api
                 .send(
                     &self.store,
                     tid,
-                    "Agent failed. Check the CLI, session and access settings.",
+                    safe.unwrap_or("Agent failed. Check the CLI, session and access settings."),
                     self.store.alerts(tid).unwrap_or(false),
                 )
                 .await?;
