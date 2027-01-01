@@ -50,6 +50,7 @@ struct Row {
     item: usize,
     depth: usize,
     children: usize,
+    unread_children: usize,
     last: bool,
     guides: u64,
     unread: bool,
@@ -86,7 +87,7 @@ fn rows(
         .iter()
         .map(|v| v["activity_ms"].as_i64().unwrap_or_default())
         .collect();
-    let mut unread: Vec<_> = items.iter().map(|v| v["unread"] == true).collect();
+    let mut unread_children = vec![0; items.len()];
     let mut counts = vec![0; items.len()];
     let parent = |i: usize| indices.get(field(&items[i], "parent")).copied();
     for (i, s) in items.iter().enumerate() {
@@ -112,7 +113,7 @@ fn rows(
         for j in chain {
             counts[j] += 1;
             activity[j] = activity[j].max(activity[i]);
-            unread[j] |= s["unread"] == true;
+            unread_children[j] += usize::from(s["unread"] == true);
             matched[j] |= matched[i];
         }
     }
@@ -136,7 +137,8 @@ fn rows(
             depth,
             last,
             children: counts[item],
-            unread: unread[item],
+            unread: items[item]["unread"] == true,
+            unread_children: unread_children[item],
             guides,
         });
         if !query.is_empty() || open.contains(field(&items[item], "id")) {
@@ -183,7 +185,7 @@ fn arranged(
         let folded = sorting || (collapsed && query.is_empty());
         out.push(Entry::Heading {
             folder: folder.into(),
-            unread: bucket.iter().any(|r| r.unread),
+            unread: bucket.iter().any(|r| r.unread || r.unread_children > 0),
             count: bucket.iter().filter(|r| r.depth == 0).count(),
             folded,
         });
@@ -719,8 +721,9 @@ impl Tree {
                 let expanded = self.expanded.contains(id) || !self.query.is_empty();
                 let mut hit = area;
                 let branch = info.children > 0;
+                let chip_width = if info.unread_children > 0 { 78. } else { 44. };
                 if branch {
-                    hit.max.x -= 49.;
+                    hit.max.x -= chip_width + 5.;
                 }
                 let menu = drag.is_none() && ui.rect_contains_pointer(hit) && hit.width() > 120.;
                 let actions =
@@ -880,13 +883,17 @@ impl Tree {
                     resp.on_hover_text(title);
                 }
                 if branch {
-                    let chip =
-                        Rect::from_center_size(area.right_center() - vec2(25., 0.), vec2(44., 26.));
+                    let chip = Rect::from_center_size(
+                        area.right_center() - vec2(chip_width * 0.5 + 3., 0.),
+                        vec2(chip_width, 26.),
+                    );
                     let resp = ui
                         .interact(chip, ui.id().with(("children", id)), Sense::click())
                         .on_hover_cursor(CursorIcon::PointingHand);
                     let hot = hover(ui, &resp);
-                    p.rect_filled(chip, 9, t.accent.gamma_multiply(0.09 + 0.12 * hot));
+                    let unread = info.unread_children;
+                    let tint = if unread > 0 { 0.19 } else { 0.09 };
+                    p.rect_filled(chip, 9, t.accent.gamma_multiply(tint + 0.12 * hot));
                     let at = chip.left_center() + vec2(9., 0.);
                     let stem = if expanded {
                         vec![vec2(-3., -2.), vec2(0., 1.), vec2(3., -2.)]
@@ -900,7 +907,11 @@ impl Tree {
                     p.text(
                         chip.center() + vec2(5., 0.),
                         Align2::CENTER_CENTER,
-                        info.children.to_string(),
+                        match unread {
+                            0 => info.children.to_string(),
+                            1..=99 => format!("{unread} unread"),
+                            _ => "99+ unread".into(),
+                        },
                         FontId::proportional(12.),
                         t.accent,
                     );
@@ -909,7 +920,15 @@ impl Tree {
                     } else {
                         "Show subagents"
                     };
-                    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, action));
+                    let action = if unread > 0 {
+                        format!(
+                            "{action} · {unread} of {} subagent chats unread",
+                            info.children
+                        )
+                    } else {
+                        action.to_owned()
+                    };
+                    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &action));
                     if resp.on_hover_text(action).clicked() {
                         toggle = Some(id.to_owned());
                     }
@@ -994,6 +1013,82 @@ impl Tree {
 }
 
 #[test]
+fn reading_a_lead_clears_its_dot_even_with_unread_descendants_on_both_tabs() {
+    let (mut s, mut jobs) = crate::tests::fixture();
+    let lead = s
+        .sessions
+        .iter()
+        .position(|row| row["id"] == "linked:0")
+        .unwrap();
+    s.sessions.push(
+        serde_json::json!({"id":"nested","parent":"child:0:1","agent":"codex","state":"Subagent"}),
+    );
+    for row in &mut s.sessions {
+        if matches!(field(row, "id"), "linked:0" | "child:0:1" | "nested") {
+            row["unread"] = true.into();
+            row["version"] = 7.into();
+        }
+    }
+    let check = |s: &State, own: bool, n: usize| {
+        for latest in [true, false] {
+            for open in [
+                HashSet::new(),
+                HashSet::from(["linked:0".into(), "child:0:1".into()]),
+            ] {
+                let entries = arranged(s, &open, "", latest, false);
+                let row = entries
+                    .iter()
+                    .filter_map(Entry::row)
+                    .find(|r| r.item == lead)
+                    .unwrap();
+                assert_eq!(row.unread, own);
+                assert_eq!(row.unread_children, n);
+                assert_eq!(row.children, 4);
+                if !open.is_empty() {
+                    assert_eq!(
+                        entries
+                            .iter()
+                            .filter_map(Entry::row)
+                            .filter(|r| r.depth > 0 && r.unread)
+                            .count(),
+                        n
+                    );
+                }
+                if !latest {
+                    assert_eq!(
+                        entries
+                            .iter()
+                            .any(|e| matches!(e, Entry::Heading { unread: true, .. })),
+                        own || n > 0
+                    );
+                }
+            }
+        }
+    };
+    check(&s, true, 2);
+    s.history.unread_version = Some(7);
+    s.mark_visible(true);
+    let job = jobs.try_recv().unwrap();
+    assert_eq!(
+        job.body,
+        serde_json::json!({"op":"seen","id":"linked:0","version":7})
+    );
+    s.reply((job, Some(serde_json::json!({"unread":false}))));
+    assert!(jobs.try_recv().is_err(), "never mark hidden subagents read");
+    check(&s, false, 2);
+    // Simulate list refreshes after a second client reads each subagent.
+    for (id, left) in [("nested", 1), ("child:0:1", 0)] {
+        let mut sessions = s.sessions.clone();
+        sessions.iter_mut().find(|v| v["id"] == id).unwrap()["unread"] = false.into();
+        s.refresh();
+        let list = jobs.try_recv().unwrap();
+        assert_eq!(list.body["op"], "list");
+        s.reply((list, Some(serde_json::json!({"sessions":sessions}))));
+        check(&s, false, left);
+    }
+}
+
+#[test]
 fn collapsed_folder_keeps_unread_descendants_visible() {
     let (mut s, _) = crate::tests::fixture();
     s.organize(Edit::Session {
@@ -1033,7 +1128,8 @@ fn expand_and_search_include_real_ancestors() {
     active[3]["activity_ms"] = 15.into();
     active[3]["unread"] = true.into();
     let latest = rows(&active, &Default::default(), "", &Library::default(), true);
-    assert!(latest[0].unread && latest[0].item == 0);
+    assert!(!latest[0].unread && latest[0].item == 0);
+    assert_eq!(latest[0].unread_children, 1);
     active[1]["activity_ms"] = 20.into();
     assert_eq!(
         rows(&active, &Default::default(), "", &Library::default(), true)[0].item,

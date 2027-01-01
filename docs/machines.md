@@ -125,16 +125,18 @@ Folders group chats across clients on the same host. They do not change the agen
 
 **Folders** keeps your custom order. Drag a heading to move a folder. The list temporarily collapses so you can drop it between other folders. **Latest** shows leads sorted by the newest activity anywhere in their branch. Expand a lead to open its subagents. Switching views preserves the current conversation, draft and folder order.
 
-A **blue dot** means a chat has a new reply. It also appears on the parent and folder, even when collapsed. Bring the conversation into focus and scroll to the latest message to clear it on all paired clients of that host. Opening a parent leaves unread children marked. Background refreshes, searching history and tool calls alone do not mark chats read. Existing history starts read. Terminal changes appear on the next inventory refresh. Reading a transcript directly in a terminal or in Discord does not send a read receipt.
+A **blue dot** on a chat means that chat has a new reply. Bring the conversation into focus and scroll to the latest message to clear it on all paired clients of that host. The branch button shows **2 unread** when two subagent chats still have unread replies. Click it to expand the branch. Each subagent keeps its own read position. The folder dot stays until all its chats are read, including nested subagents.
+
+Background refreshes, searching history and tool calls alone do not mark chats read. Existing history starts read. Terminal changes appear on the next inventory refresh. Reading a transcript directly in a terminal or in Discord does not send a read receipt.
 
 If Latest looks unsorted and no unread dots appear, check the host with `.\desktop.cmd Status`. A client-only update can display Latest while an old host still omits timestamps. Those sessions keep their original list order. Update the [desktop host](session-api.md) as well as the window.
 
 <details>
 <summary>Compare Folders and Latest with the same sample conversations</summary>
 
-![Folders view with blue dots on two chats and their folders](desktop-folders.png)
+![Folders with blue dots for new replies and a separate branch button for two unread subagents](desktop-folders.png)
 
-![Latest view with the same two chats at the top](desktop-latest.png)
+![Latest with the read lead at the top and two unread subagent chats on its branch button](desktop-latest.png)
 
 </details>
 

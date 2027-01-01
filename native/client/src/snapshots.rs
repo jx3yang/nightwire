@@ -166,7 +166,10 @@ fn render_synthetic_conversations() {
         if matches!(name, "folders" | "latest") {
             activity_fixture(&mut s);
             for item in &mut s.sessions {
-                if matches!(item["id"].as_str(), Some("linked:3" | "linked:5")) {
+                if matches!(
+                    item["id"].as_str(),
+                    Some("linked:3" | "linked:5" | "child:0:0" | "child:0:2")
+                ) {
                     item["unread"] = true.into();
                     item["activity_ms"] = 1000.into();
                 }
