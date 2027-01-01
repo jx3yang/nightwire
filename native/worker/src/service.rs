@@ -44,7 +44,7 @@ fn start(name: &str) -> Result<()> {
     ensure!(task(name, "/Run").status()?.success(), "Cannot launch task");
     Ok(())
 }
-fn running(runtime: &Path) -> Result<bool> {
+pub(crate) fn running(runtime: &Path) -> Result<bool> {
     let lock = runtime.join("supervisor.lock");
     if !lock.exists() {
         return Ok(false);
@@ -196,6 +196,18 @@ fn install(
         ensure!(
             active == 0,
             "Active turns detected. Run migration when idle."
+        );
+    }
+    let mesh = config.with_file_name("mesh");
+    if was_running && mesh.join("unified.json").exists() && mesh.join("node.sqlite").exists() {
+        let db = rusqlite::Connection::open_with_flags(
+            mesh.join("node.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        ensure!(
+            !db.query_row("SELECT EXISTS(SELECT 1 FROM mesh_runs)", [], |r| r
+                .get::<_, bool>(0))?,
+            "Active desktop turns detected. Run migration when idle."
         );
     }
     let state = runtime.join("state.json");

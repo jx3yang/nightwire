@@ -157,7 +157,7 @@ pub(super) fn receipt(db: &Connection, id: &str, r: &nightwire_agent::Receipt) -
     tx.execute(
         "INSERT INTO desktop_history(id,prompt,answer,created,updated)
         SELECT id,prompt,'',unixepoch(),unixepoch() FROM desktop_followups
-        WHERE id=? AND seq=? AND state='sending'",
+        WHERE id=? AND seq=? AND state IN ('sending','unconfirmed')",
         params![id, seq],
     )?;
     let status = if r.recorded.is_some() {
@@ -167,7 +167,7 @@ pub(super) fn receipt(db: &Connection, id: &str, r: &nightwire_agent::Receipt) -
     };
     tx.execute(
         "UPDATE desktop_followups SET state=?,prompt=NULL WHERE id=? AND seq=?
-        AND state IN ('sending','accepted')",
+        AND state IN ('sending','accepted','unconfirmed')",
         params![status, id, seq],
     )?;
     tx.commit()?;
@@ -179,7 +179,7 @@ pub(super) fn rejected(db: &Connection, id: &str, mid: i64) -> Result<usize> {
         return Ok(0);
     };
     Ok(db.execute(
-        "UPDATE desktop_followups SET state='rejected' WHERE id=? AND seq=? AND state='sending'",
+        "UPDATE desktop_followups SET state='rejected' WHERE id=? AND seq=? AND state IN ('sending','unconfirmed')",
         params![id, seq],
     )?)
 }

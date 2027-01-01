@@ -11,6 +11,7 @@ pub struct TurnSettings {
     pub approval: bool,
 }
 
+#[derive(Clone)]
 pub struct Store {
     pub file: PathBuf,
     pub hourly: bool,

@@ -8,6 +8,8 @@ Nightwire Client
     +-- Laptop    ---- Tailscale HTTPS --- standalone host OR Discord service
 ```
 
+On the PC running Discord, [unified mode](session-api.md#one-supervisor-for-discord-and-the-session-api) shares one supervisor, the full Session API and live steering with Discord. The separate standalone mode below also works without a bot.
+
 Each host has one endpoint. The standalone host can start Codex, Claude or Koji sessions and resume its saved sessions in the same directory. The Discord service exposes existing linked threads with their current permissions, approval flow and Discord delivery. Run only one Discord gateway per bot. A second computer can run standalone without any Discord credentials.
 
 ![Windows chat client with a sample Codex conversation](desktop.png)

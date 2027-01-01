@@ -1,0 +1,714 @@
+//! One service supervisor and one launch pool. The Discord gateway and the
+//! authenticated API submit linked turns to the same per-thread controller.
+use super::*;
+use std::sync::{OnceLock, Weak};
+use tokio::net::TcpListener;
+
+pub(crate) struct Endpoint {
+    node: Arc<Node>,
+    listener: TcpListener,
+    secret: String,
+    locks: [fs::File; 2],
+}
+
+pub(super) fn lock(path: PathBuf) -> Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    file.try_lock().context("Another Session API is active")?;
+    Ok(file)
+}
+
+pub(crate) async fn prepare(app: &Arc<App>) -> Result<Option<Endpoint>> {
+    let root = config::root()?;
+    let setting = root.join("unified.json");
+    if !setting.try_exists()? {
+        return Ok(None);
+    }
+    let cwd: PathBuf = serde_json::from_slice(&fs::read(setting)?)?;
+    ensure!(cwd.is_absolute() && cwd.is_dir());
+    let pool =
+        PathBuf::from(env::var_os("NIGHTWIRE_RUNNERS").context("Independent runners required")?);
+    ensure!(pool == root.with_file_name("runtime").join("runners"));
+    let secret = config::host()?;
+    fs::create_dir_all(root.join("runtime"))?;
+    let locks = [
+        lock(root.join("runtime/supervisor.lock"))?,
+        lock(root.join("node.lock"))?,
+    ];
+    let listener = TcpListener::bind(ADDR).await?;
+    let mut node = Node::open(Connection::open(root.join("node.sqlite"))?, cwd, false)?;
+    node.inventory = Inventory::local();
+    node.runtime = Some(durable::Runtime::service(pool, app.control.clone()));
+    let node = connect_service(app, node)?;
+    Ok(Some(Endpoint {
+        node,
+        listener,
+        secret,
+        locks,
+    }))
+}
+fn connect_service(app: &Arc<App>, mut node: Node) -> Result<Arc<Node>> {
+    node.linked = Some(linked::Linked {
+        store: app.store.clone(),
+        api: Discord {
+            channels: app.api.channels.clone(),
+            http: app.api.http.clone(),
+            token: app.api.token.clone(),
+            #[cfg(test)]
+            mock: Some(crate::tests::MockDiscord::new(&app.store)),
+        },
+        bot: app
+            .recovery
+            .bot
+            .get()
+            .context("Gateway unavailable")?
+            .clone(),
+        names: tokio::sync::Mutex::new((Instant::now(), HashMap::new())),
+    });
+    node.service = Some(app.clone());
+    let node = Arc::new(node);
+    app.runners.sessions.bind(&node)?;
+    Ok(node)
+}
+
+impl Endpoint {
+    pub(crate) fn start(self, app: &Arc<App>) -> Result<()> {
+        let Self {
+            node,
+            listener,
+            secret,
+            locks,
+        } = self;
+        node.runtime.as_ref().unwrap().watch(&node)?;
+        let shutdown = app.clone();
+        tokio::spawn(async move {
+            let _locks = locks;
+            let _ = nightwire_mesh::listen(listener, secret, move |v| {
+                let host = node.clone();
+                async move {
+                    let app = host.service.as_ref().unwrap();
+                    let _guard = if matches!(
+                        v["op"].as_str(),
+                        Some("list" | "read" | "events" | "picture" | "home")
+                    ) {
+                        None
+                    } else {
+                        let guard = app.launches.try_read()?;
+                        ensure!(!app.draining.load(Ordering::Acquire));
+                        Some(guard)
+                    };
+                    host.handle(v).await
+                }
+            })
+            .await;
+            log_event("Session API listener stopped");
+            shutdown.shutdown.notify_one();
+        });
+        log_event("Unified Session API online");
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Sessions {
+    host: OnceLock<Weak<Node>>,
+    active: Mutex<HashMap<String, Active>>,
+}
+struct Active {
+    key: String,
+    steerable: bool,
+    stopping: bool,
+    progress: Option<(Instant, String)>,
+    question: Option<Value>,
+}
+
+impl Sessions {
+    fn bind(&self, node: &Arc<Node>) -> Result<()> {
+        ensure!(self.host.set(Arc::downgrade(node)).is_ok());
+        Ok(())
+    }
+    pub(crate) fn status(&self) -> &'static str {
+        if self.host.get().is_some() {
+            " · Unified Session API"
+        } else {
+            ""
+        }
+    }
+    fn node(&self) -> Option<Arc<Node>> {
+        self.host.get()?.upgrade()
+    }
+    fn notify(&self, tid: &str, kind: &str) {
+        if let Some(node) = self.node() {
+            let _ = node.db.lock().unwrap().execute(
+                "INSERT INTO mesh_events(session,kind) VALUES(?,?)",
+                params![format!("linked:{tid}"), kind],
+            );
+        }
+    }
+    pub(crate) fn token(&self, tid: &str) -> Option<String> {
+        self.active.lock().unwrap().get(tid).map(|s| s.key.clone())
+    }
+    pub(crate) fn started(&self, tid: &str, agent: &str, saved: Option<&handover::Saved>) {
+        if self.host.get().is_none() {
+            return;
+        }
+        let Some(key) = saved
+            .and_then(|s| s.data["turn_key"].as_str())
+            .map(str::to_owned)
+            .or_else(|| config::random().ok().map(|s| s[..32].to_owned()))
+        else {
+            return;
+        };
+        self.active.lock().unwrap().insert(
+            tid.into(),
+            Active {
+                key,
+                steerable: agent != "koji",
+                stopping: false,
+                progress: None,
+                question: None,
+            },
+        );
+        self.notify(tid, "started");
+    }
+    fn binding(&self, tid: &str) -> Option<String> {
+        let node = self.node()?;
+        dispatch::binding(&node.service.as_ref()?.store, tid)
+            .ok()
+            .map(|b| b.key)
+    }
+    // A Discord-created turn can be steered before the provider assigns
+    // its first session ID. Move only receipts for that exact new binding.
+    pub(crate) fn session(&self, app: &App, tid: &str, sid: &str) -> Result<()> {
+        let Some(node) = self.node() else {
+            return app.store.session(tid, sid);
+        };
+        let _live = app.live.lock().unwrap();
+        let before = dispatch::binding(&app.store, tid)?;
+        app.store.session(tid, sid)?;
+        if before.sid.is_none() {
+            let after = dispatch::binding(&app.store, tid)?;
+            let mut db = node.db.lock().unwrap();
+            let tx = db.transaction()?;
+            for table in ["desktop_followups", "desktop_history"] {
+                tx.execute(
+                    &format!("UPDATE {table} SET id=? WHERE id=?"),
+                    params![after.key, before.key],
+                )?;
+            }
+            tx.commit()?;
+        }
+        Ok(())
+    }
+    pub(crate) fn finished(&self, tid: &str) {
+        let Some(node) = self.node() else { return };
+        self.active.lock().unwrap().remove(tid);
+        let key = self.binding(tid);
+        let _ = node.db.lock().unwrap().execute(
+            "UPDATE desktop_followups SET state='unconfirmed' WHERE id=? AND state='sending'",
+            [key],
+        );
+        self.notify(tid, "finished");
+    }
+    pub(super) fn decorate(&self, tid: &str, page: &mut Value) {
+        let turns = self.active.lock().unwrap();
+        page["owned"] = turns.contains_key(tid).into();
+        if let Some(active) = turns.get(tid) {
+            page["state"] = "Running".into();
+            page["stopping"] = active.stopping.into();
+            if active.steerable && !active.stopping {
+                page["steer"] = active.key.clone().into();
+                if let Some(q) = &active.question {
+                    page["question"] = q.clone();
+                }
+            }
+            if let Some((at, label)) = &active.progress {
+                page["progress"] = json!({"text":label,"age":at.elapsed().as_secs()});
+            }
+        }
+    }
+    pub(crate) fn event(&self, tid: &str, event: &Event) {
+        let Some(host) = self.node() else { return };
+        let kind = match event {
+            Event::Steered(r) if r.message.is_some_and(|n| n < 0) => {
+                let Some(public) = self.binding(tid) else {
+                    return;
+                };
+                if steering::receipt(&host.db.lock().unwrap(), &public, r).is_err() {
+                    log_event("Linked receipt unavailable")
+                }
+                "receipt"
+            }
+            Event::SteerRejected(mid) if *mid < 0 => {
+                let Some(public) = self.binding(tid) else {
+                    return;
+                };
+                if steering::rejected(&host.db.lock().unwrap(), &public, *mid).is_err() {
+                    log_event("Linked rejection unavailable")
+                }
+                "receipt"
+            }
+            Event::Progress(label) => {
+                let mut turns = self.active.lock().unwrap();
+                let Some(turn) = turns.get_mut(tid) else {
+                    return;
+                };
+                let text = label.chars().take(100).collect::<String>();
+                if turn
+                    .progress
+                    .as_ref()
+                    .is_some_and(|(at, last)| *last == text && at.elapsed().as_secs() < 5)
+                {
+                    return;
+                }
+                turn.progress = Some((Instant::now(), text));
+                "activity"
+            }
+            Event::Question(text) => {
+                if let Some(t) = self.active.lock().unwrap().get_mut(tid) {
+                    t.question = config::random()
+                        .ok()
+                        .map(|k| json!({"text":text,"key":k,"options":[]}));
+                }
+                "activity"
+            }
+            Event::Commentary(_) | Event::Answer(_) | Event::Stopped | Event::FiveHourLimit(_) => {
+                if let Some(t) = self.active.lock().unwrap().get_mut(tid) {
+                    t.progress = None;
+                    t.question = None;
+                    if !matches!(event, Event::Commentary(_)) {
+                        t.stopping = true;
+                    }
+                }
+                "message"
+            }
+            _ => return,
+        };
+        self.notify(tid, kind);
+    }
+    pub(crate) fn choice(&self, tid: &str, key: &str, text: &str, options: &[String]) {
+        if let Some(t) = self.active.lock().unwrap().get_mut(tid) {
+            t.question = Some(json!({"key":key,"text":text,"options":options}));
+        }
+        self.notify(tid, "activity");
+    }
+    pub(crate) fn close_question(&self, tid: &str, key: &str) {
+        if let Some(t) = self.active.lock().unwrap().get_mut(tid)
+            && t.question.as_ref().is_some_and(|q| q["key"] == key)
+        {
+            t.question = None;
+        }
+        self.notify(tid, "activity");
+    }
+}
+
+pub(super) async fn input(host: &Node, app: &Arc<App>, tid: &str, v: Value) -> Result<Value> {
+    let key = field(&v, "request_id")?.to_owned();
+    ensure!(key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()));
+    let (v, paths) = if matches!(v["op"].as_str(), Some("send_images" | "steer_images")) {
+        let dir = host.picture_dir()?;
+        tokio::task::spawn_blocking(move || {
+            let mut body = v;
+            let paths = pictures::prepare(&dir, &mut body, false)?;
+            Ok::<_, anyhow::Error>((body, paths))
+        })
+        .await??
+    } else {
+        (v, vec![])
+    };
+    let op = field(&v, "op")?;
+    let public = field(&v, "id")?;
+    let text = if op == "stop" {
+        ""
+    } else {
+        let prompt = field(&v, "prompt")?;
+        ensure!(!prompt.trim().is_empty() && !prompt.contains('\0'));
+        prompt
+    };
+    let profiles = if op == "send" {
+        Some(commands::catalog::profiles().await)
+    } else {
+        None
+    };
+    let _thread = app.recovery.lock(tid).await;
+    let mut live = app.live.lock().unwrap();
+    ensure!(!app.draining.load(Ordering::Acquire) && !app.runners.frozen.load(Ordering::Acquire));
+    let s = &app.store;
+    let binding = dispatch::binding(s, tid)?;
+    let sessions = &app.runners.sessions;
+    // Lock order: live -> active -> node DB. Never hold a lock across network I/O.
+    let mut turns = sessions.active.lock().unwrap();
+    let mut db = host.db.lock().unwrap();
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if let Some(id) = tx
+        .query_row("SELECT id FROM sent WHERE key=?", [&key], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+    {
+        return Ok(json!({"status":"duplicate","id":id}));
+    }
+    tx.execute("INSERT INTO sent VALUES(?,?)", params![key, public])?;
+    if op == "send" {
+        ensure!(v.get("steer").is_none());
+        if binding.sid.is_none() {
+            return Ok(json!({"status":"missing session, start a new one"}));
+        }
+        if live.contains_key(tid) || binding.busy || s.pending(tid)? > 0 {
+            return Ok(json!({"status":"busy"}));
+        }
+        let mut settings = s.turn(tid, text.into())?;
+        ensure!(settings.agent == binding.agent && settings.request.session == binding.sid);
+        if binding
+            .sid
+            .as_ref()
+            .is_some_and(|id| app.session_busy(&binding.agent, id))
+        {
+            return Ok(json!({"status":"busy"}));
+        }
+        let req = &mut settings.request;
+        (req.model, req.effort) =
+            profiles
+                .unwrap()
+                .resolve(&binding.agent, &v, (req.model.take(), req.effort.take()))?;
+        req.images = paths;
+        // Keep the original binding, cwd, persona, approval and workflow. A
+        // linked client participates in the same channel delivery as Discord.
+        tx.execute("DELETE FROM desktop_followups WHERE id=?", [&binding.key])?;
+        tx.execute("INSERT INTO desktop_history(id,prompt,answer,created,updated) VALUES(?,?,'',unixepoch(),unixepoch())",params![binding.key,text])?;
+        tx.commit()?;
+        drop(db);
+        drop(turns);
+        if v.get("model").is_some() || v.get("effort").is_some() {
+            ensure!(
+                s.db()?.execute(
+                    "UPDATE prefs SET model=?,effort=? WHERE tid=?",
+                    params![req.model, req.effort, tid]
+                )? == 1
+            );
+        }
+        app.launch_locked(&mut live, tid.into(), settings, None, false, false)?;
+        let steer = sessions.token(tid).filter(|_| binding.agent != "koji");
+        return Ok(json!({"status":"accepted","id":public,"steer":steer}));
+    }
+    let Some(turn) = turns.get_mut(tid).filter(|t| !t.stopping) else {
+        return Ok(json!({"status":"turn ended"}));
+    };
+    let sender = live
+        .get(tid)
+        .filter(|tx| !tx.is_closed())
+        .context("Turn ended")?;
+    if op == "stop" {
+        if v.get("target_turn").is_some() && v["target_turn"] != turn.key {
+            return Ok(json!({"status":"idle"}));
+        }
+        tx.commit()?;
+        sender
+            .send(Command::Stop)
+            .map_err(|_| anyhow::anyhow!("Turn ended"))?;
+        turn.stopping = true;
+        return Ok(json!({"status":"stopping"}));
+    }
+    if !turn.steerable || v["steer"] != turn.key {
+        return Ok(json!({"status":"turn ended"}));
+    }
+    if op == "answer" {
+        let question = field(&v, "question")?;
+        let Some(q) = turn.question.as_ref().filter(|q| q["key"] == question) else {
+            return Ok(json!({"status":"question ended"}));
+        };
+        let options = q["options"].as_array().context("Missing options")?;
+        let sent = if options.is_empty() {
+            tx.commit()?;
+            sender.send(Command::Steer(text.into(), None)).is_ok()
+        } else {
+            let index = options
+                .iter()
+                .position(|s| s == text)
+                .context("Choose an offered answer")?;
+            let mut choices = app.choices.lock().unwrap();
+            if !choices
+                .get(question)
+                .is_some_and(|(thread, n, _)| thread == tid && index < *n)
+            {
+                return Ok(json!({"status":"question ended"}));
+            }
+            tx.commit()?;
+            choices.remove(question).unwrap().2.send(index).is_ok()
+        };
+        turn.question = None;
+        return Ok(json!({"status":if sent{"answered"}else{"question ended"}}));
+    }
+    ensure!(op == "steer" && v.get("question").is_none());
+    tx.execute(
+        "INSERT INTO desktop_followups(id,key,prompt,state) VALUES(?,?,?,'sending')",
+        params![binding.key, key, text],
+    )?;
+    let mid = -tx.last_insert_rowid();
+    tx.commit()?;
+    let cmd = if paths.is_empty() {
+        Command::Steer(text.into(), Some(mid))
+    } else {
+        Command::Images(text.into(), paths, Some(mid))
+    };
+    if sender.send(cmd).is_err() {
+        steering::rejected(&db, &binding.key, mid)?;
+        return Ok(json!({"status":"turn ended"}));
+    }
+    Ok(json!({"status":"steering","id":public,"steer":turn.key}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::oneshot;
+    fn fixture() -> Result<(tempfile::TempDir, Arc<App>, Arc<Node>)> {
+        let (dir, s) = crate::tests::fixture();
+        s.bind_agent(
+            "codex",
+            "100",
+            dir.path(),
+            Some("test-session"),
+            ("read", true),
+            None,
+        )?;
+        let mut app = crate::tests::test_app(s, dir.path(), "100", mpsc::unbounded_channel().0);
+        app.live.get_mut().unwrap().clear();
+        app.cards.get_mut().unwrap().clear();
+        app.recovery.bot.set("bot".to_owned()).unwrap();
+        let app = Arc::new(app);
+        let pool = dir.path().join("runtime/runners");
+        fs::create_dir_all(&pool)?;
+        let mut node = Node::open(Connection::open_in_memory()?, dir.path().to_owned(), false)?;
+        node.runtime = Some(durable::Runtime::service(pool, app.control.clone()));
+        let node = connect_service(&app, node)?;
+        Ok((dir, app, node))
+    }
+    fn input(op: &str, n: u32) -> Value {
+        json!({"op":op,"id":"linked:100","prompt":"client","request_id":format!("{n:032x}")})
+    }
+    async fn page(host: &Arc<Node>) -> Result<Value> {
+        host.handle(json!({"op":"read","id":"linked:100"})).await
+    }
+    async fn done(app: &App) -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(6), async {
+            while !app.live.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn discord_start_api_steer_and_stop_share_one_turn() -> Result<()> {
+        let (_dir, app, node) = fixture()?;
+        let (ready, started) = oneshot::channel();
+        *app.api.mock.as_ref().unwrap().script.lock().unwrap() =
+            Some(Box::new(move |mut rx, tx| {
+                Box::pin(async move {
+                    tx.send(Event::Progress("Reading".into())).unwrap();
+                    ready.send(()).unwrap();
+                    let Some(Command::Steer(text, Some(mid))) = rx.recv().await else {
+                        panic!("missing follow-up")
+                    };
+                    assert_eq!(text, "client");
+                    assert!(mid < 0);
+                    tx.send(Event::Steered(nightwire_agent::Receipt {
+                        client_id: "fake".into(),
+                        message: Some(mid),
+                        sent: Instant::now(),
+                        accepted: Some(1),
+                        recorded: Some(2),
+                    }))
+                    .unwrap();
+                    assert!(matches!(rx.recv().await, Some(Command::Stop)));
+                    tx.send(Event::Stopped).unwrap();
+                    Ok(())
+                })
+            }));
+        app.submit("100".into(), "discord".into(), None)?;
+        tokio::time::timeout(Duration::from_secs(5), started).await??;
+        let view = page(&node).await?;
+        let turn = field(&view, "steer")?;
+        assert_eq!(view["owned"], true);
+        assert_eq!(node.handle(input("send", 1)).await?["status"], "busy");
+        let mut steer = input("steer", 2);
+        steer["steer"] = "stale".into();
+        assert_eq!(node.handle(steer.clone()).await?["status"], "turn ended");
+        steer["steer"] = turn.into();
+        assert_eq!(node.handle(steer.clone()).await?["status"], "steering");
+        assert_eq!(node.handle(steer).await?["status"], "duplicate");
+        let mut stop = input("stop", 3);
+        stop["target_turn"] = "old".into();
+        assert_eq!(node.handle(stop.clone()).await?["status"], "idle");
+        stop["target_turn"] = turn.into();
+        assert_eq!(node.handle(stop).await?["status"], "stopping");
+        done(&app).await?;
+        let after = page(&node).await?;
+        assert_eq!(after["owned"], false);
+        assert_eq!(after["followups"][0]["state"], "recorded");
+        assert_eq!(after["state"], "Stopped");
+        assert!(node.turns.lock().unwrap().is_empty());
+        assert_eq!(app.store.pending("100")?, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn api_start_discord_steer_and_client_choice_share_delivery() -> Result<()> {
+        let (_dir, app, node) = fixture()?;
+        *app.api.mock.as_ref().unwrap().script.lock().unwrap() = Some(Box::new(|mut rx, tx| {
+            Box::pin(async move {
+                assert!(matches!(rx.recv().await,Some(Command::Steer(v,_)) if v=="from Discord"));
+                let (answer, wait) = oneshot::channel();
+                tx.send(Event::Choice(
+                    "Which?".into(),
+                    vec!["Red".into(), "Blue".into()],
+                    answer,
+                ))
+                .unwrap();
+                assert_eq!(wait.await.unwrap(), "Blue");
+                tx.send(Event::Answer("finished".into())).unwrap();
+                Ok(())
+            })
+        }));
+        let start = input("send", 4);
+        let result = node.handle(start.clone()).await?;
+        assert_eq!(result["status"], "accepted");
+        assert_eq!(node.handle(start).await?["status"], "duplicate");
+        app.submit("100".into(), "from Discord".into(), None)?;
+        let q = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let p = page(&node).await.unwrap();
+                if p["question"].is_object() {
+                    break p;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        assert_eq!(result["steer"], q["steer"]);
+        let mut answer = input("answer", 5);
+        answer["steer"] = q["steer"].clone();
+        answer["prompt"] = "Blue".into();
+        answer["question"] = "expired".into();
+        assert_eq!(
+            node.handle(answer.clone()).await?["status"],
+            "question ended"
+        );
+        answer["question"] = q["question"]["key"].clone();
+        assert_eq!(node.handle(answer).await?["status"], "answered");
+        done(&app).await?;
+        assert_eq!(app.store.last("100")?, "finished");
+        assert_eq!(
+            app.store.turn("100", String::new())?.request.access,
+            nightwire_agent::Access::ReadOnly
+        );
+        assert!(node.turns.lock().unwrap().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn shared_listener_uses_one_pool_and_rejects_unpaired_clients() -> Result<()> {
+        let (dir, app, node) = fixture()?;
+        let pool = dir.path().join("runtime/runners");
+        let secret = config::random()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        Endpoint {
+            listener,
+            node,
+            secret: secret.clone(),
+            locks: [lock(dir.path().join("a"))?, lock(dir.path().join("b"))?],
+        }
+        .start(&app)?;
+        let status = json!({"op":"backend"});
+        assert!(
+            nightwire_mesh::request(&url, &config::random()?, status.clone())
+                .await
+                .is_err()
+        );
+        let info = nightwire_mesh::request(&url, &secret, status.clone()).await?;
+        assert_eq!(info["unified"], true);
+        assert_eq!(info["independent"], true);
+        let req =
+            json!({"op":"send","id":"new:codex","request_id":"8".repeat(32),"prompt":"local"});
+        let reply = nightwire_mesh::request(&url, &secret, req.clone()).await?;
+        assert_eq!(reply["status"], "accepted");
+        assert_eq!(
+            nightwire_mesh::request(&url, &secret, req).await?["status"],
+            "duplicate"
+        );
+        let mut dirs = fs::read_dir(pool)?;
+        let run = dirs.next().unwrap()?.path();
+        assert!(dirs.next().is_none());
+        assert_eq!(
+            fs::read_to_string(run.join("launch"))?,
+            app.control.file_name().unwrap().to_str().unwrap()
+        );
+        assert!(handover::scan(&app.store, run.parent().unwrap())?.is_empty());
+        assert_eq!(
+            nightwire_mesh::request(&url, &secret, status).await?["local"],
+            1
+        );
+        Ok(())
+    }
+    #[tokio::test]
+    async fn restored_turn_keeps_token_and_late_receipt_without_replaying_input() -> Result<()> {
+        let (dir, app, node) = fixture()?;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        app.live.lock().unwrap().insert("100".into(), tx);
+        let sessions = &app.runners.sessions;
+        let saved = handover::Saved {
+            dir: dir.path().into(),
+            data: json!({"turn_key":"original"}),
+        };
+        sessions.started("100", "codex", Some(&saved));
+        let mut follow = input("steer", 6);
+        follow["steer"] = "original".into();
+        assert_eq!(node.handle(follow.clone()).await?["status"], "steering");
+        let Command::Steer(_, Some(mid)) = rx.try_recv().unwrap() else {
+            panic!("steer missing")
+        };
+        sessions.finished("100");
+        sessions.started("100", "codex", Some(&saved));
+        sessions.event(
+            "100",
+            &Event::Steered(nightwire_agent::Receipt {
+                client_id: "late".into(),
+                message: Some(mid),
+                sent: Instant::now(),
+                accepted: Some(1),
+                recorded: Some(2),
+            }),
+        );
+        assert_eq!(node.handle(follow.clone()).await?["status"], "duplicate");
+        assert_eq!(page(&node).await?["followups"][0]["state"], "recorded");
+        sessions.finished("100");
+        sessions.started("100", "codex", None);
+        follow["request_id"] = "e".repeat(32).into();
+        assert_eq!(node.handle(follow).await?["status"], "turn ended");
+        assert!(rx.try_recv().is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn lock_scope_and_replacement_fence() -> Result<()> {
+        let (dir, app, node) = fixture()?;
+        let path = dir.path().join("supervisor.lock");
+        let guard = lock(path.clone())?;
+        assert!(lock(path.clone()).is_err());
+        drop(guard);
+        assert!(lock(path).is_ok());
+        let mut request = input("send", 1);
+        request["id"] = "linked:200".into();
+        assert!(node.handle(request).await.is_err());
+        app.draining.store(true, Ordering::Release);
+        assert!(node.handle(input("send", 2)).await.is_err());
+        assert!(app.live.lock().unwrap().is_empty());
+        Ok(())
+    }
+}

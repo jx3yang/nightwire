@@ -18,6 +18,9 @@ pub(super) struct Runtime {
 }
 
 impl Runtime {
+    pub(super) fn service(root: PathBuf, control: PathBuf) -> Self {
+        Self { root, control }
+    }
     pub fn environment(profile: &Path) -> Result<Option<Self>> {
         let Some(control) = env::var_os("NIGHTWIRE_DESKTOP_CONTROL").map(PathBuf::from) else {
             return Ok(None);
@@ -87,7 +90,9 @@ impl Runtime {
 
     pub fn watch(&self, host: &Arc<Node>) -> Result<()> {
         self.sweep(host)?;
-        fs::write(self.control.join("ready"), b"mesh-v1")?;
+        if host.service.is_none() {
+            fs::write(self.control.join("ready"), b"mesh-v1")?;
+        }
         let node = host.clone();
         tokio::spawn(async move {
             let runtime = node.runtime.as_ref().unwrap();
@@ -281,7 +286,11 @@ pub(crate) async fn execute(
     request: nightwire_agent::Request,
 ) -> Result<()> {
     let profile = config::root()?;
-    let root = profile.join("runtime/runners");
+    let root = PathBuf::from(env::var_os("NIGHTWIRE_RUNNERS").context("Runner pool unavailable")?);
+    ensure!(
+        root == profile.join("runtime/runners")
+            || root == profile.with_file_name("runtime").join("runners")
+    );
     ensure!(dir.parent() == Some(root.as_path()) && dir.join("claimed").is_file());
     let run = dir
         .file_name()

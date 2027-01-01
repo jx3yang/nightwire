@@ -323,6 +323,7 @@ pub async fn choice(
         .lock()
         .unwrap()
         .insert(mid.clone(), (tid.into(), options.len(), tx));
+    app.runners.sessions.choice(tid, &mid, question, &options);
     let app = app.clone();
     let tid = tid.to_owned();
     tokio::spawn(async move {
@@ -331,6 +332,7 @@ pub async fn choice(
             index=rx=>index.ok().and_then(|i|options.get(i)),
         };
         app.choices.lock().unwrap().remove(&mid);
+        app.runners.sessions.close_question(&tid, &mid);
         let content = match selected {
             Some(value) if answer.send(value.clone()).is_ok() => {
                 format!("Selected · {}", value.chars().take(500).collect::<String>())

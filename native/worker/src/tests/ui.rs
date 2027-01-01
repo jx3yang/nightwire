@@ -53,6 +53,9 @@ impl MockDiscord {
     }
     pub fn reply(&self, method: &Method, path: &str, data: &Value) -> Result<Value> {
         if method == Method::GET {
+            if path == "channels/100/messages?limit=100" {
+                return Ok(json!([]));
+            }
             if path.starts_with("channels/100/messages?after=") {
                 return Ok(self.history.lock().unwrap().clone().unwrap());
             }

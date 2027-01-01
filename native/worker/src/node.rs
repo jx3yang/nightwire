@@ -14,6 +14,7 @@ pub(crate) mod lineage;
 pub(crate) mod linked;
 mod shared;
 mod steering;
+pub(crate) mod unified;
 const ADDR: &str = "127.0.0.1:8420";
 
 pub fn attach(app: &Arc<App>) {
@@ -64,12 +65,65 @@ pub async fn cli(args: &[&str]) -> Result<()> {
                 "New host key created. Restart the endpoint to revoke the old key and pair remote clients again."
             );
         }
+        ["mesh", "status"] => {
+            let view = nightwire_mesh::request(
+                &format!("http://{ADDR}"),
+                &config::host()?,
+                json!({"op":"backend"}),
+            )
+            .await?;
+            ensure!(
+                view["unified"] == true && view["independent"] == true,
+                "Unified service not active"
+            );
+            println!(
+                "Unified Session API online · {} · one supervisor · {} linked and {} local turns",
+                field(&view, "release")?,
+                view["linked"],
+                view["local"]
+            );
+        }
+        ["mesh", "check-unify"] => {
+            config::host()?;
+            ensure!(
+                service::running(&root.with_file_name("runtime"))?,
+                "Start the Nightwire service before unifying"
+            );
+            ensure!(
+                !root.join("discord.enabled").try_exists()?,
+                "Disable the legacy endpoint first"
+            );
+        }
+        ["mesh", "unify", workspace] => {
+            ensure!(
+                !root.join("discord.enabled").try_exists()?,
+                "Disable the legacy endpoint first"
+            );
+            config::host()?;
+            let path = PathBuf::from(workspace);
+            ensure!(
+                path.is_absolute() && path.is_dir(),
+                "Use an absolute workspace directory"
+            );
+            fs::create_dir_all(root.join("runtime"))?;
+            let _owner = unified::lock(root.join("runtime/supervisor.lock"))?;
+            let _node = unified::lock(root.join("node.lock"))?;
+            runner::atomic(&root.join("unified.json"), &serde_json::to_vec(&path)?)?;
+            println!("Unified Session API selected for the next service start.");
+        }
         ["mesh", "enable"] => {
+            ensure!(
+                !root.join("unified.json").exists(),
+                "Disable unified mode first"
+            );
             config::host()?;
             fs::write(root.join("discord.enabled"), [])?;
             println!("Machine endpoint enabled on next service start.");
         }
         ["mesh", "disable"] => {
+            if root.join("unified.json").try_exists()? {
+                fs::remove_file(root.join("unified.json"))?;
+            }
             if root.join("discord.enabled").exists() {
                 fs::remove_file(root.join("discord.enabled"))?;
             }
@@ -85,6 +139,10 @@ pub async fn cli(args: &[&str]) -> Result<()> {
         }
         ["forget", name] => config::forget(name)?,
         ["mesh", "serve"] | ["mesh", "serve", "--full-host" | "--linked"] => {
+            ensure!(
+                !root.join("unified.json").try_exists()?,
+                "Unified mode selected. Use mesh disable before returning to standalone."
+            );
             let secret = config::host()?;
             let lock = fs::OpenOptions::new()
                 .create(true)
@@ -141,7 +199,7 @@ pub async fn cli(args: &[&str]) -> Result<()> {
             .await?;
         }
         _ => anyhow::bail!(
-            "Use mesh init|key|rotate|enable|disable|serve [--full-host|--linked], pair NAME URL or forget NAME"
+            "Use mesh init|key|rotate|enable|unify WORKSPACE|status|disable|serve [--full-host|--linked], pair NAME URL or forget NAME"
         ),
     }
     Ok(())
@@ -158,6 +216,7 @@ pub(crate) struct Node {
     runtime: Option<durable::Runtime>,
     inventory: Inventory,
     linked: Option<linked::Linked>,
+    service: Option<Arc<App>>,
     cwd: PathBuf,
     full: bool,
     db: Mutex<Connection>,
@@ -222,6 +281,7 @@ impl Node {
             runtime: None,
             inventory: Inventory::default(),
             linked: None,
+            service: None,
             cwd,
             full,
             db: Mutex::new(db),
@@ -230,6 +290,20 @@ impl Node {
     }
     async fn handle(self: &Arc<Self>, v: Value) -> Result<Value> {
         let op = field(&v, "op")?;
+        if op == "backend" {
+            let linked = self
+                .service
+                .as_ref()
+                .map_or(0, |a| a.live.lock().unwrap().len());
+            let local: i64 =
+                self.db
+                    .lock()
+                    .unwrap()
+                    .query_row("SELECT count(*) FROM mesh_runs", [], |r| r.get(0))?;
+            return Ok(
+                json!({"unified":self.service.is_some(),"independent":self.runtime.is_some(),"release":env::var("NIGHTWIRE_RELEASE").ok(),"linked":linked,"local":local}),
+            );
+        }
         if op == "home" {
             return usage::home::report(self.linked.as_ref().map(|l| l.store.file.clone())).await;
         }
@@ -242,7 +316,13 @@ impl Node {
         } else {
             None
         };
+        let linked = (op == "read")
+            .then(|| v["id"].as_str()?.strip_prefix("linked:").map(str::to_owned))
+            .flatten();
         let mut reply = self.process(v).await?;
+        if let (Some(app), Some(tid)) = (&self.service, linked) {
+            app.runners.sessions.decorate(&tid, &mut reply);
+        }
         if let Some(version) = pending {
             reply["unread_version"] = version.into();
         }
@@ -318,7 +398,9 @@ impl Node {
                     if let Ok(mut page) = result {
                         let binding = dispatch::binding(&linked.store, id)?;
                         page["state"] = binding.state.clone().into();
-                        dispatch::decorate(&self.db.lock().unwrap(), &binding, &mut page)?;
+                        if self.service.is_none() {
+                            dispatch::decorate(&self.db.lock().unwrap(), &binding, &mut page)?;
+                        }
                         page["source"] = "provider".into();
                         self.progress(&binding.key, &mut page)?;
                         return Ok(page);
@@ -335,6 +417,9 @@ impl Node {
                 "send" | "send_images" | "steer" | "steer_images" | "answer" | "stop"
             ));
             dispatch::check(linked, id).await?;
+            if let Some(app) = &self.service {
+                return unified::input(self, app, id, v).await;
+            }
             Some((&linked.store, id))
         } else {
             None
@@ -380,7 +465,19 @@ impl Node {
             let mut linked = vec![];
             if let Some(l) = &self.linked {
                 linked = l.list().await?;
-                self.overlay(&l.store, &mut linked)?;
+                if let Some(app) = &self.service {
+                    let bindings = dispatch::bindings(&l.store)?;
+                    for row in &mut linked {
+                        let tid = field(row, "id")?.trim_start_matches("linked:").to_owned();
+                        if let Some(b) = bindings.get(&tid) {
+                            row["activity_ms"] = (b.updated * 1000).into();
+                        }
+                        app.runners.sessions.decorate(&tid, row);
+                    }
+                    view["unified"] = true.into();
+                } else {
+                    self.overlay(&l.store, &mut linked)?;
+                }
             }
             let node = self.clone();
             let mut list =

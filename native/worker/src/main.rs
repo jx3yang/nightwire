@@ -232,7 +232,21 @@ impl App {
         }
         ensure!(!self.draining.load(Ordering::Acquire));
         let mut settings = self.store.turn(&tid, prompt)?;
-        let req = &mut settings.request;
+        settings.request.images = paths;
+        self.launch_locked(&mut live, tid, settings, images, scheduled, ship)
+    }
+
+    fn launch_locked(
+        self: &Arc<Self>,
+        live: &mut HashMap<String, UnboundedSender<Command>>,
+        tid: String,
+        settings: store::TurnSettings,
+        images: Option<tempfile::TempDir>,
+        scheduled: bool,
+        ship: bool,
+    ) -> Result<()> {
+        ensure!(!live.contains_key(&tid) && !self.draining.load(Ordering::Acquire));
+        let req = &settings.request;
         let approval = settings.approval;
         if scheduled {
             ensure!(!approval && req.access == nightwire_agent::Access::ReadOnly);
@@ -252,7 +266,6 @@ impl App {
         } else {
             quota::cancel(&self.store, &tid)?;
         }
-        req.images = paths;
         let (tx, rx) = mpsc::unbounded_channel();
         recovery::starting(&self.store, &tid)?;
         live.insert(tid.clone(), tx);
@@ -275,6 +288,9 @@ impl App {
         ship: bool,
         resume: Option<handover::Saved>,
     ) {
+        self.runners
+            .sessions
+            .started(&tid, &settings.agent, resume.as_ref());
         let approval = settings.approval;
         let mut card = Card::new(
             &settings.agent,
@@ -349,6 +365,7 @@ impl App {
             let followup_files = {
                 let mut live = app.live.lock().unwrap();
                 live.remove(&tid);
+                app.runners.sessions.finished(&tid);
                 app.images.lock().unwrap().remove(&tid)
             };
             if followup_files.is_some() {
@@ -469,6 +486,7 @@ impl App {
                 self.runners.finishing(tid);
                 terminal = true;
             }
+            self.runners.sessions.event(tid, &event);
             card.touch();
             let mut notify = false;
             let final_answer = matches!(event, Event::Answer(_));
@@ -510,7 +528,7 @@ impl App {
                     continue;
                 }
                 Event::Session(id) => {
-                    self.store.session(tid, &id)?;
+                    self.runners.sessions.session(self, tid, &id)?;
                     continue;
                 }
                 Event::Progress(text) => {
@@ -534,6 +552,7 @@ impl App {
                         "**Waiting for your decision**\n{text}\n\nReply in this thread to continue, or use /stop to cancel."
                     )
                 }
+                Event::Steered(receipt) if receipt.message.is_some_and(|n| n < 0) => continue,
                 Event::Steered(receipt) => {
                     if !receipts.contains_key(&receipt.client_id) {
                         self.metric("steer", receipt.sent);
@@ -1141,6 +1160,7 @@ async fn serve(config: PathBuf) -> Result<()> {
                     log_event("Candidate inbox rehearsal failed before supervisor acceptance");
                     std::process::exit(1);
                 }
+                let unified = node::unified::prepare(&app).await?;
                 fs::write(control.join("ready"), [])?;
                 while !control.join("accepted").exists() {
                     if control.join("stop").exists() {
@@ -1159,7 +1179,11 @@ async fn serve(config: PathBuf) -> Result<()> {
                 handover::restore(&app, saved)?;
                 sample.reset_immediately();
                 ready = true;
-                node::attach(&app);
+                if let Some(endpoint) = unified {
+                    endpoint.start(&app)?;
+                } else {
+                    node::attach(&app);
+                }
                 tokio::spawn(recovery::watch(app.clone()));
                 tokio::spawn(schedule::watch(app.clone()));
                 tokio::spawn(transcript::watch(app.clone()));

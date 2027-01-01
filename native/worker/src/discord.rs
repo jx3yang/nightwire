@@ -30,8 +30,8 @@ type Entry = Arc<tokio::sync::Mutex<Option<Verified>>>;
 
 /// Retain only successful REST checks. A per-ID mutex shares a refresh across
 /// callers without serializing unrelated threads or blocking gateway events.
-#[derive(Default)]
-pub struct Channels(Mutex<BTreeMap<String, Entry>>);
+#[derive(Clone, Default)]
+pub struct Channels(Arc<Mutex<BTreeMap<String, Entry>>>);
 
 impl Channels {
     pub fn clear(&self) {

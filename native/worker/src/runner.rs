@@ -212,6 +212,9 @@ fn emit(db: &Connection, event: &Event) -> Result<()> {
 // undelivered commands can be queued. Never replay a consumed command.
 fn unsent(db: &Connection, cmd: Command) -> Result<()> {
     match cmd {
+        Command::Steer(_, Some(id)) | Command::Images(_, _, Some(id)) if id < 0 => {
+            emit(db, &Event::SteerRejected(id))
+        }
         Command::Steer(text, _) => emit(db, &Event::SteerFailed(text)),
         Command::Images(..) => emit(
             db,
@@ -511,6 +514,10 @@ mod tests {
         let db = mailbox(dir)?;
         emit(&db, &Event::Answer("final".into()))?;
         send(&db, Input::Agent(Command::Steer("late".to_owned(), None)))?;
+        send(
+            &db,
+            Input::Agent(Command::Steer("desktop".into(), Some(-3))),
+        )?;
         db.execute("INSERT INTO finished VALUES(1)", [])?;
         let (out, mut events, task, acks) = client(dir)?;
         assert!(matches!(events.recv().await, Some(Event::Answer(_))));
@@ -518,6 +525,11 @@ mod tests {
             .unwrap();
         acks.ack()?;
         assert!(matches!(events.recv().await,Some(Event::SteerFailed(prompt)) if prompt=="late"));
+        acks.ack()?;
+        assert!(matches!(
+            events.recv().await,
+            Some(Event::SteerRejected(-3))
+        ));
         acks.ack()?;
         assert!(
             matches!(events.recv().await,Some(Event::SteerFailed(prompt)) if prompt=="during upload")

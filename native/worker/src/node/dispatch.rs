@@ -8,10 +8,10 @@ pub(super) struct Binding {
     pub sid: Option<String>,
     pub busy: bool,
     pub state: String,
-    updated: i64,
+    pub(super) updated: i64,
 }
 
-fn bindings(s: &Store) -> Result<HashMap<String, Binding>> {
+pub(super) fn bindings(s: &Store) -> Result<HashMap<String, Binding>> {
     let db = Connection::open_with_flags(&s.file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut query = db.prepare(
         "SELECT t.id,t.agent,t.session,coalesce(a.state,'Idle'),coalesce(a.updated,0)
@@ -205,7 +205,9 @@ impl Node {
     ) -> Result<Value> {
         let b = binding(s, tid)?;
         let db = self.db.lock().unwrap();
-        decorate(&db, &b, &mut page)?;
+        if self.service.is_none() {
+            decorate(&db, &b, &mut page)?;
+        }
         let start = page["before"].as_str().and_then(discord_time).unwrap_or(0);
         let (remote, seq) = cursor(before)?;
         let end = remote

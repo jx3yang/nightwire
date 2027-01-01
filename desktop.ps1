@@ -1,8 +1,8 @@
-# Owner-operated native backend. No service, scheduled task or Discord restart.
+# Owner-operated backend. Unify retires only a verified idle desktop host.
 [CmdletBinding()]
 param(
     [Parameter(Position=0)]
-    [ValidateSet('Start','Update','Rollback','Status')]
+    [ValidateSet('Start','Update','Rollback','Status','Unify')]
     [string]$Action='Status',
     [ValidateSet('workspace','linked','full-host')]
     [string]$Mode='workspace',
@@ -27,6 +27,41 @@ function Get-DesktopSupervisor($state) {
 }
 $state=Read-DesktopState
 $owner=Get-DesktopSupervisor $state
+$selected=Join-Path $profileDir 'unified.json'
+$cli=Join-Path $ready 'nightwire.exe'
+if (Test-Path -LiteralPath $selected) {
+    if ($Action -in 'Status','Unify') {
+        & $cli mesh status
+        if ($LASTEXITCODE -ne 0) {throw 'Unified mode selected but not online. Run /update source:local in Discord. To undo selection before activation, use nightwire.exe mesh disable.'}
+        return
+    }
+    throw 'Unified mode selected. Use /update source:local or /rollback in Discord. No desktop supervisor needed.'
+}
+if ($Action -eq 'Unify') {
+    $cwd=(Get-Item -LiteralPath $Workspace -ErrorAction Stop).FullName
+    if (!(Test-Path -LiteralPath $cwd -PathType Container)) {throw 'Workspace directory required.'}
+    $report=Get-Content -LiteralPath (Join-Path $ready 'status.json') -Raw | ConvertFrom-Json
+    if ($report.state -ne 'ready' -or (Get-FileHash -LiteralPath $cli).Hash -ne $report.binaries.'nightwire.exe') {throw 'Run .\build.cmd first.'}
+    if (Test-Path -LiteralPath (Join-Path $profileDir 'discord.enabled')) {throw 'Disable the legacy endpoint before unifying.'}
+    if (!(Test-Path -LiteralPath (Join-Path $profileDir 'host.key'))) {throw 'Run nightwire mesh init first.'}
+    & $cli mesh check-unify
+    if ($LASTEXITCODE -ne 0) {throw 'Unified preflight failed. Nothing stopped.'}
+    if ($owner) {
+        & (Join-Path $PSScriptRoot 'scripts\retire-desktop.ps1') -OwnerProcess $owner -Runtime $runtime -Release $state.current
+        # Job closure can briefly outlive its supervisor process.
+        $end=[DateTime]::UtcNow.AddSeconds(5)
+        while (Get-NetTCPConnection -State Listen -LocalPort 8420 -ErrorAction SilentlyContinue) {
+            if ([DateTime]::UtcNow -ge $end) {throw 'Port 8420 still occupied. Check Status before retrying.'}
+            Start-Sleep -Milliseconds 100
+        }
+    } elseif (Get-NetTCPConnection -State Listen -LocalPort 8420 -ErrorAction SilentlyContinue) {
+        throw 'Another listener owns port 8420. No changes made.'
+    }
+    & $cli mesh unify $cwd
+    if ($LASTEXITCODE -ne 0) {throw 'Unified mode could not be selected. Check pairing and workspace.'}
+    Write-Host 'Next, run /update source:local in Discord. Then check .\desktop.cmd Status.'
+    return
+}
 if ($Action -eq 'Status') {
     if ($owner) { $state | Select-Object phase,current,previous,supervisor }
     elseif (Get-NetTCPConnection -State Listen -LocalPort 8420 -ErrorAction SilentlyContinue) {

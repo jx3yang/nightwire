@@ -1,5 +1,38 @@
 # Developing Nightwire from a live chat
 
+## One supervisor for Discord and the Session API
+
+Use this mode on the PC running the Windows service. The existing service supervisor starts a single process containing the Session API and the Discord gateway adapter. Both call the same controller for linked chats. The supervisor launches each turn in its own job. The Windows client and other paired clients connect to the API as before.
+
+~~~text
+Windows / mobile / Bullpen         Discord
+          |                           |
+     Session API                Gateway adapter
+          +------------+--------------+
+                       |
+               Shared turn controller
+                       |
+        One Windows service supervisor
+          +------------+--------------+
+       Codex        Claude          Koji
+~~~
+
+### Switch once
+
+1. Run `.\build.cmd` in the checkout and wait for READY. Keep the existing pairing. On a fresh machine run `native\target\nightwire-ready\nightwire.exe mesh init` once. The older `mesh enable` endpoint must be disabled before this switch.
+2. Let **standalone desktop** turns finish. In PowerShell run `.\desktop.cmd Unify -Workspace C:\Projects`. This checks the Windows service and pairing, retires only an idle linked desktop supervisor and saves the workspace in the private mesh profile. The standalone API goes offline until step 3. The Discord service stays up.
+3. In the private Discord channel run **`/update source:local`**. Existing independently supervised Discord turns can finish across the reconnect. Use `.\desktop.cmd Status` after the online notice. Look for **Unified Session API online** and check `/health`. The next Windows sign-in starts both through the existing service. No separate desktop supervisor or second gateway is needed.
+
+For subsequent releases build with `.\build.cmd` and use `/update source:local`. Press **Ctrl+Shift+R** for a new client window. API writes and live steering pause while the service reconnects. This mode depends on the service reaching Discord at startup. Stopping the service supervisor ends all of its active turns.
+
+Linked chats keep their Discord thread, permissions, queue, approvals, model preferences and delivery. A desktop send in a linked chat can publish progress, decisions and results to that Discord thread. Agent questions can be answered from either client. Initial workspace approvals still require Discord. Use a new local chat for work you want kept off Discord. New local chats use workspace write and have no Discord thread. Existing folders, unread positions and local transcripts remain in place.
+
+For a smoke test, start an ordinary linked Codex turn in Discord. Check that the desktop offers steering, send one follow-up, and check its receipt. Reverse the direction with another turn. A recorded receipt confirms input, not what the model did with it. Any client holding the host pairing can control the host. Do not put a pairing key in prompts or agent configuration.
+
+To return to separate hosts, wait for local turns to finish, run `.\native\target\nightwire-ready\nightwire.exe mesh disable` and use `/restart` in Discord. Once the port is free, use the standalone Start command below. If the first activation never went online, disable the selection before starting the prior standalone host. Rolling back to a version predating unified mode restores only the Discord side.
+
+## Standalone mode
+
 The desktop supervisor owns one Windows Job for the session API and another for each running turn. Closing the client drops its connection. Replacing the API closes only the API job. Each runner keeps its provider process and stdin/stdout until the turn ends.
 
 ~~~text

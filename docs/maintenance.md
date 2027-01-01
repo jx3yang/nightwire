@@ -10,6 +10,8 @@ The old task definition and first legacy state backup are under `runtime/task.be
 
 ## Routine operation
 
+In [unified mode](session-api.md#one-supervisor-for-discord-and-the-session-api), one service update replaces the Discord adapter and Session API together. Confirm the API with `.\desktop.cmd Status` after the online notice. A supervisor stop or migration affects both sets of runners. Check desktop activity as well as Discord before using either command.
+
 ### Activating a local build with other sessions
 
 1. Check `/health`. If **Independent runners** is missing, wait until idle and run `.\native\target\nightwire-ready\nightwire.exe migrate` once after a READY build. This replaces the supervisor too.

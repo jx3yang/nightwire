@@ -4,6 +4,7 @@ use std::{collections::HashSet, path::Path};
 
 #[derive(Default)]
 pub struct Registry {
+    pub sessions: node::unified::Sessions,
     restored: Mutex<HashSet<String>>,
     turns: Mutex<HashMap<String, (PathBuf, bool)>>,
     pub gate: tokio::sync::RwLock<()>,
@@ -21,7 +22,10 @@ impl Registry {
         }
         let total = self.turns.lock().unwrap().len();
         let resumed = self.restored.lock().unwrap().len();
-        format!("Independent runners · {total} active · {resumed} reconnected")
+        format!(
+            "Independent runners · {total} active · {resumed} reconnected{}",
+            self.sessions.status()
+        )
     }
     pub fn resumed(&self, tid: &str) -> bool {
         self.restored.lock().unwrap().contains(tid)
@@ -142,6 +146,7 @@ pub async fn start(
     let mut data = card.snapshot().await;
     data["identity"] = json!([app.store.owner, app.store.guild, app.store.parent]);
     data["thread"] = json!(tid);
+    data["turn_key"] = json!(app.runners.sessions.token(tid));
     data["agent"] = json!(settings.agent);
     data["strategy"] = json!(settings.strategy);
     data["notify"] = json!(settings.notify);
