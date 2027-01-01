@@ -268,12 +268,7 @@ impl Timeline {
         // it to the draft without ever appending it to accepted history.
         let (pending, chosen) = match s.drafts.get_mut(&s.target) {
             Some(d) if d.sending() => (d.retry.as_mut().map(|(m, _)| m), None),
-            Some(d) => (
-                None,
-                d.replies
-                    .as_deref()
-                    .filter(|r| d.text.get(r.start..).is_some_and(|v| v == r.text())),
-            ),
+            Some(d) => (None, d.replies.as_deref()),
             None => (None, None),
         };
         let history = &mut s.history;
@@ -471,7 +466,22 @@ impl Timeline {
         if let Some(reply) = reply
             && s.return_to_lead()
         {
-            reply.apply(s.draft());
+            if matches!(reply, question::Reply::Suggestion { .. })
+                && (!s.can_send() || s.draft().writing || s.draft().loading > 0)
+            {
+                s.draft().notice = "Wait for this chat to be ready, then choose again.".into();
+            } else if let Some(answer) = reply.apply(s.draft()) {
+                let saved = std::mem::replace(&mut s.draft().text, answer);
+                let photos = std::mem::take(&mut s.draft().images);
+                s.write(false);
+                let draft = s.draft();
+                if !draft.text.is_empty() && !saved.is_empty() {
+                    draft.text.push('\n');
+                }
+                draft.text.push_str(&saved);
+                draft.images = photos;
+                ui.ctx().request_repaint();
+            }
             s.focus_editor = true;
         }
         if older || retry {

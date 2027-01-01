@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn async_buttons_compose_an_editable_reply_and_enter_steers_the_right_turn() {
+fn async_button_immediately_steers_the_right_turn_without_the_draft() {
     for size in [vec2(420., 555.), vec2(1060., 720.)] {
         let (mut s, mut rx) = fixture();
         s.history.update(&json!({"state":"Running","owned":true,"steer":"T","source":"provider","messages":[
@@ -11,27 +11,19 @@ fn async_buttons_compose_an_editable_reply_and_enter_steers_the_right_turn() {
         s.draft().text = "Include data.".into();
         let ctx = Context::default();
         let mut ui = view::Desktop::new(&ctx);
-        for label in ["HTML", "CSV"] {
+        {
             let mut paint = |events| painted(&ctx, &mut ui, &mut s, size, events);
             paint(vec![]);
             let labels = paint(vec![]);
-            let at = point(&labels, label);
+            let at = point(&labels, "CSV");
             assert!(at.x < size.x && at.y < size.y);
             paint(pointer(at, true));
             paint(pointer(at, false));
-            assert_eq!(s.draft().text, format!("Include data.\n{label}"));
-            assert!(rx.try_recv().is_err());
+            assert_eq!(s.draft().text, "Include data.");
         }
-        painted(
-            &ctx,
-            &mut ui,
-            &mut s,
-            size,
-            vec![press(Key::Enter, Modifiers::NONE)],
-        );
         let job = rx.try_recv().unwrap();
         assert_eq!(job.body["op"], "steer");
-        assert_eq!(job.body["prompt"], "Include data.\nCSV");
+        assert_eq!(job.body["prompt"], "CSV");
         assert_eq!(job.body["steer"], "T");
         assert!(job.body.get("question").is_none());
         assert!(rx.try_recv().is_err());
@@ -325,20 +317,18 @@ fn async_buttons_keep_authored_text_support_multiple_questions_and_never_run_com
         .update(&json!({"messages":[row],"state":"Done"}), "Codex", false);
     s.draft().text = "CSV".into();
     pick(&mut s, "There");
-    pick(&mut s, "HTML");
     pick(&mut s, "Here");
-    assert_eq!(s.draft().text, "CSV\n1. HTML\n2. Here");
-    s.draft().text.push_str(" please");
-    pick(&mut s, "There");
-    assert_eq!(s.draft().text, "CSV\n1. HTML\n2. Here please\n2. There");
+    assert!(rx.try_recv().is_err());
+    pick(&mut s, "HTML");
+    assert_eq!(s.draft().text, "CSV");
+    assert_eq!(rx.try_recv().unwrap().body["prompt"], "1. HTML\n2. Here");
+    let (mut s, mut rx) = fixture();
     row["questions"] = json!([{"title":"Which example?","options":["/clear","/status"]}]);
     row["text"] = "Which example?\n- /clear\n- /status".into();
     s.history
         .update(&json!({"messages":[row],"state":"Done"}), "Codex", false);
     s.draft().text.clear();
     pick(&mut s, "/clear");
-    assert!(rx.try_recv().is_err());
-    s.write(false);
     let job = rx.try_recv().unwrap();
     assert_eq!(job.body["op"], "send");
     assert_eq!(job.body["prompt"], "My reply is /clear");

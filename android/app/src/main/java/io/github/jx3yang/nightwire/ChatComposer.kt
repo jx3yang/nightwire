@@ -56,7 +56,7 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
     private var clearable = false
     private var silent = false
     private var compactTray = false
-    private data class Replies(val key: String, val offset: Int, val answers: Map<Int, String>)
+    private data class Replies(val key: String, val answers: Map<Int, String>)
     private var replies: Replies? = null
         set(value) {
             if (field == value) return
@@ -65,7 +65,8 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
         }
 
     private data class Submission(
-        val text: String, val images: List<JSONObject>, val settings: ChatChoices.Pending?
+        val text: String, val images: List<JSONObject>, val settings: ChatChoices.Pending?,
+        val option: Boolean = false
     )
 
     private var pending: Submission? = null
@@ -99,9 +100,6 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
         editor.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(value: Editable?) {
                 if (!silent) actions.draftChanged(value?.toString().orEmpty())
-                // Editing a generated reply makes it ordinary user text. A later
-                // choice must not replace a matching phrase elsewhere in the draft.
-                replies = null
                 updateAction()
             }
             override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -335,6 +333,7 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
     fun showOutgoing() {
         if (pending == null) return
         lifted = true
+        if (pending?.option == true) return
         silent = true
         editor.text?.clear()
         silent = false
@@ -473,18 +472,21 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
 
     fun choicesFor(key: String): Map<Int, String>? = replies?.takeIf { it.key == key }?.answers
 
-    fun suggest(key: String, question: Int, text: String) {
+    fun suggest(key: String, question: Int, total: Int, text: String) {
+        if (busy || !writable) return
         val block = replies?.takeIf { it.key == key }
-        val draft = editor.editableText
-        val offset = block?.offset ?: draft.length
-        val prefix = if (block == null && draft.isNotEmpty() && draft.last() != '\n') "\n" else ""
         val answers = sortedMapOf<Int, String>()
         block?.let { answers.putAll(it.answers) }
         answers[question] = text
-        editor.setSelection(offset, draft.length)
-        insertText(prefix + answers.values.joinToString("\n"))
-        replies = Replies(key, offset + prefix.length, answers)
-        focusDraft()
+        if (answers.size < total) {
+            replies = Replies(key, answers)
+            return
+        }
+        replies = null
+        val value = answers.values.joinToString("\n")
+        val settings = if (running) null else choices.pending
+        pending = Submission(value, emptyList(), settings, option = true)
+        actions.send(value, agent, settings?.model, settings?.effort, JSONArray())
     }
 
     fun focusDraft() {

@@ -133,42 +133,49 @@ pub(super) fn dialog(ctx: &Context, s: &mut State, t: &Theme) {
 }
 
 // Async questions are public chat messages. They remain in scrollback and
-// have no RPC key. A suggestion edits the draft, never grants an approval.
+// have no RPC key. Submit selected text through ordinary send/steer.
 pub(super) enum Reply {
     Quote(String),
     Suggestion {
         key: String,
         field: usize,
+        total: usize,
         text: String,
     },
 }
 
 impl Reply {
-    pub(super) fn apply(self, draft: &mut crate::Draft) {
-        let line = &mut draft.text;
-        let previous = draft.replies.take().filter(|old| {
-            line.get(old.start..)
-                .is_some_and(|suffix| suffix == old.text())
-        });
-        if !line.is_empty() && !line.ends_with('\n') {
-            line.push('\n');
-        }
+    pub(super) fn apply(self, draft: &mut crate::Draft) -> Option<String> {
         match self {
-            Self::Quote(quote) => line.push_str(&quote),
-            Self::Suggestion { key, field, text } => {
-                // Only replace a block inserted by these controls. A matching
-                // phrase typed by the owner is still their own draft.
-                let mut block = previous.filter(|old| old.key == key).unwrap_or_else(|| {
-                    Box::new(crate::history::DraftReplies {
-                        key,
-                        start: line.len(),
-                        selected: Default::default(),
-                    })
-                });
+            Self::Quote(quote) => {
+                if !draft.text.is_empty() && !draft.text.ends_with('\n') {
+                    draft.text.push('\n');
+                }
+                draft.text.push_str(&quote);
+                None
+            }
+            Self::Suggestion {
+                key,
+                field,
+                total,
+                text,
+            } => {
+                let mut block = draft
+                    .replies
+                    .take()
+                    .filter(|old| old.key == key)
+                    .unwrap_or_else(|| {
+                        Box::new(crate::history::DraftReplies {
+                            key,
+                            selected: Default::default(),
+                        })
+                    });
                 block.selected.insert(field, text);
-                line.truncate(block.start);
-                line.push_str(&block.text());
+                if block.selected.len() == total {
+                    return Some(block.text());
+                }
                 draft.replies = Some(block);
+                None
             }
         }
     }
@@ -265,6 +272,7 @@ pub(super) fn suggestions(
                 *reply = Some(Reply::Suggestion {
                     key: message.key.clone(),
                     field: n,
+                    total: message.questions.len(),
                     text,
                 });
             }
@@ -274,8 +282,31 @@ pub(super) fn suggestions(
         crate::markdown::render(ui, rest.trim());
     }
     ui.label(
-        RichText::new("Choose a reply, then press Enter to send.")
-            .size(12.)
-            .color(MUTED),
+        RichText::new(if many {
+            "Select one per question. The last choice sends all answers."
+        } else {
+            "Click an option to send it."
+        })
+        .size(12.)
+        .color(MUTED),
     );
+}
+
+#[test]
+fn choices_submit_together_without_including_the_draft() {
+    let mut d = crate::Draft {
+        text: "private draft".into(),
+        ..Default::default()
+    };
+    let pick = |field, total, text: &str| Reply::Suggestion {
+        key: "m".into(),
+        field,
+        total,
+        text: text.into(),
+    };
+    assert_eq!(pick(0, 1, "Go").apply(&mut d).as_deref(), Some("Go"));
+    assert!(pick(1, 2, "B").apply(&mut d).is_none());
+    assert!(pick(1, 2, "C").apply(&mut d).is_none());
+    assert_eq!(pick(0, 2, "A").apply(&mut d).as_deref(), Some("A\nC"));
+    assert_eq!(d.text, "private draft");
 }

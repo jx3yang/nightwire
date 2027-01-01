@@ -406,11 +406,12 @@ open class MainActivity : Activity(), LibraryView.Actions, ChatView.Actions {
         }
         render()
         chat.showOutgoing()
+        val recoverable = chat.savedDraft(input)
         main.removeCallbacks(saveLater)
         // Preserve the original request ID before the first byte is sent. An
         // interrupted install or lost response must not cause a second turn.
         disk.execute {
-            val persisted = runCatching { vault.save(live.machine, target, Draft(text, images, input)) }.isSuccess
+            val persisted = runCatching { vault.save(live.machine, target, recoverable) }.isSuccess
             main.post {
                 if (host !== live || isDestroyed) return@post
                 if (!persisted) {

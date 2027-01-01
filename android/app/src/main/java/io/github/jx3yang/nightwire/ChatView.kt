@@ -452,8 +452,8 @@ internal class ChatView(val k: Kit, val actions: Actions) : LinearLayout(k.conte
         composer.focusDraft()
     }
 
-    internal fun suggest(key: String, question: Int, text: String) {
-        if (!archive && !child) composer.suggest(key, question, text)
+    internal fun suggest(key: String, question: Int, total: Int, text: String) {
+        if (!archive && !child) composer.suggest(key, question, total, text)
     }
 
     internal fun choicesFor(key: String) = composer.choicesFor(key)

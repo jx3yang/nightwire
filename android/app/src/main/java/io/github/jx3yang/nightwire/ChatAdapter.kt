@@ -303,12 +303,16 @@ internal class ChatAdapter(private val chat: ChatView) : BaseAdapter() {
             if (question.title.isNotBlank() && (start >= 0 || !before.contains(question.title)))
                 rich.append(parent, question.title)
             for (answer in question.options) {
-                val value = if (multiple) "${index + 1}. $answer" else answer
-                val option = k.button(answer) { chat.suggest(entry.key, index, value) }.apply {
+                val value = when {
+                    multiple -> "${index + 1}. $answer"
+                    answer.trim() == "/clear" -> "My reply is $answer"
+                    else -> answer
+                }
+                val option = k.button(answer) { chat.suggest(entry.key, index, entry.questions.size, value) }.apply {
                     setSingleLine(false)
                     ellipsize = null
                     gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                    contentDescription = "Draft reply · $answer"
+                    contentDescription = if (multiple) "Choose · $answer" else "Send reply · $answer"
                     isSelected = chosen?.get(index) == value
                     if (isSelected) {
                         background = k.touch(k.alpha(k.live, .24), 13)
@@ -321,7 +325,8 @@ internal class ChatAdapter(private val chat: ChatView) : BaseAdapter() {
             }
         }
         if (remaining.isNotBlank()) rich.append(parent, remaining)
-        parent.addView(k.text("Tap to draft a reply. Send when ready.", 12, k.muted).apply {
+        val hint = if (multiple) "Select one per question. The last choice sends all answers." else "Tap an option to send it."
+        parent.addView(k.text(hint, 12, k.muted).apply {
             setPadding(0, k.dp(7), 0, 0)
         })
     }

@@ -56,7 +56,6 @@ pub struct Suggestion {
 #[derive(Clone)]
 pub struct DraftReplies {
     pub key: String,
-    pub start: usize,
     pub selected: std::collections::BTreeMap<usize, String>,
 }
 impl DraftReplies {
