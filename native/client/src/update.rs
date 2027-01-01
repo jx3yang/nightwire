@@ -271,6 +271,31 @@ impl Packet {
     fn claimed(&self) -> bool {
         self.path.with_extension("opened").is_file()
     }
+    // Only the existing foreground process can reliably pass focus to a
+    // replacement launched through Explorer. Never bring back a background chat.
+    fn focus_replacement(&self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+        };
+        let Ok(bytes) = fs::read(self.path.with_extension("focus")) else {
+            return;
+        };
+        let Ok(pair) = <[u8; 12]>::try_from(bytes) else {
+            return;
+        };
+        let pid = u32::from_le_bytes(pair[..4].try_into().unwrap());
+        let hwnd =
+            u64::from_le_bytes(pair[4..].try_into().unwrap()) as usize as *mut std::ffi::c_void;
+        let (mut foreground, mut owner) = (0u32, 0u32);
+        // SAFETY: User32 validates both handles and writes only the two PIDs.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut owner);
+            GetWindowThreadProcessId(GetForegroundWindow(), &mut foreground);
+            if owner != 0 && owner == pid && foreground == std::process::id() {
+                SetForegroundWindow(hwnd);
+            }
+        }
+    }
     fn cancel(&self) -> bool {
         // Race the new window's atomic rename. Exactly one side can succeed.
         fs::remove_file(&self.path).is_err() && self.claimed()
@@ -280,6 +305,7 @@ impl Drop for Packet {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
         let _ = fs::remove_file(self.path.with_extension("opened"));
+        let _ = fs::remove_file(self.path.with_extension("focus"));
     }
 }
 pub(super) struct Incoming {
@@ -303,8 +329,18 @@ impl Incoming {
     pub fn layout(&self) -> &Layout {
         &self.data.layout
     }
-    pub fn confirm(self) -> bool {
-        fs::rename(&self.path, self.path.with_extension("opened")).is_ok()
+    pub fn confirm(self, hwnd: u64) -> bool {
+        let focus = self.path.with_extension("focus");
+        if let Ok(mut f) = fs::File::create_new(&focus) {
+            let _ = f
+                .write_all(&std::process::id().to_le_bytes())
+                .and_then(|_| f.write_all(&hwnd.to_le_bytes()));
+        }
+        let ok = fs::rename(&self.path, self.path.with_extension("opened")).is_ok();
+        if !ok {
+            let _ = fs::remove_file(focus);
+        }
+        ok
     }
 }
 pub(super) fn incoming() -> Result<Option<Incoming>> {
@@ -516,6 +552,7 @@ impl Updates {
         }
         if let Stage::Replacing(packet, launched, start) = &self.stage {
             if packet.claimed() {
+                packet.focus_replacement();
                 return true;
             }
             if start.elapsed() > Duration::from_secs(25) || matches!(launched.try_recv(), Ok(false))
@@ -600,7 +637,9 @@ mod tests {
         assert_eq!(s.drafts[&(1, NEW.into())].folder, "Design");
         assert!(s.drafts[&(0, "photo".into())].images == vec![picture]);
         assert!(rx.try_recv().is_err());
-        assert!(next.confirm());
+        assert!(next.confirm(123));
+        let focus = packet.path.with_extension("focus");
+        assert_eq!(&fs::read(&focus)?[4..], &123u64.to_le_bytes());
         assert!(packet.claimed());
         assert!(Incoming::load(dir.path(), &key).is_err());
         drop(packet);
@@ -629,7 +668,7 @@ mod tests {
         update.stage = Stage::Replacing(packet, rx, Instant::now());
         assert!(!update.tick(&Context::default(), &s, Layout::default, false));
         assert_eq!(update.error, Some(START_FAILED));
-        assert!(!late.confirm());
+        assert!(!late.confirm(456));
         assert_eq!(s.draft().text, "preserve");
         assert_eq!(fs::read_dir(dir.path())?.count(), 0);
         assert!(Incoming::load(dir.path(), "../../not-a-ticket").is_err());

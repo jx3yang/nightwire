@@ -337,7 +337,13 @@ impl Surface {
             out.pixels_per_point,
         );
         self.present(size.width, size.height);
-        client.incoming.take().is_some_and(|p| !p.confirm())
+        client.incoming.take().is_some_and(|p| {
+            let hwnd = match self.window.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::Win32(h)) => h.hwnd.get() as u64,
+                _ => 0,
+            };
+            !p.confirm(hwnd)
+        })
     }
     fn present(&self, w: u32, h: u32) {
         let Ok(handle) = self.window.window_handle() else {
