@@ -132,7 +132,6 @@ internal class PhoneVoice(private val k: Kit, private val editor: EditText) {
         runCatching {
             val engine = if (offline) SpeechRecognizer.createOnDeviceSpeechRecognizer(host)
                 else SpeechRecognizer.createSpeechRecognizer(host)
-            val first = !listening
             listening = true
             current = engine
             button.setColorFilter(k.danger)
@@ -170,7 +169,7 @@ internal class PhoneVoice(private val k: Kit, private val editor: EditText) {
                         else -> "Couldn't recognize speech. Tap the mic to retry."
                     })
                 }
-                override fun onReadyForSpeech(params: Bundle?) { if (first && current === engine) notice("Listening…") }
+                override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
