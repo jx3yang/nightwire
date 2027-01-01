@@ -19,6 +19,55 @@ use winit::{
     window::{Icon, Window, WindowId},
 };
 
+// Explorer can group a replacement HWND separately while its predecessor is
+// still visible. Bind the window itself before showing it, with a stable pin target.
+fn taskbar(window: &Window) -> anyhow::Result<()> {
+    use windows::Win32::{
+        Foundation::HWND,
+        Storage::EnhancedStorage::{
+            PKEY_AppUserModel_ID, PKEY_AppUserModel_RelaunchCommand,
+            PKEY_AppUserModel_RelaunchDisplayNameResource, PKEY_AppUserModel_RelaunchIconResource,
+        },
+        System::{
+            Com::StructuredStorage::{PROPVARIANT, PVCHF_DEFAULT, PropVariantChangeType},
+            Variant::VT_LPWSTR,
+        },
+        UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
+    };
+    let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
+        return Ok(());
+    };
+    // SAFETY: The HWND is owned on this thread. Each converted string is held
+    // through SetValue and released by PROPVARIANT's destructor.
+    unsafe {
+        let store: IPropertyStore = SHGetPropertyStoreForWindow(HWND(handle.hwnd.get() as *mut _))?;
+        let set = |key: &_, text: &str| -> windows::core::Result<()> {
+            let mut value = PROPVARIANT::default();
+            PropVariantChangeType(
+                &mut value,
+                &PROPVARIANT::from(text),
+                PVCHF_DEFAULT,
+                VT_LPWSTR,
+            )?;
+            store.SetValue(key, &value)
+        };
+        if let Some(path) = super::update::launcher() {
+            let exe = path.display();
+            set(&PKEY_AppUserModel_RelaunchCommand, &format!(r#""{exe}""#))?;
+            set(
+                &PKEY_AppUserModel_RelaunchDisplayNameResource,
+                &format!("@{exe},-101"),
+            )?;
+            set(
+                &PKEY_AppUserModel_RelaunchIconResource,
+                &format!("{exe},-1"),
+            )?;
+        }
+        set(&PKEY_AppUserModel_ID, "Nightwire.Desktop.Client")?;
+    }
+    Ok(())
+}
+
 fn set_icons(window: &Window, scale: f64) {
     // Use the same native resource for the title bar, taskbar and Explorer.
     let load = |points: f64| {
@@ -151,6 +200,9 @@ impl ApplicationHandler<Wake> for App {
             None,
         );
         input.init_accesskit(event_loop, &window, self.events.clone());
+        if taskbar(&window).is_err() {
+            eprintln!("Could not register the Nightwire taskbar window");
+        }
         window.set_visible(true);
         window.request_redraw();
         self.surface = Some(Surface {

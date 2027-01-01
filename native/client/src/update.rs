@@ -14,6 +14,12 @@ use std::{
 };
 
 const EXE: &str = "nightwire-client.exe";
+pub(super) fn launcher() -> Option<PathBuf> {
+    let checkout = Checkout::locate(env::current_exe().ok()?)?;
+    let path = checkout.root.join("native/target/release").join(EXE);
+    plain(&path, false).ok()?;
+    Some(path)
+}
 const WAIT: &str = "Waiting for the current send receipt…";
 const HIDING: u32 = 0x08000000; // CREATE_NO_WINDOW
 const CHECK_FAILED: &str = "Couldn’t verify the desktop build. Your current window is still open.";
