@@ -279,7 +279,6 @@ fn render_synthetic_conversations() {
         if name.starts_with("pair-") {
             ui.settings_open = true;
             s.local = Some(0);
-            s.phone = Some(crate::pairing::fixture());
         }
         let click = match name {
             "context-popup" => Some(pos2(546., 58.)),
@@ -303,9 +302,65 @@ fn render_synthetic_conversations() {
                 if name == "narrow-settings" {
                     ui.settings_open = true;
                 }
+                if name.starts_with("pair-") {
+                    pairing_transition(&mut s, ctx.cumulative_frame_nr());
+                }
                 ui.show(ctx, &mut s)
             },
         );
+    }
+}
+
+// Keep the same modal alive across settings, the asynchronous Tailscale
+// lookup and the scan. A fresh modal with an already prepared QR hides
+// regressions where the spinner's tiny viewport is reused for the code.
+fn pairing_transition(s: &mut crate::State, frame: u64) {
+    match frame {
+        3 if s.phone.is_none() => s.open_phone(),
+        7 => s.phone = Some(crate::pairing::fixture()),
+        _ => {}
+    }
+}
+
+#[test]
+fn pairing_code_is_fully_visible_after_loading() {
+    for (size, scale) in [
+        (vec2(910., 690.), 1.),
+        (vec2(420., 460.), 1.),
+        (vec2(420., 460.), 1.25),
+        (vec2(385., 550.), 1.5),
+    ] {
+        let (mut state, _rx) = fixture();
+        state.local = Some(0);
+        let ctx = Context::default();
+        let mut desktop =
+            view::Desktop::with_theme(&ctx, glass::Theme::from_world(&Value::Null, 72));
+        desktop.settings_open = true;
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        for frame in 0..14 {
+            pairing_transition(&mut state, frame);
+            let mut raw = RawInput {
+                screen_rect: Some(screen),
+                time: Some(frame as f64 / 30.),
+                ..Default::default()
+            };
+            raw.viewports
+                .entry(ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(scale);
+            let out = ctx.run(raw, |ctx| desktop.show(ctx, &mut state));
+            if frame >= 10 {
+                let code = out.shapes.iter().find(|s| {
+                    matches!(&s.shape, Shape::Mesh(m) if m.vertices.len() > 300 && m.vertices.iter().all(|v| v.color == Color32::BLACK))
+                }).expect("missing QR after the address lookup");
+                let bounds = code.shape.visual_bounding_rect();
+                let visible = code.clip_rect.intersect(screen);
+                assert!(
+                    bounds.width() >= 130. && visible.contains_rect(bounds.expand(12.)),
+                    "QR {bounds:?} clipped by {visible:?} on {size:?} at {scale}x"
+                );
+            }
+        }
     }
 }
 

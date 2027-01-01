@@ -233,6 +233,7 @@ impl State {
         ui.add_space(6.);
         let height = (ui.ctx().content_rect().height() - 108.).max(160.);
         let chosen = egui::ScrollArea::vertical()
+            .id_salt("phone-pairing")
             .max_height(height)
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| panel.controls(ui, accent, muted, now))

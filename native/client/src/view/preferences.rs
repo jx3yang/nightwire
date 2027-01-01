@@ -104,6 +104,9 @@ impl Desktop {
             .frame(style)
             .show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 62.).clamp(264., 376.));
+                // The modal remembers its last size, which can be just a spinner
+                // while pairing. Give each page the window's actual height again.
+                ui.set_max_height((ctx.content_rect().height() - 62.).max(160.));
                 if local && s.phone.is_some() {
                     ui.horizontal(|ui| {
                         if tool(ui, Icon::Back, "Back to settings", MUTED).clicked() {
