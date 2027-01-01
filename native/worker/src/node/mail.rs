@@ -150,7 +150,7 @@ async fn identify(host: &Node, id: &str, book: &Value) -> Result<(String, Route)
         let key = if let Some(app) = &host.service {
             let active = app.live.lock().unwrap();
             if !active.contains_key(tid) {
-                Route::Idle
+                active_key(host, id)?
             } else if b.agent == "koji" || app.waiting(tid) {
                 Route::Busy
             } else {

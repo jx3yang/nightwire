@@ -497,6 +497,9 @@ impl App {
 
 fn execute() -> io::Result<()> {
     let args = env::args_os().collect::<Vec<_>>();
+    if args.len() == 3 && args[1] == "--check-ready" {
+        return releases::check_ready(&std::path::absolute(&args[2])?);
+    }
     if args.len() == 6 && args[1] == "--desktop" {
         return desktop::serve(
             PathBuf::from(&args[2]),

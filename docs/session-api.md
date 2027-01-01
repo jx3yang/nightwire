@@ -2,34 +2,45 @@
 
 ## One supervisor for Discord and the Session API
 
-Use this mode on the PC running the Windows service. The existing service supervisor starts a single process containing the Session API and the Discord gateway adapter. Both call the same controller for linked chats. The supervisor launches each turn in its own job. The Windows client and other paired clients connect to the API as before.
+On a linked PC the **desktop supervisor** can own all of Nightwire. It keeps each running turn in its own Windows job. The window, Discord gateway, scheduler and Session API can change independently. Closing the window leaves the other processes running.
 
 ~~~text
-Windows / mobile / Bullpen         Discord
-          |                           |
-     Session API                Gateway adapter
-          +------------+--------------+
-                       |
-               Shared turn controller
-                       |
-        One Windows service supervisor
-          +------------+--------------+
-       Codex        Claude          Koji
+Windows / mobile / Bullpen       Discord gateway       Scheduler
+            |                           |                 |
+            +---------------------------+-----------------+
+                                        |
+                                Session API
+                          chat state and routing
+                            /           |         \
+                      Codex job    Claude job    Koji job
 ~~~
+
+The gateway forwards events and the scheduler submits due work over an authenticated private loopback endpoint. The API handles thread decisions, delivery, Discord REST requests and schedule claims. A single gateway and scheduler hold separate locks. Replacing the API briefly pauses routing. The runners keep their own agent connections and the new API reads their saved state.
 
 ### Switch once
 
-1. Run `.\build.cmd` in the checkout and wait for READY. Keep the existing pairing. On a fresh machine run `native\target\nightwire-ready\nightwire.exe mesh init` once. The older `mesh enable` endpoint must be disabled before this switch.
-2. Let **standalone desktop** turns finish. In PowerShell run `.\desktop.cmd Unify -Workspace C:\Projects`. This checks the Windows service and pairing, retires only an idle linked desktop supervisor and saves the workspace in the private mesh profile. The standalone API goes offline until step 3. The Discord service stays up.
-3. In the private Discord channel run **`/update source:local`**. Existing independently supervised Discord turns can finish across the reconnect. Use `.\desktop.cmd Status` after the online notice. Look for **Unified Session API online** and check `/health`. The next Windows sign-in starts both through the existing service. No separate desktop supervisor or second gateway is needed.
+Use this path when both the old Windows Discord task and a linked desktop supervisor are running on this PC. Keep your existing pairing and Discord configuration. Only work owned by the old Discord supervisor must finish first. Desktop turns can keep running.
 
-For subsequent releases build with `.\build.cmd` and use `/update source:local`. Press **Ctrl+Shift+R** for a new client window. API writes and live steering pause while the service reconnects. This mode depends on the service reaching Discord at startup. Stopping the service supervisor ends all of its active turns.
+~~~powershell
+.\build.cmd
+.\scripts\promote-desktop.ps1
+.\scripts\promote-desktop.ps1 -Apply
+.\desktop.cmd Status
+~~~
 
-Linked chats keep their Discord thread, permissions, queue, approvals, model preferences and delivery. A desktop send in a linked chat can publish progress, decisions and results to that Discord thread. Agent questions can be answered from either client. Initial workspace approvals still require Discord. Use a new local chat for work you want kept off Discord. New local chats use workspace write and have no Discord thread. Existing folders, unread positions and local transcripts remain in place.
+The first script invocation checks READY, the account and private channel, and rehearses a disabled startup task. The second replaces the API, stops the idle Discord service, waits for both components to check in and replaces the old task’s action in place. Look for **Unified Session API online**. The previous task XML is saved under `%LOCALAPPDATA%\Nightwire\mesh\discord-startup.xml`. The pinned desktop supervisor starts at subsequent Windows sign-ins. Leave the active supervisor running while turns are in progress.
 
-For a smoke test, start an ordinary linked Codex turn in Discord. Check that the desktop offers steering, send one follow-up, and check its receipt. Reverse the direction with another turn. A recorded receipt confirms input, not what the model did with it. Any client holding the host pairing can control the host. Do not put a pairing key in prompts or agent configuration.
+### Update from the window
 
-To return to separate hosts, wait for local turns to finish, run `.\native\target\nightwire-ready\nightwire.exe mesh disable` and use `/restart` in Discord. Once the port is free, use the standalone Start command below. If the first activation never went online, disable the selection before starting the prior standalone host. Rolling back to a version predating unified mode restores only the Discord side.
+On **This PC**, open the gear and choose **Update all** for the local checkout. **Update component** lets you select the Session API, Discord gateway, scheduler or future agent runners. The updater reuses the READY binaries when the source and hashes match. A new build runs the release tests before activation. Press **Ctrl+Shift+R** to reload just the window.
+
+Discord’s `/update source:local` runs the same backend update as `.\scripts\update-components.ps1 All`. An open window can reload separately. `.\desktop.cmd Update` switches the API. The launcher already in memory during migration may only support local updates and rollback. The new launcher adds restart and GitHub updates on next sign-in.
+
+Linked threads keep their permissions, queue, approvals, model settings and delivery. Steering a linked Codex or Claude turn works from either client. The initial workspace approval still requires Discord. Local-only chats have no Discord thread. Keep the host pairing key private.
+
+### Older service-owned installation
+
+`.\desktop.cmd Unify` is the older migration in the opposite direction. It retires a standalone desktop host and places the API inside the Discord service. It requires idle desktop turns. Skip that command on a desktop-owned installation. The standalone instructions below apply to machines without the new sign-in task.
 
 ## Standalone mode
 

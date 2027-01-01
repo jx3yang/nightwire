@@ -275,7 +275,7 @@ async fn thread(app: &Arc<App>, tid: &str, scheduled: bool, now: i64) -> Result<
         return Ok(());
     }
     if scheduled {
-        if app.live.lock().unwrap().contains_key(tid) {
+        if app.live.lock().unwrap().contains_key(tid) || app.runners.sessions.inherited(tid) {
             return Ok(());
         }
         let (req, _) = s.request(tid, String::new())?;
@@ -333,7 +333,25 @@ fn claim_digest(db: &mut Connection, owner: &str, now: i64) -> Result<Option<Str
     Ok(Some(text))
 }
 
+pub(crate) fn due(s: &Store, now: i64) -> Result<Vec<(String, bool)>> {
+    let rows = s
+        .db()?
+        .prepare(
+            "SELECT t.id,1 FROM threads t JOIN schedules s ON t.id=s.tid
+            WHERE t.owner=?1 AND t.writable=0 AND s.due<=?2 AND NOT EXISTS(SELECT 1 FROM quota_resume q WHERE q.tid=t.id AND q.due IS NOT NULL)
+            UNION ALL SELECT t.id,0 FROM threads t LEFT JOIN thread_keepalive k ON t.id=k.tid
+            WHERE t.owner=?1 AND coalesce(k.enabled,1)=1 AND coalesce(k.next_due,0)<=?2",
+        )?
+        .query_map(params![s.owner, now], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
 pub(crate) async fn tick(app: &Arc<App>) -> Result<()> {
+    dispatch(app, due(&app.store, epoch())?).await
+}
+pub(crate) async fn dispatch(app: &Arc<App>, rows: Vec<(String, bool)>) -> Result<()> {
     let now = epoch();
     let s = &app.store;
     {
@@ -350,18 +368,6 @@ pub(crate) async fn tick(app: &Arc<App>) -> Result<()> {
             crate::log_event("Daily digest delivery unconfirmed, skipping replay");
         }
     }
-    let rows = s
-        .db()?
-        .prepare(
-            "SELECT t.id,1 FROM threads t JOIN schedules s ON t.id=s.tid
-            WHERE t.owner=?1 AND t.writable=0 AND s.due<=?2 AND NOT EXISTS(SELECT 1 FROM quota_resume q WHERE q.tid=t.id AND q.due IS NOT NULL)
-            UNION ALL SELECT t.id,0 FROM threads t LEFT JOIN thread_keepalive k ON t.id=k.tid
-            WHERE t.owner=?1 AND coalesce(k.enabled,1)=1 AND coalesce(k.next_due,0)<=?2",
-        )?
-        .query_map(params![s.owner, now], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
     for (tid, scheduled) in rows {
         if app.draining.load(Ordering::Acquire) {
             break;

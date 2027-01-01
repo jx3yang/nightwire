@@ -151,6 +151,10 @@ For a running application, ask the agent to link its local URL, such as `http://
 
 ## Updates and recovery
 
+On a [desktop-owned host](docs/session-api.md#one-supervisor-for-discord-and-the-session-api), use **Settings → Update all** or **Update component** on This PC. You can replace the API, Discord gateway, scheduler or future runners individually. **Ctrl+Shift+R** reloads the window. Active agents stay in their own processes.
+
+The following table covers the original Discord service.
+
 | What you want | How to do it |
 |---|---|
 | Update from GitHub main | Run `/update` in the parent channel. |

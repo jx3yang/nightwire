@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position=0)]
-    [ValidateSet('Start','Update','Rollback','Status','Unify')]
+    [ValidateSet('Start','Update','Rollback','Status','Unify','Restart','GitHub')]
     [string]$Action='Status',
     [ValidateSet('workspace','linked','full-host')]
     [string]$Mode='workspace',
@@ -29,6 +29,12 @@ $state=Read-DesktopState
 $owner=Get-DesktopSupervisor $state
 $selected=Join-Path $profileDir 'unified.json'
 $cli=Join-Path $ready 'nightwire.exe'
+$primary = Test-Path -LiteralPath (Join-Path $profileDir 'primary.json')
+if ($primary -and $Action -eq 'Unify') {throw 'Desktop already owns Discord. No migration required.'}
+if ($primary -and $Action -eq 'Status'){
+    & $cli mesh status
+    if ($LASTEXITCODE) {throw 'Desktop Session API unavailable.'}
+}
 if (Test-Path -LiteralPath $selected) {
     if ($Action -in 'Status','Unify') {
         & $cli mesh status
@@ -99,6 +105,26 @@ if ($Action -eq 'Start') {
     $explorerApp.ShellExecute($exe,$arguments,$cwd,'open',0)
 } else {
     if (!$owner) {throw 'Start the desktop supervisor first.'}
+    if ($primary) {
+        $listener=Get-NetTCPConnection -LocalPort 8420 -LocalAddress 127.0.0.1 -State Listen
+        $gate=@(Get-ChildItem -LiteralPath $runtime -Directory -Filter 'boot-*' | Where-Object {
+            $path=Join-Path $_.FullName 'primary.ready'
+            (Test-Path -LiteralPath $path) -and [IO.File]::ReadAllText($path) -eq [string]$listener.OwningProcess
+        })
+        if ($gate.Count -eq 1) {
+            $swap=Join-Path $gate[0].FullName 'prepare-swap'
+            $ack=Join-Path $gate[0].FullName 'swap-ready'
+            $null=New-Item -ItemType File -Path $swap
+            $limit=[DateTime]::UtcNow.AddSeconds(120)
+            while (!(Test-Path -LiteralPath $ack)) {
+                if ([DateTime]::UtcNow -gt $limit) {
+                    Remove-Item -LiteralPath $swap -ErrorAction SilentlyContinue
+                    throw 'Handoff unavailable. The desktop API has been left running.'
+                }
+                Start-Sleep -Milliseconds 150
+            }
+        } elseif ($gate.Count -gt 1) {throw 'Ambiguous desktop handoff.'}
+    }
     $file=Join-Path $runtime "request-$nonce.tmp"
     $body=@{action=$Action.ToLowerInvariant();nonce=$nonce}|ConvertTo-Json -Compress
     [IO.File]::WriteAllText($file,$body)
@@ -109,6 +135,7 @@ do {
     Start-Sleep -Milliseconds 300
     $state=Read-DesktopState
     if ($state.receipt -ne $nonce -or $state.phase -in 'starting','switching') {continue}
+    if ($state.phase -ne 'online' -and $swap) {Remove-Item -LiteralPath $swap -ErrorAction SilentlyContinue}
     if ($state.phase -ne 'online') {throw "Desktop operation ended with $($state.phase). Check desktop.ps1 Status and the supervisor log."}
     $owner=Get-DesktopSupervisor $state
     $socket=Get-NetTCPConnection -State Listen -LocalAddress '127.0.0.1' -LocalPort 8420

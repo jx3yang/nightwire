@@ -10,7 +10,7 @@ The old task definition and first legacy state backup are under `runtime/task.be
 
 ## Routine operation
 
-In [unified mode](session-api.md#one-supervisor-for-discord-and-the-session-api), one service update replaces the Discord adapter and Session API together. Confirm the API with `.\desktop.cmd Status` after the online notice. A supervisor stop or migration affects both sets of runners. Check desktop activity as well as Discord before using either command.
+With a [desktop-owned host](session-api.md#one-supervisor-for-discord-and-the-session-api), use **Settings → Update all** or **Update component**. Check `.\desktop.cmd Status` to verify the API. Regular updates preserve agent jobs. Stopping the supervisor terminates every active job. The legacy service commands below apply to service-owned hosts.
 
 ### Activating a local build with other sessions
 

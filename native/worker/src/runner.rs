@@ -123,6 +123,12 @@ fn send(db: &Connection, input: Input) -> Result<()> {
 // The provider executes at most once. The supervisor never relaunches a
 // claimed runner; a lost process must not replay a mutating command.
 pub async fn run(dir: &Path) -> Result<()> {
+    if dir.join("component").is_file() {
+        return crate::node::primary::component(dir).await;
+    }
+    if crate::node::primary::redirect(dir, "runners").await? {
+        return Ok(());
+    }
     // Publish identity before even a prewarmed CLI can start its shell.
     atomic(
         &dir.join("agent.pid"),

@@ -723,7 +723,7 @@ impl Desktop {
             question::dialog(ctx, s, &self.theme);
         }
         if self.settings_open && !self.closing {
-            self.preferences(ctx);
+            self.preferences(ctx, s.local == Some(s.target.0));
             if !self.settings_open {
                 self.updates.error = None;
             }

@@ -1,4 +1,4 @@
-//! Replace only the native window. The host owns turns, network receipts and
+//! Client-only restart and explicit local component updates. The host owns turns and
 //! provider processes. Neither an update nor a relaunch sends a chat request.
 use super::*;
 use anyhow::{Context as _, Result, ensure};
@@ -310,6 +310,7 @@ type Prepared = Result<PathBuf, &'static str>;
 enum Stage {
     Idle,
     Preparing(Receiver<Prepared>, bool),
+    Updating(Receiver<bool>, &'static str),
     Ready(PathBuf),
     Replacing(Packet, Receiver<bool>, Instant),
 }
@@ -320,6 +321,7 @@ pub struct Updates {
     stage: Stage,
     check: Instant,
     pub available: bool,
+    success: Option<&'static str>,
     pub error: Option<&'static str>,
 }
 impl Default for Updates {
@@ -331,6 +333,7 @@ impl Default for Updates {
             stage: Stage::Idle,
             check: Instant::now(),
             available: false,
+            success: None,
             error: None,
         }
     }
@@ -347,6 +350,8 @@ impl Updates {
     }
     pub fn label(&self) -> &'static str {
         match self.stage {
+            Stage::Updating(_, _) => "Checking source, testing changes and updating…",
+            Stage::Idle if self.success.is_some() => self.success.unwrap(),
             Stage::Preparing(_, true) => "Building and testing…",
             Stage::Preparing(_, false) => "Checking the client…",
             Stage::Ready(_) => WAIT,
@@ -354,6 +359,40 @@ impl Updates {
             Stage::Idle if self.available => "Client update ready",
             Stage::Idle => "Restarts only this window. Active turns keep running.",
         }
+    }
+    pub fn update_host(&mut self, ctx: &Context, part: &'static str) {
+        if self.busy() {
+            return;
+        }
+        let Some(c) = self.checkout.clone() else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.error = None;
+        self.success = None;
+        self.stage = Stage::Updating(rx, part);
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            let script = c.root.join("scripts/update-components.ps1");
+            let ok = plain(&script, false).and_then(|_| {
+                let result = hidden(r"WindowsPowerShell\v1.0\powershell.exe")?
+                    .current_dir(&c.root)
+                    .args([
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-ExecutionPolicy",
+                        "RemoteSigned",
+                        "-File",
+                    ])
+                    .arg(script)
+                    .arg(part)
+                    .status()?;
+                ensure!(result.success());
+                Ok(())
+            });
+            let _ = tx.send(ok.is_ok());
+            wake.request_repaint();
+        });
     }
     pub fn request(&mut self, ctx: &Context, build: bool) {
         if self.busy() {
@@ -364,6 +403,7 @@ impl Updates {
         let (tx, rx) = mpsc::channel();
         let wake = ctx.clone();
         self.error = None;
+        self.success = None;
         self.stage = Stage::Preparing(rx, build);
         std::thread::spawn(move || {
             let prepare = || -> Prepared {
@@ -410,6 +450,35 @@ impl Updates {
                 .checkout
                 .as_ref()
                 .is_some_and(|c| c.path().is_ok_and(|path| path != c.current));
+        }
+        if let Stage::Updating(rx, part) = &self.stage {
+            let part = *part;
+            let ok = match rx.try_recv() {
+                Err(TryRecvError::Empty) => return false,
+                Ok(true) => true,
+                _ => false,
+            };
+            self.stage = Stage::Idle;
+            self.check = Instant::now();
+            if !ok {
+                self.error =
+                    Some("Update unconfirmed. Check desktop.cmd Status and the build report.");
+            } else if part == "All"
+                && self
+                    .checkout
+                    .as_ref()
+                    .is_some_and(|c| c.path().is_ok_and(|p| p != c.current))
+            {
+                self.request(ctx, false);
+            } else {
+                self.success = Some(match part {
+                    "Runners" => "New turns use the selected build.",
+                    "Discord" => "Discord gateway online.",
+                    "Scheduler" => "Scheduler online.",
+                    "API" => "Session API online.",
+                    _ => "Local components are up to date.",
+                });
+            }
         }
         if let Stage::Preparing(rx, _) = &self.stage {
             match rx.try_recv() {
@@ -553,6 +622,23 @@ mod tests {
         assert!(Incoming::load(dir.path(), "../../not-a-ticket").is_err());
         Ok(())
     }
+    #[test]
+    fn api_update_keeps_the_window_and_draft() {
+        let mut s = state();
+        s.draft().text = "unsent".into();
+        let (tx, rx) = mpsc::channel();
+        let mut u = Updates {
+            stage: Stage::Updating(rx, "API"),
+            ..Default::default()
+        };
+        assert!(u.busy());
+        tx.send(true).unwrap();
+        assert!(!u.tick(&Context::default(), &s, || panic!("window handoff"), false));
+        assert!(!u.busy());
+        assert_eq!(s.draft().text, "unsent");
+        assert_eq!(u.label(), "Session API online.");
+    }
+
     #[test]
     fn launch_path_requires_a_verified_version_in_the_local_checkout() -> Result<()> {
         let tmp = tempfile::tempdir()?;

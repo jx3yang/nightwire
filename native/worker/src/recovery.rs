@@ -96,6 +96,26 @@ fn interrupted(db: &Connection, tid: &str) -> Result<bool> {
         [tid],|r|r.get(0))?)
 }
 
+pub(crate) fn activate_desktop(s: &Store) -> Result<()> {
+    let old: Option<String> = s
+        .db()?
+        .query_row(
+            "SELECT release FROM inbox_activation WHERE owner=? AND guild=? AND channel=?",
+            params![s.owner, s.guild, s.parent],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
+    activate_inbox(
+        s,
+        &std::env::var("NIGHTWIRE_RELEASE")?,
+        old.as_deref(),
+        None,
+        ((now - 1_420_070_400_000) << 22) | 0x3fffff,
+        false,
+    )
+}
+
 pub fn activate(s: &Store, rehearsal: bool) -> Result<()> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as i64;
     let boundary = ((now - 1_420_070_400_000) << 22) | 0x3fffff;
@@ -339,7 +359,7 @@ fn claim_batch(
 }
 
 fn active(app: &App, tid: &str) -> bool {
-    app.live.lock().unwrap().contains_key(tid)
+    app.live.lock().unwrap().contains_key(tid) || app.runners.sessions.inherited(tid)
 }
 
 pub(crate) fn take_auto(s: &Store, tid: &str) -> Result<Option<String>> {

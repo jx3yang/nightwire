@@ -175,6 +175,24 @@ pub(super) fn reuse(cache: &Path, key: &str, bin: &Path) -> io::Result<bool> {
     Ok(manifest(bin)? == status["binaries"])
 }
 
+// A desktop update can reuse a certified release without running Cargo.
+// The running supervisor still verifies its own copy before activation.
+pub(super) fn check_ready(root: &Path) -> io::Result<()> {
+    let cache = root.join("native/target/nightwire-ready");
+    check(&cache, true)?;
+    let _guard = lock(&cache)?;
+    let status = read(&cache.join("status.json"))?;
+    let mut files = BTreeMap::new();
+    local(root, &root.join("native"), &mut files)?;
+    if status["state"] != "ready"
+        || status["source"] != fingerprint(&files)
+        || status["binaries"] != manifest(&cache)?
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn test_summary(output: &str) -> Value {
     let mut failed = Vec::new();
     let mut passed = 0;

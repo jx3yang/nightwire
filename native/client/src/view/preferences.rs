@@ -26,7 +26,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
 ];
 
 impl Desktop {
-    fn update_controls(&mut self, ctx: &Context, ui: &mut Ui) {
+    fn update_controls(&mut self, ctx: &Context, ui: &mut Ui, local: bool) {
         let idle = !self.updates.busy();
         let can_build = self.updates.can_build();
         let accent = self.theme.accent;
@@ -59,6 +59,26 @@ impl Desktop {
                 }
             }
         });
+        if can_build && local {
+            ui.add_space(4.);
+            ui.horizontal(|ui|{
+                let width=(ui.available_width()-ui.spacing().item_spacing.x)/2.;
+                let button=Button::new("Update all").fill(accent.gamma_multiply(0.25)).min_size(vec2(width,32.)).corner_radius(9);
+                if ui.add_enabled(idle,button).on_hover_text("Use the local checkout. Build only when needed. Keep active turns running and reopen the window if it changed.").clicked(){
+                    self.updates.update_host(ctx,"All");
+                }
+                ui.add_enabled_ui(idle,|ui|{
+                    ui.menu_button("Update component",|ui|{
+                        for (name,part) in [("Session API","API"),("Discord gateway","Discord"),("Scheduler","Scheduler"),("Future agent runners","Runners")]{
+                            if ui.button(name).clicked(){
+                                self.updates.update_host(ctx,part);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            });
+        }
         if let Some(error) = self.updates.error {
             ui.colored_label(Color32::LIGHT_RED, error);
         } else {
@@ -70,7 +90,7 @@ impl Desktop {
         }
     }
 
-    pub(super) fn preferences(&mut self, ctx: &Context) {
+    pub(super) fn preferences(&mut self, ctx: &Context, local: bool) {
         let style = Frame::window(&ctx.style())
             .fill(self.theme.panel)
             .inner_margin(17)
@@ -146,16 +166,16 @@ impl Desktop {
                 }
                 ui.add_space(5.);
                 ui.separator();
-                self.update_controls(ctx, ui);
+                self.update_controls(ctx, ui, local);
                 ui.separator();
                 ui.label(RichText::new("Keyboard shortcuts").color(MUTED).size(13.));
                 ScrollArea::vertical()
                     .max_height(
                         (ctx.content_rect().height()
                             - if self.updates.error.is_some() {
-                                370.
+                                415.
                             } else {
-                                320.
+                                365.
                             })
                         .clamp(66., 455.),
                     )

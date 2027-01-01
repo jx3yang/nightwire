@@ -30,6 +30,7 @@ impl Backend {
         }
         cmd.env("NIGHTWIRE_DESKTOP_CONTROL", boot.path())
             .env("NIGHTWIRE_DESKTOP_ADDR", addr)
+            .env("NIGHTWIRE_SOURCE", &app.source)
             .env("NIGHTWIRE_RELEASE", release.as_str().ok_or_else(invalid)?)
             .env("NIGHTWIRE_RUNNERS", &pool.root);
         let job = Job::new()?;
@@ -112,8 +113,22 @@ pub(super) fn serve(source: PathBuf, mode: &str, addr: &str, nonce: &str) -> io:
     let request = app.runtime.join("request.json");
     let _ = fs::remove_file(&request);
     let mut receipt = nonce.to_owned();
-    let mut current = app.desktop_release()?;
+    // Login uses the last accepted immutable API even during a checkout edit
+    // or failed build. A new build alone must never activate a different API.
+    let saved = read(&app.state_path()).unwrap_or(Value::Null);
     let mut previous = Value::Null;
+    let mut current = if profile.join("primary.json").is_file()
+        && let Some(chosen) = [&saved["current"], &saved["previous"]]
+            .into_iter()
+            .find(|id| app.release(id).is_ok())
+    {
+        if chosen == &saved["current"] && app.release(&saved["previous"]).is_ok() {
+            previous = saved["previous"].clone();
+        }
+        chosen.clone()
+    } else {
+        app.desktop_release()?
+    };
     let mut swapping = false;
     let mut restored = false;
     let mut first = true;
@@ -155,12 +170,16 @@ pub(super) fn serve(source: PathBuf, mode: &str, addr: &str, nonce: &str) -> io:
                         receipt = id.into();
                         let candidate = match v["action"].as_str() {
                             Some("update") => app.desktop_release(),
+                            Some("restart") => app.release(&current).map(|_| current.clone()),
+                            Some("github") => app.build("remote"),
                             Some("rollback") => app.release(&previous).map(|_| previous.clone()),
                             _ => Err(invalid()),
                         };
                         match candidate {
                             Ok(next) => {
-                                previous = std::mem::replace(&mut current, next);
+                                if current != next {
+                                    previous = std::mem::replace(&mut current, next);
+                                }
                                 swapping = true;
                                 restored = false;
                                 state(&app, "switching", &current, &previous, &receipt);

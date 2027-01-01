@@ -166,9 +166,9 @@ Open the gear and choose **Build and restart** to build and test the local check
 
 Only the window changes. The selected machine and conversation, drafts, unsent model and effort choices and sidebar layout carry over. A send or stop already in flight finishes its receipt first. Finish any name edit before switching. If the build, verification or launch fails, the existing window stays available. The client never resends a prompt during restart.
 
-An older paired host may have fewer activity details. On **This PC**, Nightwire can fill in details for a linked conversation after the host authorizes the transcript and the local messages match. For new host features on a remote machine, update its host separately. The desktop buttons leave the Discord service and standalone host alone.
+An older paired host may have fewer activity details. On **This PC**, Nightwire can fill in details for a linked conversation after the host authorizes the transcript and the local messages match. For new host features on a remote machine, update its host separately. On a [desktop-owned host](session-api.md#one-supervisor-for-discord-and-the-session-api), **Update all** builds the local checkout if needed, updates the backend components and reopens the window if it changed. **Update component** lets you change just the API, gateway, scheduler or future runners. Existing agent turns stay on their current binaries.
 
-### Existing Discord host
+### Legacy Discord service with an embedded API
 
 Instead of starting `mesh serve`, run `mesh init` once and then `mesh enable` using the new executable. Activate the updated service with `/update source:local` in Discord. The marker takes effect on the next service start. Use `mesh disable` and restart the service to remove the listener. These commands do not install a service on a new machine.
 

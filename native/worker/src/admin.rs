@@ -58,11 +58,12 @@ pub fn request_stop(app: &App, tid: &str, card: Option<&str>) -> Result<bool> {
     Ok(live
         .get(tid)
         .is_some_and(|tx| tx.send(Command::Stop).is_ok())
+        || app.runners.sessions.forward(tid, None, vec![])?
         || cancelled)
 }
 pub async fn stop(app: &App, tid: &str) -> Result<bool> {
     let sent = request_stop(app, tid, None)?;
-    while app.live.lock().unwrap().contains_key(tid) {
+    while app.live.lock().unwrap().contains_key(tid) || app.runners.sessions.inherited(tid) {
         tokio::time::sleep(Duration::from_millis(75)).await;
     }
     Ok(sent)
@@ -127,7 +128,11 @@ pub async fn handle(app: &Arc<App>, v: &Value, tid: &str, cmd: &str) -> Result<S
                 stop(app, tid).await?;
             } else {
                 let req = s.request(tid, prompt.clone())?.0;
-                let source = PathBuf::from(env::var_os("NIGHTWIRE_SOURCE").context("checkout")?);
+                let source = if env::var_os("NIGHTWIRE_DESKTOP_CONTROL").is_some() {
+                    node::primary::source()?
+                } else {
+                    PathBuf::from(env::var_os("NIGHTWIRE_SOURCE").context("checkout")?)
+                };
                 ensure!(source.canonicalize()?.starts_with(req.cwd.canonicalize()?));
                 prompt = format!(
                     "Work in the Nightwire checkout at {}.\n\n{prompt}",

@@ -50,7 +50,7 @@ pub(crate) async fn prepare(app: &Arc<App>) -> Result<Option<Endpoint>> {
         locks,
     }))
 }
-fn connect_service(app: &Arc<App>, mut node: Node) -> Result<Arc<Node>> {
+pub(super) fn connect_service(app: &Arc<App>, mut node: Node) -> Result<Arc<Node>> {
     node.linked = Some(linked::Linked {
         store: app.store.clone(),
         api: Discord {
@@ -147,6 +147,42 @@ impl Sessions {
                 params![format!("linked:{tid}"), kind],
             );
         }
+    }
+    pub(crate) fn inherited(&self, tid: &str) -> bool {
+        self.node()
+            .is_some_and(|n| n.old_binding(tid).ok().flatten().is_some())
+    }
+    pub(crate) fn forward(
+        &self,
+        tid: &str,
+        prompt: Option<&str>,
+        paths: Vec<PathBuf>,
+    ) -> Result<bool> {
+        let Some(n) = self.node() else {
+            return Ok(false);
+        };
+        let Some(id) = n.old_binding(tid)? else {
+            return Ok(false);
+        };
+        let mut db = n.db.lock().unwrap();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let public = format!("linked:{tid}");
+        let token: Option<String> = tx.query_row(
+            "SELECT token FROM mesh_runs WHERE id=? AND public=?",
+            params![id, public],
+            |r| r.get(0),
+        )?;
+        let mut req = json!({"id":public,"request_id":&config::random()?[..32],"op":"stop"});
+        if let Some(text) = prompt {
+            req["op"] = "steer".into();
+            req["steer"] = token.context("Turn cannot be steered")?.into();
+            req["prompt"] = text.into();
+        }
+        ensure!(matches!(
+            durable::input(tx, &req, &id, paths)?["status"].as_str(),
+            Some("steering" | "stopping")
+        ));
+        Ok(true)
     }
     pub(crate) fn token(&self, tid: &str) -> Option<String> {
         self.active.lock().unwrap().get(tid).map(|s| s.key.clone())
@@ -351,6 +387,9 @@ pub(super) async fn input(host: &Node, app: &Arc<App>, tid: &str, v: Value) -> R
     {
         return Ok(json!({"status":"duplicate","id":id}));
     }
+    if durable::active(&tx, &binding.key)? {
+        return durable::input(tx, &v, &binding.key, paths);
+    }
     tx.execute("INSERT INTO sent VALUES(?,?)", params![key, public])?;
     if op == "send" {
         ensure!(v.get("steer").is_none());
@@ -500,6 +539,39 @@ mod tests {
             }
         })
         .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn desktop_cutover_preserves_existing_linked_turn_and_steering() -> Result<()> {
+        let (_dir, app, node) = fixture()?;
+        let id = dispatch::binding(&app.store, "100")?.key;
+        {
+            let db = node.db.lock().unwrap();
+            db.execute("INSERT INTO mesh_runs(id,public,run,token) VALUES(?,'linked:100',?,'original-token')",params![id,"c".repeat(32)])?;
+        }
+        let view = page(&node).await?;
+        assert_eq!(view["owned"], true);
+        assert_eq!(view["steer"], "original-token");
+        assert_eq!(node.handle(input("send", 1)).await?["status"], "busy");
+        let mut steer = input("steer", 2);
+        steer["steer"] = "original-token".into();
+        assert_eq!(node.handle(steer.clone()).await?["status"], "steering");
+        assert_eq!(node.handle(steer).await?["status"], "duplicate");
+        app.submit("100".into(), "from Discord".into(), None)?;
+        assert!(app.live.lock().unwrap().is_empty());
+        assert!(admin::request_stop(&app, "100", None)?);
+        let db = node.db.lock().unwrap();
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM mesh_inputs", [], |r| r
+                .get::<_, i64>(0))?,
+            3
+        );
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM mesh_runs WHERE stopping=1", [], |r| r
+                .get::<_, i64>(0))?,
+            1
+        );
         Ok(())
     }
 

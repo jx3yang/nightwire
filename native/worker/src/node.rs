@@ -13,6 +13,7 @@ mod inbox;
 pub(crate) mod lineage;
 pub(crate) mod linked;
 mod mail;
+pub(crate) mod primary;
 mod shared;
 mod steering;
 pub(crate) mod unified;
@@ -67,6 +68,7 @@ pub async fn cli(args: &[&str]) -> Result<()> {
                 "New host key created. Restart the endpoint to revoke the old key and pair remote clients again."
             );
         }
+        ["mesh", "prepare-primary"] => primary::configure(&root).await?,
         ["mesh", "status"] => {
             let view = nightwire_mesh::request(
                 &format!("http://{ADDR}"),
@@ -92,11 +94,19 @@ pub async fn cli(args: &[&str]) -> Result<()> {
                 "Start the Nightwire service before unifying"
             );
             ensure!(
+                !root.join("primary.json").exists(),
+                "Desktop already owns Discord"
+            );
+            ensure!(
                 !root.join("discord.enabled").try_exists()?,
                 "Disable the legacy endpoint first"
             );
         }
         ["mesh", "unify", workspace] => {
+            ensure!(
+                !root.join("primary.json").exists(),
+                "Desktop already owns Discord"
+            );
             ensure!(
                 !root.join("discord.enabled").try_exists()?,
                 "Disable the legacy endpoint first"
@@ -177,6 +187,10 @@ pub async fn cli(args: &[&str]) -> Result<()> {
             )?;
             host.runtime = runtime;
             host.inventory = Inventory::local();
+            if root.join("primary.json").try_exists()? {
+                ensure!(args.contains(&"--linked") && host.runtime.is_some());
+                return primary::serve(host, &root, secret).await;
+            }
             if args.contains(&"--linked") {
                 host.linked = Some(linked::Linked::open().await?);
             }
@@ -291,6 +305,18 @@ impl Node {
             turns: Mutex::new(HashMap::new()),
         }
     }
+    fn old_binding(&self, tid: &str) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT id FROM mesh_runs WHERE public=?",
+                [format!("linked:{tid}")],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
     async fn handle(self: &Arc<Self>, v: Value) -> Result<Value> {
         let op = field(&v, "op")?;
         if matches!(op, "agent_list" | "agent_message") {
@@ -301,11 +327,8 @@ impl Node {
                 .service
                 .as_ref()
                 .map_or(0, |a| a.live.lock().unwrap().len());
-            let local: i64 =
-                self.db
-                    .lock()
-                    .unwrap()
-                    .query_row("SELECT count(*) FROM mesh_runs", [], |r| r.get(0))?;
+            let (local,inherited):(usize,usize)=self.db.lock().unwrap().query_row("SELECT count(*) FILTER(WHERE public NOT LIKE 'linked:%'),count(*) FILTER(WHERE public LIKE 'linked:%') FROM mesh_runs",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+            let linked = linked + inherited;
             return Ok(
                 json!({"unified":self.service.is_some(),"independent":self.runtime.is_some(),"release":env::var("NIGHTWIRE_RELEASE").ok(),"linked":linked,"local":local}),
             );
@@ -331,7 +354,13 @@ impl Node {
         let mut reply = self.process(v).await?;
         if let Some((id, latest)) = read {
             if let (Some(app), Some(tid)) = (&self.service, id.strip_prefix("linked:")) {
-                app.runners.sessions.decorate(tid, &mut reply);
+                if let Some(key) = self.old_binding(tid)? {
+                    reply["owned"] = true.into();
+                    reply["state"] = "Running".into();
+                    self.progress(&key, &mut reply)?;
+                } else {
+                    app.runners.sessions.decorate(tid, &mut reply);
+                }
             }
             mail::overlay(&self.db.lock().unwrap(), &id, latest, &mut reply)?;
         }
@@ -476,7 +505,20 @@ impl Node {
             let profiles = commands::catalog::profiles().await;
             let mut linked = vec![];
             if let Some(l) = &self.linked {
-                linked = l.list().await?;
+                linked = if self.service.is_some() {
+                    let names = l.names.try_lock().ok();
+                    let mut rows = if let Some(names) = names {
+                        l.rows(&names.1)?
+                    } else {
+                        l.rows(&HashMap::new())?
+                    };
+                    for r in &mut rows {
+                        r["id"] = format!("linked:{}", field(r, "id")?).into();
+                    }
+                    rows
+                } else {
+                    l.list().await?
+                };
                 if let Some(app) = &self.service {
                     let bindings = dispatch::bindings(&l.store)?;
                     for row in &mut linked {
@@ -484,7 +526,12 @@ impl Node {
                         if let Some(b) = bindings.get(&tid) {
                             row["activity_ms"] = (b.updated * 1000).into();
                         }
-                        app.runners.sessions.decorate(&tid, row);
+                        if self.old_binding(&tid)?.is_some() {
+                            row["owned"] = true.into();
+                            row["state"] = "Running".into();
+                        } else {
+                            app.runners.sessions.decorate(&tid, row);
+                        }
                     }
                     view["unified"] = true.into();
                 } else {

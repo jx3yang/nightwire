@@ -14,7 +14,7 @@ CREATE INDEX IF NOT EXISTS by_run ON mesh_inputs(run,seq);";
 
 pub(super) struct Runtime {
     root: PathBuf,
-    control: PathBuf,
+    pub(super) control: PathBuf,
 }
 
 impl Runtime {
@@ -103,9 +103,41 @@ impl Runtime {
         let node = host.clone();
         tokio::spawn(async move {
             let runtime = node.runtime.as_ref().unwrap();
+            let mut prepared = None;
             loop {
                 tokio::time::sleep(Duration::from_millis(250)).await;
+                if let Some(app) = &node.service {
+                    let request = runtime.control.join("prepare-swap");
+                    let ack = runtime.control.join("swap-ready");
+                    if let Some(at) = prepared {
+                        if !request.is_file()
+                            || Instant::now().duration_since(at) > Duration::from_secs(30)
+                        {
+                            let _ = fs::remove_file(&ack);
+                            let _ = fs::remove_file(&request);
+                            app.cancel_maintenance();
+                            prepared = None;
+                        }
+                    } else if request.is_file() && app.begin_handoff(true) {
+                        if app.runners.detach().await.is_ok()
+                            && request.exists()
+                            && fs::write(&ack, []).is_ok()
+                        {
+                            prepared = Some(Instant::now());
+                        } else {
+                            app.cancel_maintenance();
+                        }
+                    }
+                }
                 if runtime.control.join("drain").exists() {
+                    if let Some(app) = &node.service
+                        && prepared.is_none()
+                    {
+                        if !app.begin_handoff(true) {
+                            continue;
+                        }
+                        let _ = app.runners.detach().await;
+                    }
                     let _db = node.db.lock().unwrap();
                     node.draining.store(true, Ordering::Release);
                     let _ = fs::File::create_new(runtime.control.join("drained"));

@@ -209,6 +209,14 @@ impl App {
             }
             paths.sort();
         }
+        if self.runners.sessions.inherited(&tid) {
+            ensure!(!scheduled && !ship, SessionBusy);
+            ensure!(self.runners.sessions.forward(&tid, Some(&prompt), paths)?);
+            if let Some(mut files) = images {
+                files.disable_cleanup(true);
+            }
+            return Ok(());
+        }
         let mut live = self.live.lock().unwrap();
         ensure!(!(scheduled || ship) || !live.contains_key(&tid));
         if let Some(active) = live.get(&tid) {
@@ -643,7 +651,9 @@ impl App {
             "recover" => recovery::scan(self).await,
             "health" => Ok(format!(
                 "**Discord app** · {} supervisor · `{}`\n{}\n{}",
-                if env::var_os("NIGHTWIRE_NATIVE_SUPERVISOR").is_some() {
+                if env::var_os("NIGHTWIRE_DESKTOP_CONTROL").is_some() {
+                    "Desktop"
+                } else if env::var_os("NIGHTWIRE_NATIVE_SUPERVISOR").is_some() {
                     "Rust"
                 } else {
                     "standalone"
@@ -1015,6 +1025,11 @@ fn epoch() -> i64 {
         .as_secs() as i64
 }
 async fn connect(config: &std::path::Path, s: &Store) -> Result<Discord> {
+    let api = discord_client(config)?;
+    api.check(s, &s.parent).await?;
+    Ok(api)
+}
+fn discord_client(config: &std::path::Path) -> Result<Discord> {
     let token = admin::private_read(&config.with_file_name("token"))?
         .trim()
         .to_owned();
@@ -1030,7 +1045,6 @@ async fn connect(config: &std::path::Path, s: &Store) -> Result<Discord> {
         #[cfg(test)]
         mock: None,
     };
-    api.check(s, &s.parent).await?;
     Ok(api)
 }
 async fn preflight(config: &std::path::Path) -> Result<()> {
@@ -1079,19 +1093,11 @@ impl Inbox {
     }
 }
 
-async fn serve(config: PathBuf) -> Result<()> {
-    let _ = LOG.set(config.with_file_name("logs").join("native-worker.log"));
-    log_event("Worker starting");
-    let s = Store::load(&config)?;
-    let control = PathBuf::from(env::var_os("NIGHTWIRE_CONTROL").context("supervisor required")?);
-    let api = connect(&config, &s).await?;
-    let token = api.token.clone();
-    s.init()?;
-    usage::watch_claude();
-    let app = Arc::new(App {
+fn controller(s: Store, api: Discord, control: PathBuf) -> Arc<App> {
+    Arc::new(App {
         runners: Default::default(),
         warmup: health::monitor(s.file.clone()),
-        control: control.clone(),
+        control,
         recovery: recovery::Recovery::default(),
         decisions: Default::default(),
         choices: Default::default(),
@@ -1105,7 +1111,65 @@ async fn serve(config: PathBuf) -> Result<()> {
         live: Mutex::default(),
         images: Mutex::default(),
         started: Instant::now(),
-    });
+    })
+}
+fn dispatch_gateway(app: &Arc<App>, inbox: &mut Inbox, event: Option<&str>, d: Value) {
+    match event {
+        Some("TYPING_START") => app.typing(&d),
+        Some("MESSAGE_CREATE") if owner(&d, &app.store) => {
+            let Some(tid) = d["channel_id"].as_str() else {
+                return;
+            };
+            if tid == app.store.parent {
+                return;
+            }
+            let a = app.clone();
+            // Include queued intake and downloads in the update's idle check.
+            let intake = app.launches.clone().try_read_owned().ok();
+            inbox.dispatch(tid.into(), async move {
+                let _intake = intake;
+                if a.handle("MESSAGE_CREATE", &d).await.is_err() {
+                    log_event("Message handling failed");
+                }
+            });
+        }
+        Some("THREAD_DELETE")
+            if d["guild_id"] == app.store.guild && d["parent_id"] == app.store.parent =>
+        {
+            if let Some(tid) = d["id"].as_str().map(str::to_owned) {
+                let a = app.clone();
+                tokio::spawn(async move {
+                    let _ = admin::close(&a, &tid).await;
+                });
+            }
+        }
+        Some("INTERACTION_CREATE") => {
+            let a = app.clone();
+            let intake = if maintenance::action(&d).is_none() {
+                app.launches.clone().try_read_owned().ok()
+            } else {
+                None
+            };
+            tokio::spawn(async move {
+                let _intake = intake;
+                if a.handle("INTERACTION_CREATE", &d).await.is_err() {
+                    log_event("Interaction failed");
+                }
+            });
+        }
+        _ => {}
+    }
+}
+async fn serve(config: PathBuf) -> Result<()> {
+    let _ = LOG.set(config.with_file_name("logs").join("native-worker.log"));
+    log_event("Worker starting");
+    let s = Store::load(&config)?;
+    let control = PathBuf::from(env::var_os("NIGHTWIRE_CONTROL").context("supervisor required")?);
+    let api = connect(&config, &s).await?;
+    let token = api.token.clone();
+    s.init()?;
+    usage::watch_claude();
+    let app = controller(s, api, control.clone());
     let mut shard = Shard::new(
         ShardId::ONE,
         token,
@@ -1194,50 +1258,7 @@ async fn serve(config: PathBuf) -> Result<()> {
                     }
                 });
             }
-            Some("TYPING_START") if ready => app.typing(&d),
-            Some("MESSAGE_CREATE") if ready && owner(&d, &app.store) => {
-                let Some(tid) = d["channel_id"].as_str() else {
-                    continue;
-                };
-                if tid == app.store.parent {
-                    continue;
-                }
-                let a = app.clone();
-                // Include queued intake and downloads in the update's idle check.
-                let intake = app.launches.clone().try_read_owned().ok();
-                inbox.dispatch(tid.into(), async move {
-                    let _intake = intake;
-                    if a.handle("MESSAGE_CREATE", &d).await.is_err() {
-                        log_event("Message handling failed");
-                    }
-                });
-            }
-            Some("THREAD_DELETE")
-                if ready
-                    && d["guild_id"] == app.store.guild
-                    && d["parent_id"] == app.store.parent =>
-            {
-                if let Some(tid) = d["id"].as_str().map(str::to_owned) {
-                    let a = app.clone();
-                    tokio::spawn(async move {
-                        let _ = admin::close(&a, &tid).await;
-                    });
-                }
-            }
-            Some("INTERACTION_CREATE") if ready => {
-                let a = app.clone();
-                let intake = if maintenance::action(&d).is_none() {
-                    app.launches.clone().try_read_owned().ok()
-                } else {
-                    None
-                };
-                tokio::spawn(async move {
-                    let _intake = intake;
-                    if a.handle("INTERACTION_CREATE", &d).await.is_err() {
-                        log_event("Interaction failed");
-                    }
-                });
-            }
+            _ if ready => dispatch_gateway(&app, &mut inbox, v["t"].as_str(), d),
             _ => {}
         }
     }

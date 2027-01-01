@@ -35,6 +35,15 @@ impl App {
         action: &'static str,
     ) -> Result<()> {
         self.api.check(&self.store, tid).await?;
+        if env::var_os("NIGHTWIRE_DESKTOP_CONTROL").is_some() {
+            self.respond(
+                v,
+                "Desktop supervisor requested. Agent runners keep working during the switch."
+                    .into(),
+            )
+            .await?;
+            return node::primary::maintenance(self, tid, action);
+        }
         let request = handoff(&self.store, tid, action)?;
         if action == "rollback" {
             ensure!(
@@ -97,6 +106,9 @@ impl App {
     }
 
     pub async fn ship(&self, tid: &str) -> Result<()> {
+        if env::var_os("NIGHTWIRE_DESKTOP_CONTROL").is_some() {
+            return node::primary::maintenance(self, tid, "local");
+        }
         let request = handoff(&self.store, tid, "local")?;
         ensure!(!self.maintenance_pending.swap(true, Ordering::AcqRel));
         if let Err(e) = self.drain(request, tid).await {
@@ -105,7 +117,7 @@ impl App {
         }
         Ok(())
     }
-    fn cancel_maintenance(&self) {
+    pub(crate) fn cancel_maintenance(&self) {
         self.runners.cancel();
         self.draining.store(false, Ordering::Release);
         self.maintenance_pending.store(false, Ordering::Release);

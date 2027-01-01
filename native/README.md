@@ -1,10 +1,10 @@
 # Native Windows architecture
 
-In [unified mode](../docs/session-api.md#one-supervisor-for-discord-and-the-session-api), `worker/src/node/unified.rs` binds the authenticated Session API before service readiness. The gateway and API share per-thread launch, delivery and handoff state. The service supervisor owns linked and local runner jobs. Linked turns use the existing recoverable mailbox. Desktop-only turns retain the node database and use the same service launch directory.
+In [desktop-owned mode](../docs/session-api.md#one-supervisor-for-discord-and-the-session-api), the logon task starts the desktop supervisor. It owns separate jobs for the Session API, gateway, scheduler and each turn. `worker/src/node/primary.rs` serves paired clients and a separate authenticated loopback endpoint for the gateway and scheduler. `worker/src/node/unified.rs` maps linked chats onto one controller. Linked and local runners survive API replacement. The old service-owned configuration remains available for existing installations.
 
 The optional [multi-machine client](../docs/machines.md) lives in `client`. The `mesh` library handles authenticated transport and encrypted pairing records. `worker/src/node.rs` hosts standalone sessions and `worker/src/machine.rs` adapts existing Discord sessions. Each host owns its local SQLite database. In [supervised desktop mode](../docs/session-api.md), `supervisor/src/desktop.rs` reuses the independent runner pool, `worker/src/node/durable.rs` routes turn-bound input and `node/shared.rs` stores shared folders and replay cursors. No central scheduler or shared file system is required.
 
-The Windows logon task starts a [supervisor](supervisor/README.md) that owns the profile lock. It verifies the selected release and runs the Discord worker in a Windows Job Object. The worker acknowledges gateway readiness and waits for supervisor acceptance before processing work. Task Scheduler restarts the supervisor on failure.
+On older service-owned installations the Windows logon task starts a [supervisor](supervisor/README.md) that owns the profile lock. It verifies the selected release and runs the Discord worker in a Windows Job Object. The worker acknowledges gateway readiness and waits for supervisor acceptance before processing work. Task Scheduler restarts the supervisor on failure.
 
 - `worker/src/main.rs` handles Discord dispatch, per-thread sequencing and active turns.
 - `worker/src/service.rs`, `setup.rs`, `schema.sql` and `commands.json` handle setup, the scheduled task, SQLite and guild command registration.
