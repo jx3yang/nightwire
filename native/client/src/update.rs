@@ -16,7 +16,12 @@ use std::{
 const EXE: &str = "nightwire-client.exe";
 pub(super) fn launcher() -> Option<PathBuf> {
     let checkout = Checkout::locate(env::current_exe().ok()?)?;
-    let path = checkout.root.join("native/target/release").join(EXE);
+    let path = checkout
+        .root
+        .join("native")
+        .join("target")
+        .join("release")
+        .join(EXE);
     plain(&path, false).ok()?;
     Some(path)
 }
