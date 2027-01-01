@@ -52,6 +52,8 @@ internal class ChatView(val k: Kit, val actions: Actions) : LinearLayout(k.conte
     private val checkPosition = Runnable { checkScroll() }
     private val runFind = Runnable { find(0) }
     private var identity = ""
+    internal var sessionId = ""
+        private set
     private var machine = ""
     private var access = ""
     private var fresh = false
@@ -156,6 +158,7 @@ internal class ChatView(val k: Kit, val actions: Actions) : LinearLayout(k.conte
     fun render(listResponse: JSONObject, session: JSONObject, page: JSONObject, busy: Boolean,
                machineName: String, machineKey: String = machineName, locationKey: String = session.chatString("id")) {
         val id = session.chatString("id")
+        sessionId = id
         machine = machineName.ifEmpty { "Nightwire" }
         val next = "$machineKey\n$id"
         val switched = identity != next

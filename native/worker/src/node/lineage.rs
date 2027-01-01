@@ -126,6 +126,14 @@ pub(crate) fn picture(store: Option<&Store>, node: Option<&Node>, req: &Value) -
     } else {
         (id.to_owned(), None)
     };
+    if let Some(source) = req["mermaid"].as_str() {
+        // Both entry points already run picture requests on blocking threads.
+        // Bound layout work independently of the much larger upload allowance.
+        ensure!(source.len() <= 16_384 && source.lines().count() <= 256);
+        let bytes = crate::output::render_png(source.trim(), true)?;
+        ensure!(bytes.len() <= pictures::MAX_BYTES);
+        return Ok(json!({"data":STANDARD.encode(bytes)}));
+    }
     if let Some(stored) = req["stored"].as_str() {
         let node = node.context("Desktop history unavailable")?;
         ensure!(child.is_none());
@@ -167,6 +175,17 @@ pub(crate) fn picture(store: Option<&Store>, node: Option<&Node>, req: &Value) -
     let bytes = nightwire_transcript::pictures::read(lead, child, mid, index)?;
     ensure!(bytes.len() <= pictures::MAX_BYTES);
     Ok(json!({"data":STANDARD.encode(bytes)}))
+}
+
+#[test]
+fn mermaid_picture_uses_the_discord_renderer() -> Result<()> {
+    for source in ["flowchart TD\nA --> B", "sequenceDiagram\nPhone->>PC: Send"] {
+        let result = picture(None, None, &json!({"id":"1","mermaid":source}))?;
+        let bytes = STANDARD.decode(result["data"].as_str().unwrap())?;
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+    assert!(picture(None, None, &json!({"id":"1","mermaid":"x".repeat(16385)})).is_err());
+    Ok(())
 }
 
 pub(crate) fn lead(

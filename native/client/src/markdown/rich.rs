@@ -319,6 +319,26 @@ fn flush(ui: &mut Ui, run: &mut Run) {
         std::mem::take(run).draw(ui, Align::Min);
     }
 }
+fn diagram(lang: &str, body: &str) -> bool {
+    let tag = lang
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    tag == "mermaid"
+        || matches!(tag.as_str(), "" | "text" | "plaintext")
+            && ["graph ", "flowchart ", "sequenceDiagram"]
+                .iter()
+                .any(|s| body.trim_start().starts_with(s))
+}
+
+#[test]
+fn diagram_fences() {
+    assert!(diagram("Mermaid", "pie"));
+    assert!(diagram("", "flowchart LR\nA --> B"));
+    assert!(!diagram("rust", "graph x"));
+}
+
 fn equation(ui: &mut Ui, tex: &str) {
     let width = ui.available_width();
     ui.vertical_centered(|ui| math::draw(ui, tex.trim(), true, tex, width));
@@ -504,6 +524,17 @@ pub(super) fn show(ui: &mut Ui, source: &str, accent: Color32) {
                                     }
                                 });
                             });
+                            if diagram(&lang, &literal) {
+                                crate::pictures::draw(
+                                    ui,
+                                    &crate::pictures::Source::Mermaid(literal.trim().into()),
+                                    "Mermaid diagram",
+                                );
+                                ui.collapsing("Diagram source", |ui| {
+                                    ui.monospace(&literal);
+                                });
+                                return;
+                            }
                             let mut job = LayoutJob::default();
                             for (i, line) in literal.lines().enumerate() {
                                 if i > 0 {

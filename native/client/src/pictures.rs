@@ -34,6 +34,7 @@ pub enum Source {
     Transcript(String, usize),
     Discord(String),
     Embedded(Arc<str>),
+    Mermaid(Arc<str>),
 }
 
 impl Source {
@@ -58,6 +59,7 @@ impl Source {
             Source::Transcript(mid, i) => Id::new(("turn", mid, i)),
             Source::Discord(link) => Id::new(("cdn", link.split('?').next())),
             Source::Embedded(s) => Id::new(("inline", s)),
+            Source::Mermaid(s) => Id::new(("mermaid", s)),
         }
     }
 }
@@ -207,13 +209,16 @@ impl Scope {
                     *index,
                 )
             }
-            Source::Stored(_) | Source::Transcript(_, _) => {
+            Source::Stored(_) | Source::Transcript(_, _) | Source::Mermaid(_) => {
                 ensure!(self.native);
                 let machine = config::machines()?
                     .into_iter()
                     .find(|m| m.url == self.url)
                     .context("Host unavailable")?;
                 let body = match source {
+                    Source::Mermaid(text) => {
+                        json!({"op":"picture","id":self.session,"mermaid":text})
+                    }
                     Source::Stored(key) => json!({"op":"picture","id":self.session,"stored":key}),
                     Source::Transcript(mid, index) => {
                         json!({"op":"picture","id":self.session,"mid":mid,"index":index})

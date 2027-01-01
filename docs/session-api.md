@@ -1,5 +1,17 @@
 # Developing Nightwire from a live chat
 
+## Mermaid previews
+
+Windows and Android request a PNG for each visible Mermaid block from the selected host.
+The authenticated `/v1/pictures` endpoint accepts
+`{"op":"picture","id":"<session>","mermaid":"flowchart LR\nPhone --> PC"}`.
+The response contains base64 PNG bytes in `data`. The host uses the Discord renderer locally.
+The original transcript stays intact, including when a diagram cannot render.
+Use the source control on the diagram to inspect the original code.
+
+Update the Session API on each host and reload the clients. Existing messages work without
+asking an agent to regenerate the answer. Inputs are limited to 16 KiB and 256 lines per diagram.
+
 ## One supervisor for Discord and the Session API
 
 On a linked PC the **desktop supervisor** can own all of Nightwire. It keeps each running turn in its own Windows job. The window, Discord gateway, scheduler and Session API can change independently. Closing the window leaves the other processes running.

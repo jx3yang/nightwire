@@ -46,6 +46,11 @@ internal class PhoneImages(
             val id = entry.get("id") as String
             require(id.isNotBlank())
             val safe = JSONObject().put("op", "picture").put("id", id)
+            if (entry.has("mermaid")) {
+                val source = entry.get("mermaid") as String
+                require(source.isNotBlank() && source.toByteArray().size <= 16384 && source.lines().size <= 256)
+                return safe.put("mermaid", source)
+            }
             if (entry.has("stored")) {
                 val key = entry.get("stored") as String
                 require(storedKey.matches(key))

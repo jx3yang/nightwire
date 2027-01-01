@@ -532,6 +532,21 @@ class ChatViewTest {
         activity.pause().stop().destroy()
     }
 
+    @Test fun diagramPreviewUsesTheSelectedHostAndKeepsSourceAvailable() {
+        val ledger = Ledger()
+        val chat = ChatView(k, ledger)
+        val body = "flowchart TD\nA --> B"
+        val page = JSONObject().put("answer", "Before\n```mermaid\n$body\n```\nAfter")
+        chat.render(catalog, session(), page, false, "PC")
+        chat.layoutPhone()
+        val req = PhoneImages.picture(JSONObject(ledger.pictures.first()))
+        assertEquals("linked:1", req.getString("id"))
+        assertEquals(body, req.getString("mermaid"))
+        assertTrue(chat.label("Show diagram source").performClick())
+        assertNotNull(chat.label(body))
+        assertNotNull(chat.control("Copy code"))
+    }
+
     @Test fun longHistoryUsesVisibleViewsAndReadReceiptsRequireTheLatestPage() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup()
         val requests = Ledger()

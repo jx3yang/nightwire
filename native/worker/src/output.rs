@@ -1,6 +1,7 @@
 //! Rust-only rich Discord delivery. No secondary gateway or desktop daemon.
 mod files;
 mod format;
+pub(crate) use format::png as render_png;
 mod preview;
 mod proxy;
 use super::*;

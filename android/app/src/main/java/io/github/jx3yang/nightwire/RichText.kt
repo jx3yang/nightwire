@@ -230,7 +230,25 @@ internal class RichText(private val chat: ChatView) {
             maxWidth = k.dp(3400)
             setPadding(k.dp(3), 0, k.dp(8), 0)
         }
-        scroll(wrap, code)
+        val source = body.trim()
+        val diagram = language.equals("mermaid", true) ||
+            (language.lowercase() in listOf("", "text", "plaintext") &&
+                listOf("graph ", "flowchart ", "sequenceDiagram").any { source.startsWith(it) })
+        if (diagram && source.isNotEmpty() && source.toByteArray().size <= 16384 && source.lines().size <= 256) {
+            val key = operation("picture", chat.sessionId).put("mermaid", source).toString()
+            wrap.addView(ChatPictures.gallery(chat, listOf(key)), MATCH_PARENT, WRAP_CONTENT)
+            val toggle = k.text("Show diagram source", 13, k.accent)
+            toggle.gravity = Gravity.CENTER
+            wrap.addView(toggle, MATCH_PARENT, k.dp(44))
+            scroll(wrap, code)
+            val panel = code.parent as View
+            panel.visibility = View.GONE
+            toggle.setOnClickListener {
+                val show = panel.visibility == View.GONE
+                panel.visibility = if (show) View.VISIBLE else View.GONE
+                toggle.text = if (show) "Hide diagram source" else "Show diagram source"
+            }
+        } else scroll(wrap, code)
         parent.addView(wrap, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
             .apply { topMargin = k.dp(5); bottomMargin = k.dp(6) })
     }
