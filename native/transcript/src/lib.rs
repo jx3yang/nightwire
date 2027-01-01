@@ -304,6 +304,16 @@ fn lead_file(lead: &Lead) -> Result<File> {
 }
 
 pub fn lead_page(lead: Lead, before: Option<&str>, timeline: bool) -> Result<Value> {
+    Ok(lead_page_with_inputs(lead, before, timeline)?.0)
+}
+
+/// Match local receipts against visible inputs without exposing the provider's
+/// internal message IDs to a client or picking up a subagent's input.
+pub fn lead_page_with_inputs(
+    lead: Lead,
+    before: Option<&str>,
+    timeline: bool,
+) -> Result<(Value, Vec<String>)> {
     let mut result = if lead.agent == "koji" {
         koji::page(&lead, before)?
     } else {
@@ -312,7 +322,20 @@ pub fn lead_page(lead: Lead, before: Option<&str>, timeline: bool) -> Result<Val
     if timeline {
         result["cwd"] = lead.cwd.to_str().into();
     }
-    Ok(result)
+    let inputs = take_inputs(&mut result);
+    Ok((result, inputs))
+}
+
+fn take_inputs(page: &mut Value) -> Vec<String> {
+    page["messages"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| match row.as_object_mut()?.remove("_claude_input") {
+            Some(Value::String(id)) => Some(id),
+            _ => None,
+        })
+        .collect()
 }
 
 fn read_lead(lead: &Lead, before: Option<&str>, timeline: bool) -> Result<Value> {
@@ -760,6 +783,19 @@ fn page(
                 let mut row = json!({"timestamp":timestamp,"mid":format!("line:{start}")});
                 if view.timeline && user {
                     pictures::annotate(&mut row, pictures::content(&v), Some(&text));
+                    // A queued Claude prompt has its own attachment UUID.
+                    // source_uuid identifies the original stdin message. The
+                    // reader consumes this field before returning the page.
+                    if agent == "claude"
+                        && lead
+                        && end == len
+                        && let Some(source) = v["attachment"]["source_uuid"]
+                            .as_str()
+                            .or_else(|| v["uuid"].as_str())
+                            .filter(|s| history::valid(s))
+                    {
+                        row["_claude_input"] = source.into();
+                    }
                 }
                 if view.timeline
                     && lead
@@ -1078,10 +1114,12 @@ mod tests {
             )
         };
         write_reply(&mut f, "working")?;
+        let source = "10000000-0000-4000-8000-000000000001";
         let mut steer = json!({
             "type":"attachment","sessionId":"root","isSidechain":false,
+            "uuid":"20000000-0000-4000-8000-000000000002",
             "timestamp":"2026-01-01T00:01:00Z",
-            "attachment":{"type":"queued_command","commandMode":"prompt","rowSource":"local",
+            "attachment":{"type":"queued_command","commandMode":"prompt","rowSource":"local","source_uuid":source,
             "hostsOwnTurn":true,"prompt":[{"type":"text","text":"first"},{"type":"image","data":"private"}]}
         });
         for _ in 0..2 {
@@ -1102,8 +1140,16 @@ mod tests {
         }
         steer["timestamp"] = "2026-01-01T00:02:00Z".into();
         steer["attachment"]["prompt"] = "second".into();
+        steer["attachment"]["source_uuid"] = "30000000-0000-4000-8000-000000000003".into();
         writeln!(f, "{steer}")?;
         let end = f.stream_position()?;
+        let mut timeline = page(&mut f, 0, end, "claude", "root", None, View::lead(true))?;
+        assert_eq!(
+            take_inputs(&mut timeline),
+            [source, "30000000-0000-4000-8000-000000000003"]
+        );
+        assert!(!timeline.to_string().contains(source));
+        assert!(!timeline.to_string().contains("_claude_input"));
         let live = page(&mut f, 0, end, "claude", "root", None, View::lead(false))?;
         let first = &live["messages"][1];
         assert_eq!(

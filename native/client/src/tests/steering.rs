@@ -148,6 +148,69 @@ fn rejected_followup_survives_reopening_without_replaying_or_hiding_a_repeated_m
 }
 
 #[test]
+fn claude_keeps_each_pending_bubble_on_reopen_until_its_own_transcript_row() {
+    let (mut s, mut rx) = fixture();
+    let receipt = |key: &str| {
+        json!({"key":key,"state":"accepted","transcript":"pending",
+        "draft":{"mid":format!("sending:{key}"),"text":"repeat","role":"You"}})
+    };
+    let mut page = json!({"state":"Running","owned":true,"steer":"active","source":"provider",
+        "messages":[{"mid":"older","role":"You","text":"repeat"}],
+        "followups":[receipt("two"),receipt("one")]});
+    let keys =
+        |h: &crate::history::History| h.messages.iter().map(|m| m.key.clone()).collect::<Vec<_>>();
+    for _ in 0..2 {
+        s.reset_history();
+        assert_eq!(rx.try_recv().unwrap().body["op"], "read");
+        for _ in 0..3 {
+            s.history.update(&page, "Claude", false);
+            assert_eq!(keys(&s.history), ["older", "sending:one", "sending:two"]);
+            assert_eq!(s.history.messages[2].stamp, "Written to Claude");
+        }
+    }
+    // Even a fresh copy of an unrelated identical prompt cannot consume either steer.
+    page["messages"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"mid":"external","role":"You","text":"repeat"}));
+    s.history.update(&page, "Claude", false);
+    assert_eq!(
+        keys(&s.history),
+        ["older", "external", "sending:one", "sending:two"]
+    );
+    page["followups"][1] = json!({"key":"one","state":"recorded","transcript":"visible"});
+    page["messages"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"mid":"one","role":"You","text":"repeat"}));
+    s.history.update(&page, "Claude", false);
+    assert_eq!(
+        keys(&s.history),
+        ["older", "external", "one", "sending:two"]
+    );
+    s.reset_history();
+    assert_eq!(rx.try_recv().unwrap().body["op"], "read");
+    s.history.update(&page, "Claude", false);
+    assert_eq!(
+        keys(&s.history),
+        ["older", "external", "one", "sending:two"]
+    );
+    page["followups"][0] = json!({"key":"two","state":"recorded","transcript":"visible"});
+    page["messages"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"mid":"two","role":"You","text":"repeat"}));
+    for _ in 0..2 {
+        s.history.update(&page, "Claude", false);
+        assert_eq!(keys(&s.history), ["older", "external", "one", "two"]);
+    }
+    assert!(
+        rx.try_recv().is_err(),
+        "history reads must never replay an input"
+    );
+}
+
+#[test]
 fn enter_steers_the_live_turn_then_stop_remains_available() {
     let (mut s, mut rx) = fixture();
     let ctx = Context::default();

@@ -5,7 +5,7 @@
 On a linked PC the **desktop supervisor** can own all of Nightwire. It keeps each running turn in its own Windows job. The window, Discord gateway, scheduler and Session API can change independently. Closing the window leaves the other processes running.
 
 ~~~text
-Windows / mobile / Bullpen       Discord gateway       Scheduler
+Windows / mobile / custom        Discord gateway       Scheduler
             |                           |                 |
             +---------------------------+-----------------+
                                         |
@@ -150,15 +150,15 @@ An idle recipient starts a normal turn (`accepted`) and may consume quota. A wor
 
 Both chats receive a history item with the same `mid`, agent role, `sender`, `recipient` and `delivery`. The label uses the provider, a custom or linked name when available, and a short ID. Failed submissions appear only on the sending side. In unified mode Nightwire also mirrors the exchange to each linked Discord thread. Do not retry a submitted message to repair a missing Discord post.
 
-## Mapping a Bullpen desk to a chat
+## Steering from another client
 
-Give each desk a machine and a lead session ID. The game backend reads the list, maps folders to groups, and pins each subagent to its parent. On approach, fetch the conversation with `read`. When a player submits a line, keep the token from the turn they saw. A stale turn response should leave the draft available for review. Looking up a new turn at submission time could send an instruction to the wrong turn.
+Address each conversation by machine and lead session ID. Fetch it with `read` and keep the token from the turn the user saw. A stale turn response should leave the draft available for review. Looking up a new turn at submission time could send an instruction to the wrong turn.
 
 ~~~rust
 use nightwire_mesh::{config::Machine, request};
 use serde_json::{Value, json};
 
-async fn steer_desk(machine: &Machine, lead: &str, turn: &str, text: &str,
+async fn steer_chat(machine: &Machine, lead: &str, turn: &str, text: &str,
                     request_id: &str) -> anyhow::Result<Value> {
     request(&machine.url, &machine.secret, json!({
         "op": "steer", "id": lead, "steer": turn,
@@ -167,7 +167,9 @@ async fn steer_desk(machine: &Machine, lead: &str, turn: &str, text: &str,
 }
 ~~~
 
-Generate the request ID once, before calling the helper. Keep the pairing key, provider files and process control inside trusted native code. The game only needs the desk state, visible chat and submission receipts. No second provider process is required. Bullpen and a mobile client can both use this contract.
+Generate the request ID once, before calling the helper. Keep the pairing key, provider files and process control inside trusted native code. A client only needs the session state, visible chat and submission receipts.
+
+On the latest provider page (`source: "provider"`, `timeline: true`), use `followups[].key` to match each receipt to the original request. If a receipt includes a `draft`, show it once with its delivery state. Claude can write the actual transcript later. While `transcript` is `pending`, keep the draft even when the same text already appears in the chat. Remove that draft when `transcript` becomes `visible` on the current page or `earlier` after it scrolls out of the latest page. Never resubmit a draft during refresh or reconnect.
 
 ## Reproduce the handoff test
 

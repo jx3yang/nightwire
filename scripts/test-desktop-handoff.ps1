@@ -1,5 +1,5 @@
 # Test only. Launch certified binaries on a disposable profile and loopback port.
-# A fake Codex process never contacts an account. No desktop/Discord installation.
+# Fake Codex and Claude processes never contact an account. No desktop/Discord installation.
 $ErrorActionPreference='Stop'
 & (Join-Path $PSScriptRoot 'test-desktop-launch.ps1')
 & (Join-Path $PSScriptRoot 'test-retire-desktop.ps1')
@@ -36,8 +36,49 @@ class Fake {
             return json.Deserialize<dynamic>(body);
         }
     }
+    static void Claude(string sid) {
+        var tmp=Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        var file=Path.Combine(tmp,@".claude\projects\sample",sid+".jsonl");
+        var cwd=Directory.GetCurrentDirectory();
+        var start=Read();
+        File.WriteAllText(file,json.Serialize(new{type="user",sessionId=sid,cwd=cwd,isSidechain=false,
+            timestamp=DateTime.UtcNow.ToString("o"),message=(object)start["message"]})+"\n");
+        Send(new{type="system",subtype="init",session_id=sid});
+        string[] inputs=new string[3];
+        string[] ids=new string[3];
+        for(int i=0;i<inputs.Length;i++){
+            var msg=Read();
+            var stamp=DateTime.UtcNow.ToString("o");
+            string id=msg["uuid"];
+            ids[i]=id;
+            File.AppendAllText(file,json.Serialize(new{type="queue-operation",operation="enqueue",
+                sessionId=sid,timestamp=stamp})+"\n");
+            Send(new{type="command_lifecycle",session_id=sid,state="queued",command_uuid=id});
+            inputs[i]=json.Serialize(new{type="attachment",uuid=Guid.NewGuid().ToString(),
+                sessionId=sid,cwd=cwd,isSidechain=false,timestamp=stamp,
+                attachment=new{type="queued_command",commandMode="prompt",rowSource="local",
+                    source_uuid=id,prompt=(object)msg["message"]["content"]}});
+        }
+        // The transcript deliberately lags both the writes and the API swap.
+        File.WriteAllText(Path.Combine(tmp,"claude-queued"),"ready");
+        var until=DateTime.UtcNow.AddSeconds(60);
+        while(!File.Exists(Path.Combine(tmp,"claude-drain"))){
+            if(DateTime.UtcNow>=until)return;
+            System.Threading.Thread.Sleep(30);
+        }
+        for(int i=0;i<inputs.Length;i++){
+            File.AppendAllText(file,inputs[i]+"\n"+json.Serialize(new{type="queue-operation",
+                operation="remove",sessionId=sid,content="private bookkeeping"})+"\n");
+            Send(new{type="user",uuid=ids[i],session_id=sid});
+        }
+        Send(new{type="result",subtype="success",session_id=sid,result="done-claude"});
+    }
     static void Main() {
         string sid=Guid.NewGuid().ToString();
+        if(Path.GetFileNameWithoutExtension(Environment.GetCommandLineArgs()[0])=="claude"){
+            Claude(sid);
+            return;
+        }
         if(Read()["method"]!="initialize") return;
         Send(new{id=1,result=new{}});
         Read();
@@ -97,6 +138,7 @@ class Fake {
 '@
 Add-Type -TypeDefinition $code -OutputAssembly $fake -OutputType ConsoleApplication -ReferencedAssemblies System.Web.Extensions,Microsoft.CSharp,System.Core
 if (!(Test-Path -LiteralPath $fake)){throw 'Missing test CLI'}
+Copy-Item -LiteralPath $fake -Destination (Join-Path $tmp 'claude.exe')
 $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
 $listener.Start()
 $address=$listener.LocalEndpoint.ToString()
@@ -325,6 +367,43 @@ try{
     $reply=Invoke-DesktopApi @{op='steer';id=$asyncPrompt.id;steer=$promptPage.steer;prompt=$promptPage.messages[-1].questions[0].options[1];request_id=(New-RequestId)}
     if($reply.status -ne 'steering' -or (Wait-Answer $asyncPrompt.id 'done').answer -notlike 'done-*-CSV'){throw 'Selected reply failed to steer'}
     Write-Host 'PASS. Codex async prompts appeared before completion, retained their choices and accepted a live reply.'
+    $testClaude=Invoke-DesktopApi @{op='send';id='new:claude';prompt='repeat';request_id=(New-RequestId)}
+    $readClaude=@{op='read';id=$testClaude.id;source='provider';timeline=$true}
+    for($i=0;$i -lt 75;$i++){
+        $chat=Invoke-DesktopApi $readClaude
+        if($chat.source -eq 'provider' -and $chat.steer){break}
+        Start-Sleep -Milliseconds 100
+    }
+    if($chat.source -ne 'provider' -or !$chat.steer){throw 'No Claude test transcript'}
+    foreach($text in 'repeat','repeat','third'){
+        $msg=@{op='steer';id=$testClaude.id;prompt=$text;steer=$chat.steer;request_id=(New-RequestId)}
+        if((Invoke-DesktopApi $msg).status -ne 'steering'){throw 'Claude test steer failed'}
+    }
+    for($i=0;$i -lt 75;$i++){
+        $queued=Invoke-DesktopApi $readClaude
+        if((Test-Path -LiteralPath (Join-Path $tmp 'claude-queued')) -and
+           @($queued.followups | Where-Object transcript -eq 'pending').Count -eq 3){break}
+        Start-Sleep -Milliseconds 100
+    }
+    $null=Switch-Api 'update'
+    $reopened=Invoke-DesktopApi $readClaude
+    foreach($p in $queued,$reopened){
+        if($p.steer -ne $chat.steer -or $p.messages.Count -ne 1 -or
+            ($p.followups.draft.text -join ',') -ne 'third,repeat,repeat' -or
+            @($p.followups | Where-Object transcript -eq 'pending').Count -ne 3){
+            throw 'Lost or duplicated pending Claude inputs during API handoff'
+        }
+    }
+    [IO.File]::WriteAllText((Join-Path $tmp 'claude-drain'),'go')
+    $null=Wait-Answer $testClaude.id 'done'
+    $drained=Invoke-DesktopApi $readClaude
+    if(($drained.messages.text -join ',') -ne 'repeat,repeat,repeat,third' -or
+        @($drained.followups | Where-Object transcript -eq 'visible').Count -ne 3 -or
+        @($drained.followups | Where-Object state -eq 'recorded').Count -ne 3 -or
+        ($drained | ConvertTo-Json -Depth 12) -match '"draft"|_claude_input|private bookkeeping|source_uuid'){
+        throw 'Claude transcript failed to replace the pending bubbles exactly once'
+    }
+    Write-Host 'PASS. Three Claude follow-ups survived an API swap and resolved to the right transcript rows without replay.'
     Write-Host 'PASS. Home quotas, caching, filtering and Windows resource samples verified. Original provider PIDs survived API replacement, rollback and crash recovery. WebSocket, questions, ordered folders, terminal messages, unread state, activity order, cross-client steering, recorded receipt, deduplication and catch-up verified.'
 }finally{
     if(!$process.HasExited){$process.Kill();$null=$process.WaitForExit(5000)}

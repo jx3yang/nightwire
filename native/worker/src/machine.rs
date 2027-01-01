@@ -245,7 +245,7 @@ pub(crate) async fn handle(app: Arc<App>, request: Value) -> Result<Value> {
                 )
             })
             .await?;
-            if let Ok(mut page) = result {
+            if let Ok((mut page, _)) = result {
                 page["source"] = "provider".into();
                 transcript = Some(page);
             }

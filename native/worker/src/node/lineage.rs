@@ -1,7 +1,7 @@
 //! Resolve the authorized lead from the host before reading provider data.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use nightwire_transcript::{Lead, child_page, lead_page};
+use nightwire_transcript::{Lead, child_page, lead_page_with_inputs};
 use rusqlite::OpenFlags;
 use std::path::Path;
 
@@ -173,19 +173,27 @@ pub(crate) fn lead(
     tid: &str,
     before: Option<&str>,
     timeline: bool,
-) -> Result<Value> {
-    clear::page(Some(store), None, tid, before, timeline, || {
+) -> Result<(Value, Vec<String>)> {
+    let mut inputs = Vec::new();
+    let page = clear::page(Some(store), None, tid, before, timeline, || {
         let lead = leads(store)?
             .into_iter()
             .find(|l| l.tid == tid)
             .context("Unknown lead")?;
-        provider_page(lead, before, timeline)
-    })
+        provider_page(lead, before, timeline, &mut inputs)
+    })?;
+    Ok((page, inputs))
 }
 
-fn provider_page(lead: Lead, before: Option<&str>, timeline: bool) -> Result<Value> {
+fn provider_page(
+    lead: Lead,
+    before: Option<&str>,
+    timeline: bool,
+    inputs: &mut Vec<String>,
+) -> Result<Value> {
     let koji = (lead.agent == "koji" && before.is_none()).then(|| lead.sid.clone());
-    let mut page = lead_page(lead, before, timeline)?;
+    let (mut page, ids) = lead_page_with_inputs(lead, before, timeline)?;
+    *inputs = ids;
     if let Some(sid) = koji {
         crate::context::load_koji(&mut page["context"], &sid);
     }
@@ -200,8 +208,9 @@ pub(super) fn context(node: &Node, id: &str) -> Option<Value> {
     crate::context::read(&lead.agent, &lead.sid, &lead.cwd)
 }
 
-pub(super) fn local(node: &Node, id: &str, before: Option<&str>) -> Result<Value> {
-    clear::page(None, Some(node), id, before, true, || {
+pub(super) fn local(node: &Node, id: &str, before: Option<&str>) -> Result<(Value, Vec<String>)> {
+    let mut inputs = Vec::new();
+    let page = clear::page(None, Some(node), id, before, true, || {
         let lead = resolve(None, Some(node), &format!("local-{id}"))?;
         let mut state: String = node
             .db
@@ -214,7 +223,7 @@ pub(super) fn local(node: &Node, id: &str, before: Option<&str>) -> Result<Value
         {
             state = "External".into();
         }
-        let mut result = provider_page(lead, before, true)?;
+        let mut result = provider_page(lead, before, true, &mut inputs)?;
         // A terminal can create its rollout before it receives any input.
         // These sessions have no desktop history to fall back to yet.
         ensure!(
@@ -226,7 +235,8 @@ pub(super) fn local(node: &Node, id: &str, before: Option<&str>) -> Result<Value
         result["state"] = state.into();
         result["source"] = "provider".into();
         Ok(result)
-    })
+    })?;
+    Ok((page, inputs))
 }
 
 pub(crate) fn read(

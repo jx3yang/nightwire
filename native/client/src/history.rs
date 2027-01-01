@@ -419,13 +419,20 @@ impl History {
         echoes.retain_mut(|m| {
             let key = m.key.trim_start_matches("sending:");
             let receipt = receipts.iter().find(|r| r["key"] == key);
+            if receipt.is_some_and(|r| matches!(field(r, "transcript"), "visible" | "earlier")) {
+                return false;
+            }
             if receipt.is_some_and(|r| r["state"] == "rejected") {
                 m.stamp = "Not delivered".into();
                 return true;
             }
             // Consume each observed user row once. Two identical follow-ups
             // can arrive before the reader sees the first provider entry.
-            if let Some(pos) = page[first_new..].iter().position(|row| {
+            // A host with a Claude input ID can tell these apart even after
+            // reopening a conversation with identical earlier prompts.
+            if !receipt.is_some_and(|r| {
+                r["transcript"] == "pending" || r["state"] == "sending" && r["draft"].is_object()
+            }) && let Some(pos) = page[first_new..].iter().position(|row| {
                 row.role == "You"
                     && (row.text.trim() == m.text.trim()
                         || (!m.uploads.is_empty()

@@ -289,6 +289,7 @@ impl Node {
             END;
             UPDATE sessions SET state='Interrupted' WHERE state='Running' AND id NOT IN (SELECT id FROM mesh_runs);")?;
         db.execute_batch(shared::SCHEMA)?;
+        db.execute_batch(steering::SCHEMA)?;
         db.execute_batch(inbox::SCHEMA)?;
         db.execute_batch(mail::SCHEMA)?;
         db.execute_batch(clear::SCHEMA)?;
@@ -360,15 +361,6 @@ impl Node {
         });
         let mut reply = self.process(v).await?;
         if let Some((id, latest)) = read {
-            if let (Some(app), Some(tid)) = (&self.service, id.strip_prefix("linked:")) {
-                if let Some(key) = self.old_binding(tid)? {
-                    reply["owned"] = true.into();
-                    reply["state"] = "Running".into();
-                    self.progress(&key, &mut reply)?;
-                } else {
-                    app.runners.sessions.decorate(tid, &mut reply);
-                }
-            }
             mail::overlay(&self.db.lock().unwrap(), &id, latest, &mut reply)?;
             if latest {
                 if reply["context"].is_null()
@@ -462,21 +454,31 @@ impl Node {
                         lineage::lead(store, &tid, cursor.as_deref(), timeline)
                     })
                     .await?;
-                    if let Ok(mut page) = result {
+                    if let Ok((mut page, inputs)) = result {
                         let binding = dispatch::binding(&linked.store, id)?;
                         page["state"] = binding.state.clone().into();
                         if self.service.is_none() {
                             dispatch::decorate(&self.db.lock().unwrap(), &binding, &mut page)?;
                         }
                         page["source"] = "provider".into();
-                        self.progress(&binding.key, &mut page)?;
+                        self.linked_progress(
+                            id,
+                            &binding.key,
+                            &mut page,
+                            before.is_none().then_some(&inputs),
+                        )?;
                         return Ok(page);
                     }
                     ensure!(!provider_page, "History unavailable");
                 }
                 let page = linked.read(id, dispatch::cursor(before)?.0).await?;
                 let mut page = self.merge(&linked.store, id, page, before)?;
-                self.progress(&dispatch::binding(&linked.store, id)?.key, &mut page)?;
+                self.linked_progress(
+                    id,
+                    &dispatch::binding(&linked.store, id)?.key,
+                    &mut page,
+                    before.is_none().then_some(&[]),
+                )?;
                 return Ok(page);
             }
             ensure!(matches!(
@@ -517,8 +519,8 @@ impl Node {
                     lineage::local(&node, &local, cursor.as_deref())
                 })
                 .await?;
-                if let Ok(mut page) = result {
-                    self.progress(id, &mut page)?;
+                if let Ok((mut page, inputs)) = result {
+                    self.progress(id, &mut page, before.is_none().then_some(&inputs))?;
                     return Ok(page);
                 }
                 ensure!(!provider_page, "History unavailable");
@@ -531,7 +533,7 @@ impl Node {
                 cwd.to_str().context("Workspace path unavailable")?,
                 before,
             )?;
-            self.progress(id, &mut page)?;
+            self.progress(id, &mut page, before.is_none().then_some(&[]))?;
             return Ok(page);
         }
         if op == "list" {

@@ -42,7 +42,9 @@ Sending in an idle linked chat resumes its original provider session with the sa
 
 The **Transcript** source reads local Codex, Claude and Koji conversation records, including messages sent from the terminal. **Discord** shows the thread and desktop turns. If a local transcript is missing, Nightwire uses Discord automatically. Older messages load in pages as you scroll up. The first Discord page covers up to 100 raw messages. Status posts and unrelated authors are filtered out. Attachments appear as filenames.
 
-Claude records some mid-turn follow-ups in its input queue before writing the text to the transcript. While you have that chat open, Nightwire can show your recent Discord message with a **Discord** timestamp. This temporary preview matches the posting time to a pending input. It doesn’t confirm that Claude acted on the message. Once the transcript catches up, the recorded prompt takes its place. If the preview is unavailable, the recorded prompt still appears. Nightwire never resubmits a message during sync.
+Claude sometimes queues a follow-up before writing its text to the transcript. For desktop follow-ups Nightwire keeps the message visible across refreshes and chat switches, including when you send identical messages. **Written to Claude** means Nightwire wrote to the CLI. When the corresponding input ID appears in the transcript, that entry replaces the pending bubble. Neither state proves Claude acted on the instruction.
+
+For a message sent in Discord, Nightwire can show a temporary **Discord** preview by matching the posting time to a pending input. Once the transcript catches up, the recorded prompt takes its place. If the preview is unavailable, the recorded prompt still appears. Nightwire never resubmits a message during sync.
 
 ### Continue a session from a terminal or editor
 
