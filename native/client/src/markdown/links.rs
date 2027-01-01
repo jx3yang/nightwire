@@ -115,7 +115,7 @@ pub(super) fn draw(ui: &mut Ui, label: &str, dest: &str) {
     r.context_menu(|ui| {
         if ui.button("Copy link").clicked() {
             ui.ctx().copy_text(dest.into());
-            ui.close_menu();
+            ui.close();
         }
     });
 }

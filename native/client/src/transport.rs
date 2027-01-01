@@ -1,6 +1,6 @@
 //! One I/O thread. A slow history page never delays a send or a machine switch.
 use crate::{Job, Reply};
-use eframe::egui::Context;
+use egui::Context;
 use nightwire_mesh::{config::Machine, request};
 use std::sync::{Arc, mpsc};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};

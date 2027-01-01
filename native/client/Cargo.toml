@@ -8,9 +8,12 @@ anyhow = "1"
 nightwire-mesh = { path = "../mesh" }
 serde_json = "1"
 url = "2"
-ab_glyph="0.2"
+ab_glyph = "0.2"
 tokio = { version = "1", features = ["rt", "time", "sync"] }
-eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "accesskit"] }
+egui = { version = "0.33.3", features = ["accesskit"] }
+egui-winit = { version = "0.33.3", default-features = false, features = ["clipboard", "links", "accesskit"] }
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+egui_software_backend = { version = "0.0.2", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 ratex-render = { version = "0.1.16", default-features = false, features = ["embed-fonts"] }
 ratex-layout = { version = "0.1.16", default-features = false }
@@ -18,7 +21,7 @@ ratex-parser = { version = "0.1.16", default-features = false }
 ratex-types = { version = "0.1.16", default-features = false }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Time","Win32_UI_Shell","Win32_UI_Shell_Common","Win32_System_Com"] }
-
-[dev-dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi", "Win32_Graphics_OpenGL", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_System_Time", "Win32_UI_Shell",
+    "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_Graphics_Gdi",
+] }

@@ -1,7 +1,7 @@
 //! Reality Marble typography. Share the Windows fallback bytes between DPI
 //! atlases and load large script fonts only when that script is displayed.
 use ab_glyph::{Font, FontRef};
-use eframe::egui::{Context, FontData, FontDefinitions, Id};
+use egui::{Context, FontData, FontDefinitions, Id};
 use std::{path::Path, sync::OnceLock};
 const FAMILIES: [(&str, &[&str]); 8] = [
     ("windows", &["segoeui.ttf"]),

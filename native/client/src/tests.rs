@@ -1,5 +1,5 @@
 use super::*;
-use eframe::egui::*;
+use egui::*;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 #[path = "snapshots.rs"]
@@ -256,4 +256,361 @@ fn paging_up_preserves_the_first_visible_message_on_prepend_and_refresh() {
     frame(&ctx, &mut ui, &mut s, stroke(Key::End, Modifiers::COMMAND));
     frame(&ctx, &mut ui, &mut s, vec![]);
     assert!(ui.timeline.at_end);
+}
+
+#[test]
+fn composing_a_new_chat_is_local_to_its_machine_until_acknowledged() {
+    let (mut state, mut rx) = fixture();
+    state.select(NEW);
+    state.settings.choose(view::AGENT, 1);
+    state.draft().text = "Ready for a test".into();
+    state.write(false);
+    let job = rx.try_recv().unwrap();
+    assert_eq!(job.body["id"], "new:claude");
+    state.write(false);
+    assert!(rx.try_recv().is_err());
+    state.reply((job, Some(json!({"status":"accepted","id":"native-chat"}))));
+    let first = rx.try_recv().unwrap();
+    let second = rx.try_recv().unwrap();
+    assert_eq!(first.body["op"], "read");
+    assert_eq!(first.body["id"], "native-chat");
+    assert_eq!(second.body["op"], "list");
+    assert!(rx.try_recv().is_err());
+    assert_eq!(state.row().unwrap()["agent"], "claude");
+    assert_eq!(
+        state.history.messages.last().unwrap().text,
+        "Ready for a test"
+    );
+    state.draft().text = "Next draft".into();
+    state.switch(1);
+    let switched = rx.try_recv().unwrap();
+    state.reply((second, Some(json!({"sessions":[]}))));
+    state.reply((first, Some(json!({"answer":"old host"}))));
+    state.reply((
+        switched,
+        Some(json!({"sessions":[{"name":"Other","id":"native-chat","agent":"codex"}]})),
+    ));
+    assert_eq!(state.target, (1, "native-chat".into()));
+    assert_eq!(state.settings.label(view::AGENT), "Codex");
+    assert!(state.history.messages.is_empty());
+    assert_eq!(state.draft().text, "");
+}
+#[test]
+fn select_all_paste_and_holding_enter_do_not_duplicate_a_retry() {
+    let (mut state, mut rx) = fixture();
+    let ctx = Context::default();
+    let mut ui = view::Desktop::new(&ctx);
+    frame(&ctx, &mut ui, &mut state, vec![]);
+    frame(
+        &ctx,
+        &mut ui,
+        &mut state,
+        vec![Event::Text("original".into())],
+    );
+    frame(
+        &ctx,
+        &mut ui,
+        &mut state,
+        stroke(Key::A, Modifiers::COMMAND),
+    );
+    frame(
+        &ctx,
+        &mut ui,
+        &mut state,
+        vec![Event::Paste("replacement".into())],
+    );
+    assert_eq!(state.draft().text, "replacement");
+    frame(
+        &ctx,
+        &mut ui,
+        &mut state,
+        vec![press(Key::Enter, Modifiers::NONE)],
+    );
+    let job = rx.try_recv().unwrap();
+    assert_eq!(job.body["prompt"], "replacement");
+    state.reply((job, Some(json!({"status":"busy"}))));
+    let _ = rx.try_recv().unwrap();
+    frame(
+        &ctx,
+        &mut ui,
+        &mut state,
+        vec![press(Key::Enter, Modifiers::NONE)],
+    );
+    assert!(rx.try_recv().is_err());
+    assert_eq!(state.draft().text, "replacement");
+}
+#[test]
+fn closing_with_a_draft_requires_explicit_discard() {
+    let (mut state, _rx) = fixture();
+    let ctx = Context::default();
+    let mut ui = view::Desktop::new(&ctx);
+    state.draft().text = "keep me".into();
+    state.select("linked:1");
+    let mut raw = RawInput::default();
+    raw.viewports
+        .get_mut(&ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(ViewportEvent::Close);
+    let output = ctx.run(raw, |ctx| ui.show(ctx, &mut state));
+    assert!(
+        output.viewport_output[&ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|c| matches!(c, ViewportCommand::CancelClose))
+    );
+}
+
+#[test]
+fn the_next_draft_survives_both_slow_creation_and_failed_delivery() {
+    let (mut s, mut rx) = fixture();
+    s.select(NEW);
+    s.settings.choose(view::AGENT, 2);
+    s.draft().text = "First".into();
+    s.write(false);
+    let create = rx.try_recv().unwrap();
+    assert_eq!(create.body["id"], "new:koji");
+    assert_eq!(create.body["prompt"], "First");
+    assert!(s.draft().text.is_empty());
+    s.draft().text = "Second".into();
+    s.reply((create, Some(json!({"status":"started","id":"new-thread"}))));
+    assert_eq!(s.draft().text, "Second");
+    assert_eq!(s.history.messages.last().unwrap().text, "First");
+    s.select(NEW);
+    assert_eq!(s.settings.label(view::AGENT), "Codex");
+    assert!(s.draft().text.is_empty());
+    s.select("new-thread");
+    assert_eq!(s.draft().text, "Second");
+    while rx.try_recv().is_ok() {}
+    s.write(false);
+    let send = rx.try_recv().unwrap();
+    assert_eq!(send.body["prompt"], "Second");
+    s.draft().text = "Third".into();
+    s.reply((send, None));
+    assert_eq!(s.draft().text, "Second\nThird");
+    assert!(s.draft().notice.contains("unconfirmed"));
+}
+
+#[test]
+fn draft_model_and_effort_are_scoped_to_the_chat() {
+    let (mut s, _rx) = fixture();
+    s.settings.choose(view::MODEL, 2);
+    s.settings.choose(view::EFFORT, 1);
+    s.select(NEW);
+    assert_eq!(s.settings.label(view::MODEL), "gpt-6.3-astra");
+    s.settings.choose(view::AGENT, 1);
+    s.select("linked:3");
+    assert_eq!(s.settings.label(view::EFFORT), "high effort");
+    s.select("linked:0");
+    assert_eq!(s.settings.label(view::MODEL), "gpt-6.2");
+    assert_eq!(s.settings.label(view::EFFORT), "low effort");
+    s.select(NEW);
+    assert_eq!(s.settings.label(view::AGENT), "Claude");
+}
+
+#[test]
+fn switching_index_format_cannot_evict_the_page_being_read() {
+    let (mut s, _rx) = fixture();
+    let ctx = Context::default();
+    let mut ui = view::Desktop::new(&ctx);
+    let page = |source: &str, n: usize| {
+        let rows = (0..n)
+            .map(|i| json!({"mid":format!("{source}:{i}"),"role":"You","text":format!("Row {i}")}))
+            .collect::<Vec<_>>();
+        json!({"messages":rows,"before":format!("{source}:0"),"state":"Working"})
+    };
+    s.history.update(&page("item", 28), "Codex", false);
+    for _ in 0..3 {
+        frame(&ctx, &mut ui, &mut s, vec![]);
+    }
+    frame(&ctx, &mut ui, &mut s, stroke(Key::PageUp, Modifiers::NONE));
+    assert!(s.history.reading_back);
+    let top = ui.timeline.first_visible.clone();
+    s.history.update(&page("line", 30), "Codex", false);
+    frame(&ctx, &mut ui, &mut s, vec![]);
+    assert_eq!(ui.timeline.first_visible, top);
+    assert_eq!(s.history.before.as_deref(), Some("item:0"));
+    assert!(s.history.deferred_tail);
+    s.next_read = Instant::now() + Duration::from_secs(10);
+    frame(&ctx, &mut ui, &mut s, stroke(Key::End, Modifiers::COMMAND));
+    frame(&ctx, &mut ui, &mut s, vec![]);
+    assert!(!s.history.reading_back && !s.history.deferred_tail);
+    assert!(s.next_read <= Instant::now());
+    s.history.update(&page("line", 30), "Codex", false);
+    assert_eq!(s.history.messages.len(), 30);
+    assert_eq!(s.history.before.as_deref(), Some("line:0"));
+}
+
+#[test]
+fn tab_cycles_visible_sessions_and_preserves_unsent_text() {
+    let (mut state, _rx) = fixture();
+    let ctx = Context::default();
+    let mut ui = view::Desktop::new(&ctx);
+    frame(&ctx, &mut ui, &mut state, vec![]);
+    state.draft().text = "Review later".into();
+    frame(
+        &ctx,
+        &mut ui,
+        &mut state,
+        stroke(Key::Tab, Modifiers::COMMAND),
+    );
+    assert_eq!(state.target.1, "linked:1");
+    frame(
+        &ctx,
+        &mut ui,
+        &mut state,
+        stroke(Key::Tab, Modifiers::COMMAND | Modifiers::SHIFT),
+    );
+    assert_eq!(state.target.1, "linked:0");
+    assert_eq!(state.draft().text, "Review later");
+    frame(
+        &ctx,
+        &mut ui,
+        &mut state,
+        stroke(Key::K, Modifiers::COMMAND),
+    );
+    frame(
+        &ctx,
+        &mut ui,
+        &mut state,
+        vec![Event::Text("Performance".into())],
+    );
+    frame(
+        &ctx,
+        &mut ui,
+        &mut state,
+        stroke(Key::Enter, Modifiers::NONE),
+    );
+    assert_eq!(state.target.1, "child:0:1");
+    frame(&ctx, &mut ui, &mut state, vec![]);
+    frame(
+        &ctx,
+        &mut ui,
+        &mut state,
+        stroke(Key::Tab, Modifiers::COMMAND),
+    );
+    assert_eq!(state.target.1, "child:0:2");
+}
+
+#[test]
+fn confirming_a_windows_ime_candidate_does_not_send_the_chat() {
+    let (mut state, mut rx) = fixture();
+    let ctx = Context::default();
+    let mut ui = view::Desktop::new(&ctx);
+    frame(&ctx, &mut ui, &mut state, vec![]);
+    frame(&ctx, &mut ui, &mut state, vec![Event::Text("test ".into())]);
+    frame(
+        &ctx,
+        &mut ui,
+        &mut state,
+        vec![
+            Event::Ime(ImeEvent::Enabled),
+            Event::Ime(ImeEvent::Preedit("shi".into())),
+        ],
+    );
+    frame(
+        &ctx,
+        &mut ui,
+        &mut state,
+        stroke(Key::Enter, Modifiers::NONE),
+    );
+    assert!(rx.try_recv().is_err());
+    let mut commit = vec![
+        Event::Ime(ImeEvent::Commit("式".into())),
+        Event::Ime(ImeEvent::Disabled),
+    ];
+    commit.extend(stroke(Key::Enter, Modifiers::NONE));
+    frame(&ctx, &mut ui, &mut state, commit);
+    assert!(rx.try_recv().is_err());
+    frame(
+        &ctx,
+        &mut ui,
+        &mut state,
+        stroke(Key::Enter, Modifiers::NONE),
+    );
+    let sent = rx.try_recv().unwrap();
+    assert_eq!(sent.body["prompt"], "test 式");
+}
+
+#[test]
+fn compact_session_picker_enters_the_right_chat_and_keeps_a_draft() {
+    let (mut state, mut rx) = fixture();
+    let ctx = Context::default();
+    let mut ui = view::Desktop::new(&ctx);
+    let mut compact_frame = |events| {
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420., 460.))),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| ui.show(ctx, &mut state));
+    };
+    compact_frame(vec![]);
+    compact_frame(vec![Event::Text("stay".into())]);
+    compact_frame(stroke(Key::K, Modifiers::COMMAND));
+    compact_frame(vec![Event::Text("Orbital".into())]);
+    compact_frame(stroke(Key::Enter, Modifiers::NONE));
+    compact_frame(vec![]);
+    compact_frame(vec![Event::Text("next".into())]);
+    assert_eq!(rx.try_recv().unwrap().body["op"], "read");
+    assert!(rx.try_recv().is_err());
+    assert_eq!(state.target.1, "linked:1");
+    assert_eq!(state.draft().text, "next");
+    state.select("linked:0");
+    assert_eq!(state.draft().text, "stay");
+}
+
+#[test]
+fn resizing_preserves_the_first_visible_row_while_scrolled_up() {
+    let (mut s, _rx) = fixture();
+    let ctx = Context::default();
+    let mut ui = view::Desktop::new(&ctx);
+    let messages=(0..100).map(|i|json!({"mid":i.to_string(),"role":"Codex",
+        "text":format!("Row {i} {}", "Long paragraphs wrap at a different point when the window shrinks. ".repeat(4))})).collect::<Vec<_>>();
+    s.history
+        .update(&json!({"messages":messages}), "Codex", false);
+    for _ in 0..3 {
+        frame(&ctx, &mut ui, &mut s, vec![]);
+    }
+    for _ in 0..3 {
+        frame(&ctx, &mut ui, &mut s, stroke(Key::PageUp, Modifiers::NONE));
+    }
+    assert!(!ui.timeline.at_end);
+    let (anchor, y) = ui.timeline.first_visible.clone().unwrap();
+    for width in [966., 850., 725., 966., 1100.] {
+        for _ in 0..3 {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 780.))),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| ui.show(ctx, &mut s));
+        }
+        let (current, offset) = ui.timeline.first_visible.clone().unwrap();
+        assert_eq!(current, anchor, "width {width}");
+        assert!((y - offset).abs() < 3., "{y} vs {offset} at {width}");
+    }
+}
+
+#[test]
+fn a_pending_send_has_one_bubble_and_disappears_on_failure() {
+    let (mut s, mut rx) = fixture();
+    let ctx = Context::default();
+    let mut ui = view::Desktop::new(&ctx);
+    s.select(NEW);
+    s.draft().text = "hello".into();
+    s.write(false);
+    let request = rx.try_recv().unwrap();
+    frame(&ctx, &mut ui, &mut s, vec![]);
+    let key = format!("sending:{}", request.body["request_id"].as_str().unwrap());
+    assert_eq!(ui.timeline.first_visible.as_ref().unwrap().0, key);
+    assert!(s.history.messages.is_empty());
+    s.reply((request, None));
+    assert!(!s.draft().sending());
+    assert_eq!(s.draft().text, "hello");
+    assert!(s.history.messages.is_empty());
+    drop(rx);
+    s.write(false);
+    assert_eq!(s.draft().text, "hello");
+    assert!(!s.draft().writing);
+    assert!(!s.online);
 }

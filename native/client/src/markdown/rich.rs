@@ -1,5 +1,5 @@
 use super::*;
-use eframe::egui::cache::{ComputerMut, FrameCache};
+use egui::cache::{ComputerMut, FrameCache};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::{borrow::Cow, sync::Arc};
 const FEATURES: Options = Options::ENABLE_TABLES
@@ -193,7 +193,7 @@ impl Table {
                 if i > 0 && text.bytes().any(|b| b.is_ascii_digit()) {
                     numbers[j] += 1;
                 }
-                let width = ui.fonts(|f| {
+                let width = ui.fonts_mut(|f| {
                     f.layout_no_wrap(text.clone(), FontId::proportional(14.), WHITE)
                         .size()
                         .x

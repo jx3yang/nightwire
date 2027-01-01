@@ -49,6 +49,7 @@ The **Transcript** source reads local Codex and Claude conversation records, inc
 | Send or insert a line break | Enter or Shift+Enter |
 | Delete the previous word | Ctrl+Backspace |
 | Find a session | Ctrl+K, type a name, press Enter |
+| Cycle through visible sessions | Ctrl+Tab or Ctrl+Shift+Tab |
 | Read a subagent | Click the count beside the lead, then the branch |
 | Reply from a nested subagent | **Reply through** or Alt+Left returns to the lead |
 | Search loaded messages | Ctrl+F |
@@ -56,7 +57,12 @@ The **Transcript** source reads local Codex and Claude conversation records, inc
 | Jump to the latest message | Down arrow in the chat or Ctrl+End with an empty editor |
 | Show the original Markdown | Code icon in the header |
 | Hide or show the sidebar | Ctrl+B |
+| Keyboard shortcuts | F1 or the Nightwire logo |
 | Refresh | F5 |
+
+Snap the window beside your work to give the conversation the full width. In a narrow window, Ctrl+B switches between the session list and the chat. On a wider screen, drag the divider to resize the sidebar.
+
+You can start typing your next message as soon as you send. If delivery fails, Nightwire restores the original above anything you’ve typed since. Switching chats preserves unfinished drafts and their model and effort selections in memory. The sidebar marks chats with unsent text. Closing the window discards drafts after confirmation.
 
 The client renders Markdown, tables, code and LaTeX locally. Use the message actions to quote a message or copy the source. Web links open on click. A linked absolute Windows path on **This PC** reveals the file in Explorer. For another machine the link copies the target. The client never automatically fetches images from messages.
 

@@ -129,6 +129,30 @@ pub(super) fn short_state(status: &str) -> &str {
 }
 
 impl Tree {
+    pub fn cycle(&mut self, state: &mut State, back: bool) {
+        if self.version != state.list_version || self.dirty {
+            self.rows = rows(&state.sessions, &self.expanded, &self.query);
+            self.version = state.list_version;
+            self.dirty = false;
+        }
+        let n = self.rows.len();
+        if n == 0 {
+            return;
+        }
+        let current = self
+            .rows
+            .iter()
+            .position(|r| state.sessions[r.item]["id"] == state.target.1);
+        let i = if back {
+            (current.unwrap_or(0) + n - 1) % n
+        } else {
+            current.map_or(0, |i| (i + 1) % n)
+        };
+        let id = field(&state.sessions[self.rows[i].item], "id").to_owned();
+        state.select(&id);
+        self.reveal = true;
+    }
+
     pub fn focus(&mut self) {
         self.find = true;
     }
@@ -182,7 +206,7 @@ impl Tree {
         }
         resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
     }
-    pub fn show(&mut self, ui: &mut Ui, s: &mut State, t: &Theme) {
+    pub fn show(&mut self, ui: &mut Ui, s: &mut State, t: &Theme) -> bool {
         let open_match = self.search_bar(ui);
         let leads = s
             .sessions
@@ -225,7 +249,7 @@ impl Tree {
                     "No matching sessions"
                 });
             });
-            return;
+            return false;
         }
         let mut pick = None;
         if open_match
@@ -321,19 +345,28 @@ impl Tree {
                     if active { Color32::WHITE } else { TEXT },
                 );
                 let sub = Rect::from_min_max(pos2(text.left(), area.center().y), text.max);
+                let draft = !active
+                    && s.drafts
+                        .get(&(s.target.0, id.to_owned()))
+                        .is_some_and(|d| !d.text.trim().is_empty());
                 label(
                     p,
                     sub,
-                    &format!("{}  ·  {state}", agent_name(agent)),
+                    &format!(
+                        "{}  ·  {}",
+                        agent_name(agent),
+                        if draft { "Draft" } else { state }
+                    ),
                     12.,
                     match state {
+                        _ if draft => t.accent,
                         "Working" => MINT,
                         "Failed" => Color32::LIGHT_RED,
                         _ if active => t.accent,
                         _ => MUTED,
                     },
                 );
-                let width = ui.fonts(|f| {
+                let width = ui.fonts_mut(|f| {
                     f.layout_no_wrap(title.to_owned(), FontId::proportional(14.5), TEXT)
                         .size()
                         .x
@@ -378,9 +411,24 @@ impl Tree {
                 }
             }
         });
+        let picked = pick.is_some();
         if let Some(id) = pick {
             s.select(&id);
             s.focus_editor = !s.is_child();
+            if !self.query.is_empty() {
+                // Expand only the ancestors of the selected result. The
+                // selected subagent stays visible when search is cleared.
+                let mut cursor = s.row();
+                for _ in 0..s.sessions.len() {
+                    let Some(parent) = cursor.and_then(|v| v["parent"].as_str()) else {
+                        break;
+                    };
+                    self.expanded.insert(parent.to_owned());
+                    cursor = s.sessions.iter().find(|v| v["id"] == parent);
+                }
+                self.show_lead();
+                ui.ctx().request_repaint();
+            }
         }
         if let Some(id) = toggle {
             if self.query.is_empty() && !self.expanded.remove(&id) {
@@ -390,6 +438,7 @@ impl Tree {
             self.dirty = true;
             ui.ctx().request_repaint();
         }
+        picked
     }
 }
 

@@ -6,9 +6,18 @@ pub struct Message {
     pub role: String,
     pub text: String,
     pub stamp: String,
-    pub height: Option<(i32, f32)>,
+    pub height: Option<f32>,
 }
 impl Message {
+    pub fn outgoing(text: String, key: &str, stamp: &str) -> Self {
+        Self {
+            key: format!("sending:{key}"),
+            role: "You".into(),
+            text,
+            stamp: stamp.into(),
+            height: None,
+        }
+    }
     fn parse(row: &Value, index: usize) -> Option<Self> {
         let text = field(row, "text");
         if text.is_empty() {
@@ -39,16 +48,13 @@ pub struct History {
     pub prepended: usize,
     pub error: bool,
     pub jump: bool,
+    pub reading_back: bool,
+    pub deferred_tail: bool,
 }
 impl History {
     pub fn acknowledge(&mut self, text: &str, key: &str) {
-        self.messages.push(Message {
-            key: format!("sending:{key}"),
-            role: "You".into(),
-            text: text.into(),
-            stamp: "Sent".into(),
-            height: None,
-        });
+        self.messages
+            .push(Message::outgoing(text.into(), key, "Sent"));
         self.jump = true;
         self.state = "Running".into();
         self.owned = true;
@@ -86,6 +92,17 @@ impl History {
         }
         self.owned = v["owned"].as_bool().unwrap_or(false);
         self.state = field(v, "state").into();
+        // Codex can alternate between an indexed page and JSONL while it
+        // catches up, and a long turn can replace the entire newest page.
+        // Never splice unrelated IDs or invalidate a reader's older cursor.
+        let start = page
+            .first()
+            .and_then(|first| self.messages.iter().position(|m| m.key == first.key));
+        if self.reading_back && !self.jump && !self.messages.is_empty() && start.is_none() {
+            self.deferred_tail = true;
+            return;
+        }
+        self.deferred_tail = false;
         self.source = field(v, "source").into();
         // A transcript can lag the acknowledgement while the CLI starts up.
         // Keep the local echo until this specific prompt reaches the provider.
@@ -99,9 +116,6 @@ impl History {
             None
         };
         // Refresh just the overlapping tail. Older pages and measured heights survive polls.
-        let start = page
-            .first()
-            .and_then(|first| self.messages.iter().position(|m| m.key == first.key));
         let cut = start.unwrap_or(0);
         if cut == 0 {
             self.before = cursor;

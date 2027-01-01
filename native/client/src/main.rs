@@ -10,7 +10,7 @@ mod settings;
 mod transport;
 mod view;
 
-use eframe::egui::{self, Context};
+use egui::{self, Context};
 use nightwire_mesh::config;
 use serde_json::{Value, json};
 use std::{
@@ -34,9 +34,15 @@ fn field<'a>(v: &'a Value, key: &str) -> &'a str {
 #[derive(Default)]
 struct Draft {
     text: String,
-    retry: Option<(String, String)>,
+    retry: Option<(history::Message, String)>,
     writing: bool,
     notice: String,
+    choices: Option<settings::Settings>,
+}
+impl Draft {
+    fn sending(&self) -> bool {
+        self.writing && self.retry.is_some()
+    }
 }
 
 struct State {
@@ -147,8 +153,11 @@ impl State {
             serial: self.serial,
             body,
         };
-        if self.transport.jobs.send(job).is_err() {
+        if let Err(unsent) = self.transport.jobs.send(job) {
             self.online = false;
+            if matches!(field(&unsent.0.body, "op"), "send" | "stop") {
+                self.write_reply(unsent.0, None);
+            }
         }
         self.serial
     }
@@ -182,11 +191,24 @@ impl State {
         if self.target.1 == id {
             return;
         }
+        self.stash_settings();
         self.target.1 = id.to_owned();
+        if let Some(choices) = self
+            .drafts
+            .get_mut(&self.target)
+            .and_then(|d| d.choices.take())
+        {
+            self.settings = choices;
+        }
         self.discord = false;
         self.focus_editor = !self.is_child();
         self.sync_settings();
         self.reset_history();
+    }
+    fn stash_settings(&mut self) {
+        if let Some(choices) = self.settings.take_staged() {
+            self.draft().choices = Some(choices);
+        }
     }
     fn sync_settings(&mut self) {
         if let Some(row) = self.sessions.iter().find(|s| s["id"] == self.target.1) {
@@ -197,6 +219,7 @@ impl State {
         if index == self.target.0 || index >= self.machines.len() {
             return;
         }
+        self.stash_settings();
         self.target = (index, String::new());
         self.discord = false;
         self.recent = true;
@@ -223,18 +246,27 @@ impl State {
         };
         let mut key = key[..32].to_string();
         if !stop {
-            if let Some((text, retry)) = &draft.retry
-                && text == &draft.text
+            if let Some((message, retry)) = &draft.retry
+                && message.text == draft.text
             {
                 key = retry.clone();
             }
-            draft.retry = Some((draft.text.clone(), key.clone()));
-            body["prompt"] = draft.text.clone().into();
+            // Clear the editor in this frame. Text typed while the host is
+            // responding is the *next* draft, never part of this request.
+            let prompt = std::mem::take(&mut draft.text);
+            body["prompt"] = prompt.clone().into();
+            draft.retry = Some((
+                history::Message::outgoing(prompt, &key, "Sending…"),
+                key.clone(),
+            ));
+        } else {
+            draft.retry = None;
         }
         draft.writing = true;
         draft.notice = if stop { "Stopping…" } else { "Sending…" }.into();
         body["request_id"] = key.into();
         if !stop {
+            self.history.jump = true;
             self.settings.apply(&mut body);
         }
         self.request(body);
@@ -250,8 +282,16 @@ impl State {
         );
         let draft = self.drafts.entry(job.target.clone()).or_default();
         draft.writing = false;
-        if !stop && ok && draft.text == field(&job.body, "prompt") {
-            draft.text.clear();
+        if !stop && !ok {
+            let mut original = field(&job.body, "prompt").to_owned();
+            if !draft.text.is_empty() {
+                original.push('\n');
+                original.push_str(&draft.text);
+            }
+            draft.text = original;
+        }
+        if !stop && ok && job.target.1 == NEW {
+            draft.choices = None;
         }
         if !stop && !status.is_empty() {
             draft.retry = None;
@@ -295,6 +335,14 @@ impl State {
                     self.sessions.push(json!({"id":id,"name":name,"agent":agent,"state":"Running","model":job.body["model"],"effort":job.body["effort"]}));
                     self.list_version += 1;
                 }
+                // Any text typed during creation belongs in the new chat.
+                // Don't overwrite a pre-existing draft on a duplicate receipt.
+                let next = (self.target.0, id.to_owned());
+                if !draft.text.is_empty() && !self.drafts.contains_key(&next) {
+                    let text = std::mem::take(&mut self.draft().text);
+                    self.drafts.entry(next).or_default().text = text;
+                }
+                self.settings = Default::default();
                 self.select(id);
             }
             self.focus_editor = true;
@@ -427,13 +475,6 @@ struct Client {
     state: State,
     desktop: view::Desktop,
 }
-impl eframe::App for Client {
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        self.state.tick(ctx);
-        self.desktop.show(ctx, &mut self.state);
-    }
-}
-
 fn icon() -> egui::IconData {
     let image = image::load_from_memory_with_format(
         include_bytes!("../../worker/src/admin/nightwire.png"),
@@ -447,32 +488,18 @@ fn icon() -> egui::IconData {
         rgba: image.into_raw(),
     }
 }
-fn main() -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1170., 800.])
-            .with_min_inner_size([690., 510.])
-            .with_icon(icon()),
-        ..Default::default()
-    };
+mod platform;
+fn main() -> anyhow::Result<()> {
+    let ctx = Context::default();
     let recent = std::env::args().any(|a| a == "--recent");
-    eframe::run_native(
-        "Nightwire",
-        options,
-        Box::new(move |cc| {
-            let machines = config::machines().unwrap_or_default();
-            let local = machines.iter().position(|m| m.url == config::LOCAL);
-            let names = machines.iter().map(|m| m.name.clone()).collect();
-            let transport = Transport::connect(machines, cc.egui_ctx.clone())?;
-            let mut state = State::new(names, transport, recent);
-            state.local = local;
-            Ok(Box::new(Client {
-                state,
-                desktop: view::Desktop::new(&cc.egui_ctx),
-            }))
-        }),
-    )
+    let machines = config::machines().unwrap_or_default();
+    let local = machines.iter().position(|m| m.url == config::LOCAL);
+    let names = machines.iter().map(|m| m.name.clone()).collect();
+    let transport = Transport::connect(machines, ctx.clone())?;
+    let mut state = State::new(names, transport, recent);
+    state.local = local;
+    let desktop = view::Desktop::new(&ctx);
+    platform::run(ctx, Client { state, desktop })
 }
-
 #[cfg(test)]
 mod tests;

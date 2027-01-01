@@ -4,7 +4,7 @@ mod links;
 pub use links::set_local;
 mod math;
 mod rich;
-use eframe::egui::{text::LayoutJob, *};
+use egui::{text::LayoutJob, *};
 const WHITE: Color32 = Color32::from_rgb(223, 229, 243);
 const GREEN: Color32 = Color32::from_rgb(130, 232, 188);
 const RED: Color32 = Color32::from_rgb(255, 162, 170);

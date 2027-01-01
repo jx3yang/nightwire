@@ -1,5 +1,5 @@
 use crate::{NEW, State, field, glass::Theme};
-use eframe::egui::*;
+use egui::*;
 use serde_json::Value;
 mod composer;
 mod timeline;
@@ -18,9 +18,11 @@ pub struct Desktop {
     tree: tree::Tree,
     pub(crate) timeline: timeline::Timeline,
     hidden: bool,
+    browsing: bool,
     last: crate::Target,
     sidebar_width: f32,
     logo: TextureHandle,
+    shortcuts_open: bool,
     closing: bool,
     discard: bool,
     fonts: u8,
@@ -39,7 +41,9 @@ fn panel(parent: &mut Ui, rect: Rect, salt: &str) -> Ui {
 
 impl Desktop {
     pub fn new(ctx: &Context) -> Self {
-        let theme = Theme::current();
+        Self::with_theme(ctx, Theme::current())
+    }
+    pub(crate) fn with_theme(ctx: &Context, theme: Theme) -> Self {
         theme.configure(ctx);
         let icon = crate::icon();
         let image = ColorImage::from_rgba_unmultiplied(
@@ -55,31 +59,66 @@ impl Desktop {
             tree: Default::default(),
             timeline: Default::default(),
             hidden: false,
+            browsing: false,
             last: (0, String::new()),
             sidebar_width: 279.,
             logo,
+            shortcuts_open: false,
             closing: false,
             discard: false,
         }
     }
+    fn narrow(ctx: &Context) -> bool {
+        ctx.content_rect().width() < 686.
+    }
+    fn toggle_sessions(&mut self, ctx: &Context) {
+        if Self::narrow(ctx) {
+            self.browsing = !self.browsing;
+        } else {
+            self.hidden = !self.hidden;
+        }
+    }
     fn shortcuts(&mut self, ctx: &Context, s: &mut State) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
+            self.shortcuts_open = !self.shortcuts_open;
+        }
+        if self.shortcuts_open || Popup::is_any_open(ctx) {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab)) {
+            self.tree.cycle(s, true);
+            self.browsing = false;
+        } else if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Tab)) {
+            self.tree.cycle(s, false);
+            self.browsing = false;
+        }
         if s.is_child() && ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowLeft)) {
             s.return_to_lead();
+            self.browsing = false;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N))
             && s.sessions.iter().any(|v| v["id"] == NEW)
         {
             s.select(NEW);
+            self.browsing = false;
             s.focus_editor = true;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
-            self.hidden = false;
+            self.browsing = Self::narrow(ctx);
+            if !self.browsing {
+                self.hidden = false;
+            }
             self.tree.focus();
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
-            self.hidden = !self.hidden;
+            self.toggle_sessions(ctx);
+        }
+        if self.browsing && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            self.browsing = false;
+            s.focus_editor = true;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) && !s.is_new() {
+            self.browsing = false;
             self.timeline.find = true;
             self.timeline.focus = true;
         }
@@ -98,6 +137,30 @@ impl Desktop {
         let mut side = panel(ui, inside, "sidebar");
         side.spacing_mut().item_spacing.y = 9.;
         let (brand, _) = side.allocate_exact_size(vec2(inside.width(), 40.), Sense::hover());
+        let brand_button = side.interact(
+            Rect::from_min_size(brand.min, vec2(156., 40.)),
+            side.id().with("shortcuts"),
+            Sense::click(),
+        );
+        if self.browsing {
+            let close =
+                Rect::from_center_size(brand.right_center() - vec2(17., 0.), Vec2::splat(32.));
+            let mut region = panel(&mut side, close, "back");
+            if tool(&mut region, Icon::Close, "Back to chat   Esc", TEXT).clicked() {
+                self.browsing = false;
+                s.focus_editor = true;
+            }
+        }
+        brand_button
+            .widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Keyboard shortcuts"));
+        let fade = hover(&side, &brand_button);
+        if brand_button
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text("Keyboard shortcuts   F1")
+            .clicked()
+        {
+            self.shortcuts_open = true;
+        }
         let logo = Rect::from_center_size(brand.left_center() + vec2(21., 0.), Vec2::splat(34.));
         Image::new((self.logo.id(), logo.size()))
             .corner_radius(10)
@@ -107,7 +170,7 @@ impl Desktop {
             Align2::LEFT_CENTER,
             "Nightwire",
             FontId::proportional(21.),
-            TEXT,
+            TEXT.lerp_to_gamma(t.accent, fade),
         );
         let available = s.sessions.iter().any(|v| v["id"] == NEW);
         if available {
@@ -138,10 +201,13 @@ impl Desktop {
             );
             if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 s.select(NEW);
+                self.browsing = false;
                 s.focus_editor = true;
             }
         }
-        self.tree.show(&mut side, s, t);
+        if self.tree.show(&mut side, s, t) {
+            self.browsing = false;
+        }
         let p = ui.painter();
         p.hline(
             footer.x_range(),
@@ -194,9 +260,10 @@ impl Desktop {
         let mut title = panel(ui, rect, "heading");
         title.horizontal_centered(|ui| {
             if tool(ui, Icon::Sidebar, "Toggle sessions   Ctrl+B", MUTED).clicked() {
-                self.hidden = !self.hidden;
+                self.toggle_sessions(ui.ctx());
             }
-            if self.hidden
+            if (self.hidden || Self::narrow(ui.ctx()))
+                && rect.width() > 450.
                 && s.sessions.iter().any(|v| v["id"] == NEW)
                 && tool(ui, Icon::Compose, "New session   Ctrl+N", self.theme.accent).clicked()
             {
@@ -238,11 +305,11 @@ impl Desktop {
                     _ => agent_color(&s.settings.label(AGENT)),
                 },
             );
-            p.text(
-                r.left_bottom() + vec2(14., -11.),
-                Align2::LEFT_CENTER,
-                text,
-                FontId::proportional(12.5),
+            label(
+                &p,
+                Rect::from_min_max(r.left_bottom() + vec2(14., -22.), r.right_bottom()),
+                &text,
+                12.5,
                 MUTED,
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -359,7 +426,15 @@ impl Desktop {
             .frame(Frame::NONE.fill(self.theme.bg).inner_margin(10))
             .show(ctx, |ui| {
                 let mut area = ui.max_rect();
-                if !self.hidden {
+                let narrow = Self::narrow(ctx);
+                if !narrow {
+                    self.browsing = false;
+                }
+                if self.browsing {
+                    self.sidebar(ui, s, area);
+                    return;
+                }
+                if !narrow && !self.hidden {
                     let width = self.sidebar_width.min(area.width() - 451.).max(214.);
                     let bounds = Rect::from_min_size(area.min, vec2(width, area.height()));
                     self.sidebar(ui, s, bounds);
@@ -393,7 +468,9 @@ impl Desktop {
                 );
                 area.max.y = bottom.top() - 9.;
                 let mut messages = panel(ui, area, "messages");
-                if s.is_new() || s.target.1.is_empty() {
+                let starting =
+                    s.is_new() && s.drafts.get(&s.target).is_some_and(crate::Draft::sending);
+                if (s.is_new() && !starting) || s.target.1.is_empty() {
                     self.welcome(&mut messages, s);
                 } else {
                     self.timeline.show(&mut messages, s, &self.theme);
@@ -405,17 +482,75 @@ impl Desktop {
             s.history.invalidate();
             ctx.request_repaint();
         }
+        if self.shortcuts_open && !self.closing {
+            let modal = Modal::new(Id::new("shortcuts")).show(ctx, |ui| {
+                ui.set_width(352.);
+                ui.horizontal(|ui| {
+                    ui.heading("Keyboard shortcuts");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if tool(ui, Icon::Close, "Close", MUTED).clicked() {
+                            self.shortcuts_open = false;
+                        }
+                    });
+                });
+                ui.separator();
+                ScrollArea::vertical()
+                    .max_height((ctx.content_rect().height() - 128.).clamp(100., 480.))
+                    .show(ui, |ui| {
+                        Grid::new("keys")
+                            .min_col_width(136.)
+                            .spacing(vec2(18., 8.))
+                            .show(ui, |ui| {
+                                for (keys, what) in [
+                                    ("Ctrl+N", "New session"),
+                                    ("Ctrl+K", "Find a session"),
+                                    ("Ctrl+Tab", "Next visible session"),
+                                    ("Ctrl+Shift+Tab", "Previous visible session"),
+                                    ("Ctrl+B", "Toggle sidebar"),
+                                    ("Alt+Left", "Return to the lead"),
+                                    ("Ctrl+F", "Find in conversation"),
+                                    ("PgUp / PgDn", "Scroll history"),
+                                    ("Ctrl+End", "Jump to latest"),
+                                    ("Enter", "Send message"),
+                                    ("Shift+Enter", "Insert a new line"),
+                                    ("Ctrl+Backspace", "Delete previous word"),
+                                    ("F5", "Refresh"),
+                                    ("F1", "Keyboard shortcuts"),
+                                ] {
+                                    ui.colored_label(self.theme.accent, keys);
+                                    ui.label(what);
+                                    ui.end_row();
+                                }
+                            });
+                        ui.add_space(7.);
+                        ui.separator();
+                        ui.collapsing("KaTeX font license", |ui| {
+                            ui.label(include_str!("licenses/katex/FONT_NOTICE.txt"));
+                            ui.label(include_str!("licenses/katex/OFL.txt"));
+                        });
+                    });
+            });
+            if modal.should_close() {
+                self.shortcuts_open = false;
+            }
+        }
         if self.closing {
-            let modal=Modal::new(Id::new("unsent")).show(ctx,|ui|{
+            let modal = Modal::new(Id::new("unsent")).show(ctx, |ui| {
                 ui.set_width(340.);
                 ui.add_space(8.);
                 ui.heading("Close with unsent messages?");
-                ui.label("Drafts are kept in this window only. Agents already running will continue on their hosts.");
+                ui.label(concat!(
+                    "Drafts are kept in this window only. ",
+                    "Agents already running will continue on their hosts."
+                ));
                 ui.add_space(8.);
-                ui.horizontal(|ui|{
-                    if ui.button("Keep editing").clicked(){self.closing=false;}
-                    if ui.button(RichText::new("Discard and close").color(Color32::LIGHT_RED)).clicked(){
-                        self.discard=true;
+                ui.horizontal(|ui| {
+                    if ui.button("Keep editing").clicked() {
+                        self.closing = false;
+                    }
+                    let label = RichText::new("Discard and close").color(Color32::LIGHT_RED);
+                    if ui.button(label).clicked() {
+                        self.discard = true;
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                     }
                 });

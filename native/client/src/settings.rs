@@ -27,6 +27,17 @@ fn agent_label(value: &str) -> &str {
 }
 
 impl Settings {
+    // A draft remembers only its own unsent choices. All sessions use the
+    // current machine catalog when reopened, even after a reconnect.
+    pub fn take_staged(&mut self) -> Option<Self> {
+        let mut old = std::mem::take(self);
+        if old.saved == old.staged && (!old.new_session() || old.agent == "codex") {
+            return None;
+        }
+        old.catalog = Value::Null;
+        Some(old)
+    }
+
     pub fn update(&mut self, machine: usize, session: &Value, catalog: &Value) {
         let id = choice(&session["id"]);
         let fresh = machine != self.machine

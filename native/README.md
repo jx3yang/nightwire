@@ -20,3 +20,22 @@ At dispatch the worker checks the working directory, access mode and user and an
 Use the [root build instructions](../README.md) and [release guide](UPDATES.md). The release profile does not require a virtual environment.
 
 Nightwire requests optional Koji events with `KOJI_NIGHTWIRE_EVENTS=1` on the bridge process. Older builds can ignore it. New builds report settings, temporary streaming drafts, and numeric request and command timings. Health sums reported input tokens and replay bytes trimmed across requests in the selected period. These are cumulative measurements, not the current context size.
+
+### Windows desktop client
+
+`client/src/platform.rs` hosts one winit window. egui lays out the controls, a software renderer caches tiles and Windows presents the pixels through GDI. The event loop waits for input, a network response or a scheduled repaint. It skips rendering when minimized. The client needs neither a browser runtime nor a dedicated GPU context.
+
+`view` draws the session tree, transcript and composer. It uses Reality Marble’s palette and glass material when available. Only the selected conversation is paged into the reader. Screen positions are anchored as older pages arrive or text wraps again. `transport.rs` runs network requests on a separate thread. Changing machines can cancel reads while sends retain their original destination and request ID.
+
+Run these optional checks from the repository root. They draw synthetic conversations into memory using the production renderer. No desktop capture, host connection or agent call is involved. The timing sample covers layout, tessellation and software rasterization. It excludes window presentation and network time.
+
+~~~powershell
+$env:NIGHTWIRE_CLIENT_SNAPSHOTS = Join-Path $PWD 'native\target\desktop-previews'
+try {
+    cargo test --release --locked --manifest-path native/Cargo.toml -p nightwire-client render_synthetic
+    $env:NIGHTWIRE_CLIENT_BENCH = '1'
+    cargo test --release --locked --manifest-path native/Cargo.toml -p nightwire-client tests::snapshots -- --nocapture --test-threads=1
+} finally {
+    Remove-Item Env:NIGHTWIRE_CLIENT_SNAPSHOTS, Env:NIGHTWIRE_CLIENT_BENCH -ErrorAction SilentlyContinue
+}
+~~~

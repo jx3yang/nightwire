@@ -32,7 +32,12 @@ fn selector(ui: &mut Ui, t: &Theme, s: &mut State, id: usize, width: f32) {
         icon(p, area.right_center() - vec2(3., 0.), Icon::Down, MUTED);
         area.max.x -= 15.;
     }
-    label(p, area, &name, 14., TEXT);
+    let caption = if id == EFFORT && width < 100. {
+        name.strip_suffix(" effort").unwrap_or(&name)
+    } else {
+        &name
+    };
+    label(p, area, caption, 14., TEXT);
     if enabled {
         let resp = resp
             .on_hover_cursor(CursorIcon::PointingHand)
@@ -41,14 +46,45 @@ fn selector(ui: &mut Ui, t: &Theme, s: &mut State, id: usize, width: f32) {
             s.settings.choose(id, i);
             s.focus_editor = true;
         }
+    } else {
+        resp.on_hover_text(&name);
     }
 }
 
 fn submit_key(ui: &Ui, id: Id) -> bool {
-    if !ui.memory(|m| m.has_focus(id) && !m.any_popup_open()) {
+    let ime = id.with("ime");
+    if !ui.memory(|m| m.has_focus(id) && m.top_modal_layer().is_none()) {
+        ui.data_mut(|d| d.remove::<bool>(ime));
         return false;
     }
-    ui.input(|i|i.events.iter().any(|event|matches!(event,Event::Key{key:Key::Enter,pressed:true,repeat:false,modifiers,..} if !modifiers.shift&&!modifiers.alt)))
+    // Enter can commit a Windows IME candidate. Wait for a separate
+    // keystroke after composition to submit the resulting message.
+    let mut composing = ui.data(|d| d.get_temp::<bool>(ime)).unwrap_or(false);
+    let mut suppress = composing;
+    let enter = ui.input(|input| {
+        let mut enter = false;
+        for event in &input.events {
+            match event {
+                Event::Ime(action) => {
+                    suppress = true;
+                    composing = matches!(action, ImeEvent::Enabled | ImeEvent::Preedit(_));
+                }
+                Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                    ..
+                } if !modifiers.shift && !modifiers.alt => enter = true,
+                _ => {}
+            }
+        }
+        enter
+    });
+    if suppress {
+        ui.data_mut(|d| d.insert_temp(ime, composing));
+    }
+    enter && !suppress && !Popup::is_any_open(ui.ctx())
 }
 
 pub(super) fn height(ui: &Ui, s: &State, size: Vec2) -> f32 {
@@ -61,7 +97,7 @@ pub(super) fn height(ui: &Ui, s: &State, size: Vec2) -> f32 {
     let width = size.x.min(908.) - 39.;
     let max_height = (size.y * 0.42).clamp(148., 320.);
     // Match the editor's wrap width. A short draft keeps the composer compact.
-    let text_height = ui.fonts(|f| {
+    let text_height = ui.fonts_mut(|f| {
         f.layout(d.text.clone(), FontId::proportional(15.5), TEXT, width)
             .size()
             .y
@@ -163,8 +199,20 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
     bar.spacing_mut().item_spacing.x = 6.;
     let available = controls.width();
     let compact = available < 490.;
-    let agent = if compact { 87. } else { 101. };
-    let effort = if compact { 103. } else { 125. };
+    let agent = if compact && !s.is_new() {
+        78.
+    } else if compact {
+        89.
+    } else {
+        101.
+    };
+    let effort = if available < 398. {
+        74.
+    } else if compact {
+        103.
+    } else {
+        125.
+    };
     let model = (available - agent - effort - 58.).clamp(66., 225.);
     for (id, w) in [(AGENT, agent), (MODEL, model), (EFFORT, effort)] {
         selector(&mut bar, t, s, id, w);

@@ -15,7 +15,7 @@ fn card(ui: &mut Ui, message: &Message, t: &Theme, raw: bool, quote: &mut Option
     };
     let small = user && message.text.len() < 260;
     let preferred = if small {
-        ui.fonts(|f| {
+        ui.fonts_mut(|f| {
             message
                 .text
                 .lines()
@@ -127,8 +127,20 @@ fn card(ui: &mut Ui, message: &Message, t: &Theme, raw: bool, quote: &mut Option
     } else {
         MUTED.gamma_multiply(0.66)
     };
-    if tool(&mut buttons, Icon::Copy, "Copy original text", color).clicked() {
+    let copied_id = ui.id().with("copied");
+    let now = ui.input(|i| i.time);
+    let until = ui.data(|d| d.get_temp::<f64>(copied_id)).unwrap_or(0.);
+    let copy = if until > now {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+        tool(&mut buttons, Icon::Check, "Copied", MINT)
+    } else {
+        tool(&mut buttons, Icon::Copy, "Copy original text", color)
+    };
+    if copy.clicked() {
         ui.ctx().copy_text(message.text.clone());
+        ui.data_mut(|d| d.insert_temp(copied_id, now + 1.2));
+        ui.ctx().request_repaint();
     }
     if tool(&mut buttons, Icon::Reply, "Quote in reply", color).clicked() {
         *quote = Some(format!(
@@ -197,7 +209,7 @@ impl Timeline {
         }
         if !self.find
             && s.drafts.get(&s.target).is_none_or(|d| d.text.is_empty())
-            && !ui.memory(|m| m.any_popup_open())
+            && !Popup::is_any_open(ui.ctx())
         {
             let step = (ui.available_height() - 48.).max(60.);
             let delta = ui.input_mut(|i| {
@@ -216,6 +228,14 @@ impl Timeline {
                 self.scroll_to_bottom = true;
             }
         }
+        // The pending bubble borrows the retry copy. A failed request returns
+        // it to the draft without ever appending it to accepted history.
+        let pending = s
+            .drafts
+            .get_mut(&s.target)
+            .filter(|d| d.sending())
+            .and_then(|d| d.retry.as_mut())
+            .map(|(message, _)| message);
         let history = &mut s.history;
         let jump = std::mem::take(&mut history.jump) | std::mem::take(&mut self.scroll_to_bottom);
         #[cfg(test)]
@@ -238,6 +258,7 @@ impl Timeline {
         let was_loading = s.read_job.is_some();
         let mut inserted = 0.;
         let mut first = 0.;
+        let mut above = 0.;
         let response = list.show(ui, |ui| {
             let width = (ui.available_width() - 14.).min(890.);
             let center = ui.available_width() / 2.;
@@ -267,7 +288,7 @@ impl Timeline {
             }
             first = column.next_widget_position().y - origin.y;
             let mut count = 0;
-            for (i, m) in history.messages.iter_mut().enumerate() {
+            for (i, m) in history.messages.iter_mut().chain(pending).enumerate() {
                 if prepended > 0 && i == prepended {
                     inserted = column.next_widget_position().y - origin.y;
                 }
@@ -275,10 +296,10 @@ impl Timeline {
                     continue;
                 }
                 count += 1;
-                let key = (width * 4.).round() as i32;
                 let top = column.next_widget_position().y;
-                if let Some((w, h)) = m.height
-                    && w == key
+                // An old height is a good placeholder while dragging the
+                // splitter. Lay out only the viewport and its overscan again.
+                if let Some(h) = m.height
                     && !column
                         .clip_rect()
                         .expand(250.)
@@ -289,7 +310,12 @@ impl Timeline {
                     continue;
                 }
                 let result = column.push_id(&m.key, |ui| card(ui, m, t, self.raw, &mut quote));
-                m.height = Some((key, result.response.rect.height()));
+                let height = result.response.rect.height();
+                if let Some(old) = m.height.replace(height)
+                    && top - above + old <= column.clip_rect().top()
+                {
+                    above += height - old;
+                }
                 #[cfg(test)]
                 if self.first_visible.is_none()
                     && result.response.rect.intersects(column.clip_rect())
@@ -318,11 +344,20 @@ impl Timeline {
             self.scroll_target =
                 Some((response.state.offset.y + inserted - self.previous_top).max(0.));
             ui.ctx().request_discard("preserve first visible message");
+        } else if !jump && !searching && !self.at_end && above.abs() > 0.5 {
+            self.scroll_target = Some((response.state.offset.y + above).max(0.));
+            ui.ctx()
+                .request_discard("anchor visible messages after reflow");
         }
         self.previous_top = first;
         let max = (response.content_size.y - response.inner_rect.height()).max(0.);
         self.offset = response.state.offset.y;
         self.at_end = self.offset >= max - 20.;
+        history.reading_back = !self.at_end || searching;
+        if !history.reading_back && std::mem::take(&mut history.deferred_tail) {
+            s.next_read = std::time::Instant::now();
+            ui.ctx().request_repaint();
+        }
         if response.state.offset.y < 58.
             && max > 90.
             && !was_loading

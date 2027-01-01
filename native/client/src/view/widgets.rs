@@ -7,6 +7,7 @@ pub(super) enum Icon {
     Refresh,
     Compose,
     Copy,
+    Check,
     Reply,
     Close,
     Arrow,
@@ -35,6 +36,7 @@ pub(super) fn icon(p: &Painter, c: Pos2, symbol: Icon, color: Color32) {
         );
     };
     match symbol {
+        Icon::Check => line(&[[-6., 0.], [-1., 5.], [7., -5.]]),
         Icon::Search => {
             p.circle_stroke(c - vec2(1.5, 1.5), 5.4, stroke);
             line(&[[2.5, 2.5], [7., 7.]]);
@@ -194,26 +196,21 @@ pub(super) fn popup(
     ink: Color32,
 ) -> Option<usize> {
     let id = trigger.id.with("choices");
-    if trigger.clicked() {
-        ui.memory_mut(|m| m.toggle_popup(id));
-    }
     let mut pick = None;
-    let direction = if trigger.rect.bottom() > ui.ctx().screen_rect().center().y {
-        AboveOrBelow::Above
+    let direction = if trigger.rect.bottom() > ui.ctx().content_rect().center().y {
+        RectAlign::TOP_START
     } else {
-        AboveOrBelow::Below
+        RectAlign::BOTTOM_START
     };
-    popup_above_or_below_widget(
-        ui,
-        id,
-        trigger,
-        direction,
-        PopupCloseBehavior::CloseOnClickOutside,
-        |ui| {
+    Popup::from_toggle_button_response(trigger)
+        .id(id)
+        .align(direction)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
             let width = options
                 .iter()
                 .map(|s| {
-                    ui.fonts(|f| {
+                    ui.fonts_mut(|f| {
                         f.layout_no_wrap(s.clone(), FontId::proportional(14.), ink)
                             .size()
                             .x
@@ -252,11 +249,10 @@ pub(super) fn popup(
                     );
                     if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         pick = Some(i);
-                        ui.memory_mut(|m| m.close_popup());
+                        Popup::close_id(ui.ctx(), id);
                     }
                 }
             });
-        },
-    );
+        });
     pick
 }

@@ -1,37 +1,7 @@
-//! WGL needs a DC. A private, never-shown 1px window provides one. All
-//! rendering and readback goes to our own FBO. Nothing is presented.
+//! Render into a private memory buffer using the production renderer.
+//! This never captures a window or reads personal sessions.
 use super::*;
-use eframe::{egui_glow, glow, glow::HasContext};
-use std::ptr::null_mut;
-use std::sync::Arc;
-use windows_sys::Win32::{
-    Foundation::HWND,
-    Graphics::{Gdi::*, OpenGL::*},
-    System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
-    UI::WindowsAndMessaging::*,
-};
-
-struct Hidden {
-    window: HWND,
-    dc: HDC,
-    rc: HGLRC,
-}
-
-impl Drop for Hidden {
-    fn drop(&mut self) {
-        // SAFETY: The test worker owns these handles on this thread.
-        unsafe {
-            if !self.rc.is_null() {
-                wglMakeCurrent(null_mut(), null_mut());
-                wglDeleteContext(self.rc);
-            }
-            if !self.dc.is_null() {
-                ReleaseDC(self.window, self.dc);
-            }
-            DestroyWindow(self.window);
-        }
-    }
-}
+use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 
 fn snapshot(
     ctx: &Context,
@@ -43,141 +13,66 @@ fn snapshot(
 ) {
     let dimensions = [size.x, size.y].map(|v| (v * scale).round() as u32);
     assert!(dimensions.iter().all(|n| (1..=4096).contains(n)));
-    render_into(dimensions, |gl| {
-        let mut painter = egui_glow::Painter::new(gl, "", None, false).unwrap();
-        for frame in 0..9 {
-            let mut raw = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
-                time: Some(frame as f64 / 60.0),
-                ..Default::default()
-            };
-            raw.viewports
-                .entry(ViewportId::ROOT)
-                .or_default()
-                .native_pixels_per_point = Some(scale);
-            if let Some(at) = click {
-                if matches!(frame, 2 | 3) {
-                    raw.events.push(Event::PointerButton {
-                        pos: at,
-                        button: PointerButton::Primary,
-                        pressed: frame == 2,
-                        modifiers: Modifiers::default(),
-                    });
-                }
-                raw.events.push(eframe::egui::Event::PointerMoved(at));
-            }
-            let output = ctx.run(raw, &mut ui);
-            if frame == 3 {
-                std::thread::sleep(Duration::from_millis(130));
-            }
-            let shapes = ctx.tessellate(output.shapes, output.pixels_per_point);
-            painter.clear(dimensions, [0.; 4]);
-            painter.paint_and_update_textures(
-                dimensions,
-                output.pixels_per_point,
-                &shapes,
-                &output.textures_delta,
-            );
-        }
-        let image = painter.read_screen_rgba(dimensions);
-        painter.destroy();
-        assert!(image.pixels.iter().any(|p| p.a() > 0), "empty snapshot");
-        let bytes: Vec<_> = image
-            .pixels
-            .iter()
-            .flat_map(|p| p.to_srgba_unmultiplied())
-            .collect();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        image::save_buffer(
-            path,
-            &bytes,
-            dimensions[0],
-            dimensions[1],
-            image::ColorType::Rgba8,
-        )
-        .unwrap();
-    });
-}
 
-fn render_into([width, height]: [u32; 2], run: impl FnOnce(Arc<glow::Context>)) {
-    // SAFETY: Never use a display DC. Own the context exclusively, never
-    // swap, and drop resources on this thread before deleting the context.
-    unsafe {
-        let window = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            windows_sys::w!("STATIC"),
-            std::ptr::null(),
-            WS_POPUP | WS_DISABLED,
-            0,
-            0,
-            1,
-            1,
-            null_mut(),
-            null_mut(),
-            null_mut(),
-            std::ptr::null(),
-        );
-        assert!(!window.is_null());
-        let mut hidden = Hidden {
-            window,
-            dc: GetDC(window),
-            rc: null_mut(),
-        };
-        assert!(!hidden.dc.is_null());
-        let format = PIXELFORMATDESCRIPTOR {
-            nSize: size_of::<PIXELFORMATDESCRIPTOR>() as u16,
-            nVersion: 1,
-            dwFlags: PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER,
-            iPixelType: PFD_TYPE_RGBA,
-            cColorBits: 32,
-            cAlphaBits: 8,
+    let [w, h] = dimensions.map(|n| n as usize);
+    let mut pixels = vec![[0; 4]; w * h];
+    let mut painter = EguiSoftwareRender::new(ColorFieldOrder::Rgba);
+    let bench = std::env::var_os("NIGHTWIRE_CLIENT_BENCH").is_some();
+    let mut times = vec![];
+    for frame in 0..if bench { 112 } else { 18 } {
+        let start = Instant::now();
+        let mut raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            time: Some(frame as f64 / 60.0),
             ..Default::default()
         };
-        let index = ChoosePixelFormat(hidden.dc, &format);
-        assert_ne!(index, 0);
-        assert_ne!(SetPixelFormat(hidden.dc, index, &format), 0);
-        hidden.rc = wglCreateContext(hidden.dc);
-        assert!(!hidden.rc.is_null());
-        assert_ne!(wglMakeCurrent(hidden.dc, hidden.rc), 0);
-        let dll = GetModuleHandleW(windows_sys::w!("opengl32.dll"));
-        assert!(!dll.is_null());
-        let gl = glow::Context::from_loader_function_cstr(|name| {
-            let name = name.as_ptr().cast();
-            let address = wglGetProcAddress(name)
-                .map(|f| f as usize)
-                .unwrap_or_default();
-            match address {
-                0..=3 | usize::MAX => {
-                    GetProcAddress(dll, name).map_or(std::ptr::null(), |f| f as *const _)
-                }
-                addr => addr as *const _,
+        raw.viewports
+            .entry(ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(scale);
+        if let Some(at) = click {
+            if matches!(frame, 2 | 3) {
+                raw.events.push(Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed: frame == 2,
+                    modifiers: Modifiers::default(),
+                });
             }
-        });
-        let gl = Arc::new(gl);
-        let fb = gl.create_framebuffer().unwrap();
-        let rb = gl.create_renderbuffer().unwrap();
-        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
-        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(rb));
-        gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, width as i32, height as i32);
-        gl.framebuffer_renderbuffer(
-            glow::FRAMEBUFFER,
-            glow::COLOR_ATTACHMENT0,
-            glow::RENDERBUFFER,
-            Some(rb),
-        );
-        assert_eq!(
-            gl.check_framebuffer_status(glow::FRAMEBUFFER),
-            glow::FRAMEBUFFER_COMPLETE
-        );
-        run(gl.clone());
-        assert_eq!(IsWindowVisible(window), 0);
-        gl.delete_renderbuffer(rb);
-        gl.delete_framebuffer(fb);
+            raw.events.push(egui::Event::PointerMoved(at));
+        }
+        if bench {
+            sample_frame(&mut raw, frame);
+        }
+        let output = ctx.run(raw, &mut ui);
+        if frame == 3 {
+            std::thread::sleep(Duration::from_millis(130));
+        }
+        let shapes = ctx.tessellate(output.shapes, output.pixels_per_point);
 
-        assert_eq!(gl.get_error(), glow::NO_ERROR);
+        painter.render(
+            &mut BufferMutRef::new(&mut pixels, w, h),
+            &shapes,
+            &output.textures_delta,
+            output.pixels_per_point,
+        );
+        if bench && frame >= 16 {
+            times.push(start.elapsed().as_micros());
+        }
     }
+    if bench {
+        report(&mut times);
+    }
+    assert!(pixels.iter().any(|p| p[3] > 0));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    image::save_buffer(
+        path,
+        pixels.as_flattened(),
+        dimensions[0],
+        dimensions[1],
+        image::ColorType::Rgba8,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -192,18 +87,30 @@ fn render_synthetic_conversations() {
         ("scaled", vec2(930., 690.), 1.5),
         ("welcome", vec2(1110., 760.), 1.),
         ("picker", vec2(1030., 750.), 1.),
-        ("long", vec2(1030., 740.), 1.),
+        ("long", vec2(1170., 800.), 1.),
         ("code", vec2(1040., 760.), 1.),
         ("child", vec2(1040., 760.), 1.),
         ("draft", vec2(730., 580.), 1.),
         ("offline", vec2(935., 630.), 1.),
         ("source", vec2(1060., 730.), 1.),
+        ("shortcuts", vec2(835., 610.), 1.),
+        ("snap", vec2(420., 555.), 1.),
+        ("browse", vec2(420., 555.), 1.),
+        ("sending", vec2(900., 640.), 1.),
     ] {
+        if std::env::var_os("NIGHTWIRE_CLIENT_BENCH").is_some() && name != "long" {
+            continue;
+        }
         let (mut s, _rx) = fixture();
         let ctx = Context::default();
         let mut ui = view::Desktop::new(&ctx);
         if matches!(name, "welcome" | "picker") {
             s.select(NEW);
+        }
+        if name == "sending" {
+            s.select(NEW);
+            s.draft().text = "Can you explain how this works?".into();
+            s.write(false);
         }
         if name == "child" {
             s.select("child:0:1");
@@ -233,6 +140,8 @@ fn render_synthetic_conversations() {
         }
         let click = match name {
             "source" => Some(pos2(915., 44.)),
+            "shortcuts" => Some(pos2(45., 44.)),
+            "browse" => Some(pos2(35., 43.)),
             "picker" => Some(pos2(380., 683.)),
             "chat" | "child" => Some(pos2(243., 226.)),
             _ => None,
@@ -246,4 +155,160 @@ fn render_synthetic_conversations() {
             |ctx| ui.show(ctx, &mut s),
         );
     }
+}
+
+fn sample_frame(raw: &mut RawInput, frame: usize) {
+    let pointer = if frame < 64 {
+        pos2(110., 220. + (frame % 48) as f32 * 9.)
+    } else {
+        pos2(620., 360.)
+    };
+    raw.events.push(Event::PointerMoved(pointer));
+    if frame >= 64 {
+        raw.events.push(Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0., 43.),
+            modifiers: Modifiers::NONE,
+        });
+    }
+}
+fn report(times: &mut [u128]) {
+    for (name, times) in ["hover", "scroll"]
+        .into_iter()
+        .zip(times.as_chunks_mut::<48>().0)
+    {
+        times.sort_unstable();
+        println!("{name} median={}us p95={}us", times[24], times[45]);
+    }
+}
+
+#[test]
+fn render_dpi_transitions_without_a_window_or_gpu() {
+    let (mut state, _rx) = fixture();
+    // Force overflow even in the tallest viewport.
+    for i in 0..25 {
+        state
+            .sessions
+            .push(json!({"id":format!("extra-{i}"),"name":"Earlier chat","agent":"claude"}));
+    }
+    state.list_version += 1;
+    let ctx = Context::default();
+    let mut desktop = view::Desktop::with_theme(&ctx, glass::Theme::from_world(&Value::Null, 72));
+    let mut painter = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
+    let mut pixels = vec![];
+    for (width, height, scale) in [
+        (690, 510, 1.),
+        (1200, 900, 1.5),
+        (890, 670, 1.25),
+        (950, 610, 1.),
+    ] {
+        pixels.resize(width * height, [0; 4]);
+        for _ in 0..4 {
+            let mut raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    vec2(width as f32, height as f32) / scale,
+                )),
+                ..Default::default()
+            };
+            raw.viewports
+                .entry(ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(scale);
+            let out = ctx.run(raw, |ctx| desktop.show(ctx, &mut state));
+            let shapes = ctx.tessellate(out.shapes, out.pixels_per_point);
+            painter.render(
+                &mut BufferMutRef::new(&mut pixels, width, height),
+                &shapes,
+                &out.textures_delta,
+                out.pixels_per_point,
+            );
+        }
+        let sample = |x: f32, y: f32| pixels[(y * scale) as usize * width + (x * scale) as usize];
+        let bg = sample(4., 4.);
+        let sidebar = sample(16., 120.);
+        let composer = sample(width as f32 / scale - 48., height as f32 / scale - 113.);
+        assert_eq!(bg[3], 255);
+        assert_ne!(sidebar, bg);
+        assert_ne!(composer, bg);
+        // The sidebar scrollbar should never regress to an opaque white track.
+        let right = (width as f32 / scale - 20. - 451.).clamp(214., 279.) + 10. - 12.;
+        let mut thumb = false;
+        for x in ((right - 20.) * scale) as usize..((right + 10.) * scale) as usize {
+            let mut white_run = 0;
+            let mut bright_run = 0;
+            for y in (199. * scale) as usize..height - (91. * scale) as usize {
+                let rgb = pixels[y * width + x];
+                white_run = if rgb[..3].iter().all(|v| *v >= 215) {
+                    white_run + 1
+                } else {
+                    0
+                };
+                assert!(white_run < 30, "white track at {x}, {y} at scale {scale}");
+                if x >= ((right - 6.) * scale) as usize && x < (right * scale) as usize {
+                    bright_run = if rgb[..3].iter().all(|v| *v >= 80) {
+                        bright_run + 1
+                    } else {
+                        0
+                    };
+                    thumb |= bright_run >= (20. * scale) as usize;
+                }
+            }
+        }
+        assert!(thumb, "no contrasting scroll thumb at scale {scale}");
+    }
+}
+
+#[test]
+fn measure_history_resize() {
+    if std::env::var_os("NIGHTWIRE_CLIENT_BENCH").is_none() {
+        return;
+    }
+    let (mut s, _rx) = fixture();
+    let ctx = Context::default();
+    let mut ui = view::Desktop::new(&ctx);
+    let mut painter = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
+    let rows=(0..200).map(|i|{
+        let text=if i%2==1 {format!("### Pass {i}\nRead **the sample** from a long conversation.\n\n- First task\n- Second task\n\n~~~rust\nfn main() {{ println!(\"Hello from {i}!\"); }}\n~~~\n\n| A | B |\n|---|---:|\n| Test | {i} |")} else{format!("Can you check step {i}?")};
+        json!({"role":if i%2==0{"You"}else{"Codex"},"text":text,"mid":format!("item:{i}")})
+    }).collect::<Vec<_>>();
+    s.history.update(
+        &json!({"messages":rows,"before":"item:0","state":"Done"}),
+        "Codex",
+        false,
+    );
+    let mut pixels = vec![];
+    let mut times = Vec::new();
+    for i in 0..40 {
+        let (w, h) = (1230 - i * 7, 872 - i * 5);
+        let start = Instant::now();
+        pixels.resize(w * h, [0; 4]);
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32))),
+            time: Some(i as f64 / 60.),
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| ui.show(ctx, &mut s));
+        let layout = start.elapsed().as_micros();
+        let shapes = ctx.tessellate(out.shapes, out.pixels_per_point);
+        painter.render(
+            &mut BufferMutRef::new(&mut pixels, w, h),
+            &shapes,
+            &out.textures_delta,
+            out.pixels_per_point,
+        );
+        if i >= 4 {
+            times.push((layout, start.elapsed().as_micros()));
+        }
+    }
+    times.sort_unstable();
+    println!(
+        "resize layout median={}us p95={}us",
+        times[18].0, times[34].0
+    );
+    times.sort_by_key(|t| t.1);
+    println!(
+        "resize frame median={}us p95={}us",
+        times[18].1, times[34].1
+    );
 }
