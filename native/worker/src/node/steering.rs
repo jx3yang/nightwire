@@ -530,7 +530,28 @@ mod tests {
         assert_ne!(mid, other);
         assert_eq!(std::fs::read(&paths[0])?, png);
         assert!(pictures::unpack(&caption).is_some());
+        let pending = node.handle(read.clone()).await?;
+        let sending = &pending["followups"][0];
+        assert_eq!(sending["state"], "sending");
+        let stored = &sending["draft"]["pictures"][0]["stored"];
+        assert_eq!(*stored, pictures::key(png)?);
+        let picture = json!({"op":"picture","id":"local","stored":stored});
+        assert_eq!(
+            node.handle(picture.clone()).await?["data"],
+            STANDARD.encode(png)
+        );
+        // Knowing the file name in another chat does not authorize the image.
+        node.db.lock().unwrap().execute(
+            "INSERT INTO sessions(id,agent,state,cwd,prompt) VALUES('other','codex','Done',?,?)",
+            params![dir.path().to_str(), stored.as_str()],
+        )?;
+        assert!(
+            node.handle(json!({"op":"picture","id":"other","stored":stored}))
+                .await
+                .is_err()
+        );
         rejected(&node.db.lock().unwrap(), "local", other)?;
+        assert_eq!(node.handle(picture).await?["data"], STANDARD.encode(png));
         let reopened = node.handle(read.clone()).await?;
         let draft = &reopened["followups"][0]["draft"];
         assert_eq!(reopened["followups"][0]["state"], "rejected");

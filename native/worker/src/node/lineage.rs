@@ -135,11 +135,12 @@ pub(crate) fn picture(store: Option<&Store>, node: Option<&Node>, req: &Value) -
             id.to_owned()
         };
         let db = node.db.lock().unwrap();
-        // A filename mentioned in ordinary text does not grant access.
+        // A re-opened chat can show a pending image before the provider
+        // accepts it. Only an actual upload in this chat grants access.
         let exists = {
             let mut q =
                 db.prepare("SELECT prompt FROM desktop_history WHERE id=?1 AND instr(prompt,?2)>0
-                    UNION ALL SELECT prompt FROM desktop_followups WHERE id=?1 AND state IN ('unconfirmed','rejected') AND instr(prompt,?2)>0")?;
+                    UNION ALL SELECT prompt FROM desktop_followups WHERE id=?1 AND state IN ('sending','unconfirmed','rejected') AND instr(prompt,?2)>0")?;
             q.query_map(params![key, stored], |r| r.get::<_, String>(0))?
                 .any(|prompt| {
                     prompt.ok().is_some_and(|p| {
