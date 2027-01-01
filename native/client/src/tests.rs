@@ -2,6 +2,7 @@ use super::*;
 use egui::*;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+mod pictures;
 #[path = "snapshots.rs"]
 mod snapshots;
 
@@ -1020,6 +1021,131 @@ fn dragging_a_lead_to_a_folder_keeps_the_live_chat_open() {
 }
 
 #[test]
+fn drag_scrolls_beyond_the_original_row_and_places_the_session_in_a_closed_folder() {
+    let (mut s, mut rx) = fixture();
+    for n in 0..16 {
+        let folder = format!("Group {n:02}");
+        s.organize(library::Edit::Folder {
+            old: None,
+            name: &folder,
+        })
+        .unwrap();
+        s.organize(library::Edit::Toggle(&folder)).unwrap();
+    }
+    s.organize(library::Edit::Session {
+        id: "linked:0",
+        title: "",
+        folder: Some("Group 00"),
+    })
+    .unwrap();
+    let ctx = Context::default();
+    let mut desktop = view::Desktop::new(&ctx);
+    let mut paint =
+        |s: &mut State, events| painted(&ctx, &mut desktop, s, vec2(1030., 695.), events);
+    paint(&mut s, vec![]);
+    let labels = paint(&mut s, vec![]);
+    let start = labels
+        .iter()
+        .find(|(label, pos, _)| label == "Nightwire" && pos.x < 250.)
+        .unwrap()
+        .1;
+    let edge = pos2(112., 605.);
+    paint(&mut s, pointer(start, true));
+    paint(&mut s, vec![Event::PointerMoved(edge)]);
+    let mut finish = None;
+    for _ in 0..210 {
+        let labels = paint(&mut s, vec![Event::PointerMoved(edge)]);
+        if let Some((_, at, _)) = labels
+            .iter()
+            .find(|(label, pos, _)| label == "Group 13" && pos.y < 550. && pos.y > 182.)
+        {
+            finish = Some(*at);
+            break;
+        }
+    }
+    let finish = finish.expect("did not scroll to the hidden folder");
+    paint(&mut s, vec![Event::PointerMoved(finish)]);
+    paint(&mut s, pointer(finish, false));
+    assert_eq!(s.library.folder("linked:0"), "Group 13");
+    assert!(!s.library.collapsed("Group 13"));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn default_folder_drag_reorders_without_losing_the_session_or_draft() {
+    let (mut s, mut rx) = fixture();
+    s.draft().text = "keep this".into();
+    let ctx = Context::default();
+    let mut desktop = view::Desktop::new(&ctx);
+    let mut paint =
+        |s: &mut State, events| painted(&ctx, &mut desktop, s, vec2(1140., 800.), events);
+    let pos = |labels: &[(String, Pos2, bool)], title: &str| {
+        labels
+            .iter()
+            .find(|(t, p, _)| t == title && p.x < 280.)
+            .unwrap()
+            .1
+    };
+    paint(&mut s, vec![]);
+    let labels = paint(&mut s, vec![]);
+    assert!(pos(&labels, "Default").y < pos(&labels, "Nightwire").y);
+    let start = pos(&labels, "Nightwire");
+    let end = pos(&labels, "Studio lights") + vec2(0., 20.);
+    paint(&mut s, pointer(start, true));
+    paint(&mut s, vec![Event::PointerMoved(end)]);
+    paint(&mut s, vec![Event::PointerMoved(end)]);
+    paint(&mut s, pointer(end, false));
+    let after = paint(&mut s, vec![]);
+    assert!(pos(&after, "Studio lights").y < pos(&after, "Nightwire").y);
+    assert!(pos(&after, "Nightwire").y < pos(&after, "Render pipeline").y);
+    let start = pos(&after, "Render pipeline");
+    let end = pos(&after, "Orbital mechanics");
+    paint(&mut s, pointer(start, true));
+    paint(&mut s, vec![Event::PointerMoved(end)]);
+    paint(&mut s, pointer(end, false));
+    let after = paint(&mut s, vec![]);
+    assert!(pos(&after, "Render pipeline").y < pos(&after, "Orbital mechanics").y);
+    assert_eq!(s.target.1, "linked:0");
+    assert_eq!(s.draft().text, "keep this");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn dropping_on_new_folder_can_be_cancelled_then_created_in_one_edit() {
+    let (mut s, mut rx) = fixture();
+    let ctx = Context::default();
+    let mut desktop = view::Desktop::new(&ctx);
+    let mut paint =
+        |s: &mut State, events| painted(&ctx, &mut desktop, s, vec2(1140., 800.), events);
+    for cancel in [true, false] {
+        paint(&mut s, vec![]);
+        let start = point(&paint(&mut s, vec![]), "Studio lights");
+        paint(&mut s, pointer(start, true));
+        paint(&mut s, vec![Event::PointerMoved(start - vec2(0., 16.))]);
+        let end = point(&paint(&mut s, vec![]), "Drop in new folder");
+        paint(&mut s, vec![Event::PointerMoved(end)]);
+        paint(&mut s, pointer(end, false));
+        paint(&mut s, vec![]);
+        let editing = paint(&mut s, vec![Event::Text("Experiments".into())]);
+        assert!(editing.iter().any(|(t, _, _)| t == "Create and move"));
+        paint(
+            &mut s,
+            stroke(
+                if cancel { Key::Escape } else { Key::Enter },
+                Modifiers::NONE,
+            ),
+        );
+        paint(&mut s, vec![]);
+        assert_eq!(
+            s.library.folder("linked:2"),
+            if cancel { "" } else { "Experiments" }
+        );
+    }
+    assert_eq!(s.target.1, "linked:0");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn title_editor_can_create_a_folder_and_reset_the_original_name_without_a_sidebar() {
     let (mut s, mut rx) = fixture();
     let ctx = Context::default();
@@ -1037,7 +1163,7 @@ fn title_editor_can_create_a_folder_and_reset_the_original_name_without_a_sideba
     };
     s.draft().text = "no sends from this test".into();
     click(&mut s, "Nightwire");
-    click(&mut s, "Ungrouped");
+    click(&mut s, "Default");
     click(&mut s, "＋ New folder");
     let labels = paint(&mut s, vec![Event::Text("Design".into())]);
     assert!(labels.iter().any(|(t, _, _)| t == "Design"));

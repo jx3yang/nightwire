@@ -4,7 +4,7 @@ Use **Codex, Claude Code, and Koji** from a [native Windows chat client](docs/ma
 
 ![Nightwire desktop showing a sample conversation, a session tree, and model controls](docs/desktop.png)
 
-*Example conversation with illustrative numbers.* [Start the desktop client](docs/machines.md#try-it-locally) to continue a session, group chats in folders and [inspect tool calls and context summaries](docs/machines.md#read-the-activity-timeline). You can [update the window during a turn](docs/machines.md#update-the-client-while-agents-work).
+*Example conversation with illustrative numbers.* [Start the desktop client](docs/machines.md#try-it-locally) to continue a session. [Paste screenshots](docs/machines.md#send-and-view-images), drag chats into folders and [inspect tool calls and context summaries](docs/machines.md#read-the-activity-timeline). You can [update the window during a turn](docs/machines.md#update-the-client-while-agents-work).
 
 From Discord, start a task on your phone, steer it while it runs and open the result in the same thread. Each thread has its own session.
 

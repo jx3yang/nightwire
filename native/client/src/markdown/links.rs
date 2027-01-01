@@ -1,4 +1,4 @@
-//! Transcript content never loads remote images or starts local files.
+//! Transcript Markdown never contacts a remote URL or starts local files.
 //! Follow web links on click. Reveal files only on the owning PC.
 use super::*;
 use std::path::PathBuf;
@@ -13,6 +13,31 @@ enum Action {
     Browser(String),
     Reveal(PathBuf),
     Copy,
+}
+
+pub(super) fn picture(ui: &Ui, dest: &str) -> Option<crate::pictures::Source> {
+    if dest.starts_with("data:image/") {
+        return Some(crate::pictures::Source::Embedded(dest.into()));
+    }
+    let local = ui
+        .data(|d| d.get_temp::<bool>(Id::new("is this pc")))
+        .unwrap_or(false);
+    let resolved = if local && !dest.starts_with(['/', '\\']) && !dest.contains(':') {
+        crate::pictures::local_base(ui.ctx()).and_then(|base| base.join(dest).ok())
+    } else {
+        None
+    };
+    if let Action::Reveal(path) = action(resolved.as_ref().map_or(dest, Url::as_str), local)
+        && let Some(ext) = path.extension().and_then(|s| s.to_str())
+        && matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
+        )
+    {
+        Some(crate::pictures::Source::File(path))
+    } else {
+        None
+    }
 }
 
 fn action(dest: &str, local: bool) -> Action {

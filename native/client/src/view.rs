@@ -86,7 +86,7 @@ impl Desktop {
         }
     }
     fn shortcuts(&mut self, ctx: &Context, s: &mut State) {
-        if self.editor.open() {
+        if self.editor.open() || crate::pictures::viewing(ctx) {
             return;
         }
         if ctx.input_mut(|i| {
@@ -472,7 +472,17 @@ impl Desktop {
             });
         }
     }
+    pub fn accepts_images(&self, ctx: &Context) -> bool {
+        !self.closing
+            && !self.updates.replacing()
+            && !self.browsing
+            && !self.settings_open
+            && !self.editor.open()
+            && !crate::pictures::viewing(ctx)
+    }
     pub fn show(&mut self, ctx: &Context, s: &mut State) {
+        s.intake.collect(&mut s.drafts);
+        crate::pictures::scope(ctx, s);
         let done = self.updates.tick(
             ctx,
             s,
@@ -489,7 +499,10 @@ impl Desktop {
                     }
                 })
             },
-            self.closing || self.editor.open() || ctx.input(|i| i.viewport().close_requested()),
+            self.closing
+                || self.editor.open()
+                || s.drafts.values().any(|d| d.loading > 0)
+                || ctx.input(|i| i.viewport().close_requested()),
         );
         if done {
             ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -510,13 +523,20 @@ impl Desktop {
             && ctx.input(|i| i.viewport().close_requested())
             && s.drafts
                 .values()
-                .any(|d| d.writing || !d.text.trim().is_empty())
+                .any(|d| d.writing || d.has_content() || d.loading > 0)
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.closing = true;
         }
         if !self.closing && !self.updates.replacing() {
             self.shortcuts(ctx, s);
+            if self.accepts_images(ctx) {
+                let files = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
+                if !files.is_empty() {
+                    let paths = files.into_iter().filter_map(|f| f.path).collect();
+                    s.attach(ctx, crate::pictures::Input::Files(paths));
+                }
+            }
         }
         CentralPanel::default()
             .frame(Frame::NONE.fill(self.theme.bg).inner_margin(10))
@@ -596,6 +616,9 @@ impl Desktop {
         }
         if !self.closing && self.editor.show(ctx, s, &self.theme) {
             self.tree.show_lead();
+        }
+        if !self.closing {
+            crate::pictures::viewer(ctx, &self.theme);
         }
         if self.closing {
             let modal = Modal::new(Id::new("unsent")).show(ctx, |ui| {

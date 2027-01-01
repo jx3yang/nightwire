@@ -13,7 +13,10 @@ fn card(ui: &mut Ui, message: &Message, t: &Theme, raw: bool, quote: &mut Option
     } else {
         agent_color(&message.role)
     };
-    let small = user && message.text.len() < 260;
+    let small = user
+        && message.text.len() < 260
+        && message.uploads.is_empty()
+        && message.pictures.is_empty();
     let preferred = if small {
         ui.fonts_mut(|f| {
             message
@@ -52,7 +55,9 @@ fn card(ui: &mut Ui, message: &Message, t: &Theme, raw: bool, quote: &mut Option
     );
     inside.set_width(content.width());
     inside.spacing_mut().item_spacing.y = 6.;
-    if raw {
+    if message.text.is_empty() {
+        // An image-only message needs no empty text line.
+    } else if raw {
         inside.add(
             Label::new(RichText::new(&message.text).monospace().size(13.5))
                 .wrap()
@@ -67,6 +72,16 @@ fn card(ui: &mut Ui, message: &Message, t: &Theme, raw: bool, quote: &mut Option
     } else {
         inside.visuals_mut().hyperlink_color = t.accent;
         markdown::render(&mut inside, &message.text);
+    }
+    for source in &message.pictures {
+        crate::pictures::draw(&mut inside, source, "");
+    }
+    for image in &message.uploads {
+        crate::pictures::draw(
+            &mut inside,
+            &crate::pictures::Source::Upload(image.clone()),
+            "",
+        );
     }
     let bottom = inside.min_rect().bottom() + 14.;
     let rect = Rect::from_min_max(top, pos2(left + body, bottom));
@@ -208,7 +223,7 @@ impl Timeline {
             });
         }
         if !self.find
-            && s.drafts.get(&s.target).is_none_or(|d| d.text.is_empty())
+            && s.drafts.get(&s.target).is_none_or(|d| !d.has_content())
             && !Popup::is_any_open(ui.ctx())
         {
             let step = (ui.available_height() - 48.).max(60.);

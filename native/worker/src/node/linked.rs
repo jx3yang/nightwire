@@ -158,9 +158,20 @@ fn messages(rows: &[Value], owner: &str, bot: &str, agent: &str) -> Vec<Value> {
             continue;
         };
         let mut text = body.to_owned();
+        let mut pictures = vec![];
         if let Some(files) = row["attachments"].as_array() {
             for file in files {
                 if let Some(name) = file["filename"].as_str() {
+                    if file["content_type"]
+                        .as_str()
+                        .is_some_and(|s| s.starts_with("image/"))
+                        && let Some(url) = file["url"].as_str().filter(|s| {
+                            s.starts_with("https://cdn.discordapp.com/attachments/")
+                                || s.starts_with("https://media.discordapp.net/attachments/")
+                        })
+                    {
+                        pictures.push(json!({"discord":url}));
+                    }
                     if !text.is_empty() {
                         text.push('\n');
                     }
@@ -170,6 +181,9 @@ fn messages(rows: &[Value], owner: &str, bot: &str, agent: &str) -> Vec<Value> {
         }
         if !text.is_empty() {
             let mut item = json!({"role":role,"text":text});
+            if !pictures.is_empty() {
+                item["pictures"] = pictures.into();
+            }
             if author == owner {
                 // A bot can also quote an external user turn as "You".
                 item["from_owner"] = true.into();

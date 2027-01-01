@@ -71,9 +71,20 @@ fn turn(row: &rusqlite::Row<'_>, agent: &str) -> rusqlite::Result<Vec<Value>> {
         let text: String = row.get(i)?;
         let time: i64 = row.get(i + 2)?;
         if !text.is_empty() {
-            messages.push(
-                json!({"mid":format!("desktop:{seq}:{i}"),"role":label,"text":text,"unix":time}),
-            );
+            let mut message = json!({"mid":format!("desktop:{seq}:{i}"),"role":label,"unix":time});
+            if i == 1
+                && let Some((caption, files)) = pictures::unpack(&text)
+            {
+                message["text"] = caption.into();
+                message["pictures"] = files
+                    .iter()
+                    .map(|f| json!({"stored":f["nightwire_picture"]}))
+                    .collect::<Vec<_>>()
+                    .into();
+            } else {
+                message["text"] = text.into();
+            }
+            messages.push(message);
         }
     }
     Ok(messages)
@@ -107,14 +118,18 @@ pub(super) fn page(db: &Connection, id: &str, cwd: &str, before: Option<&str>) -
     }
     let messages: Vec<_> = turns.into_iter().rev().flatten().collect();
     let mut reply =
-        json!({"messages":messages,"before":next,"state":state,"owned":state=="Running"});
+        json!({"messages":messages,"before":next,"state":state,"owned":state=="Running","cwd":cwd});
     // Preserve the single-turn fields for already running older clients.
     if before.is_none() {
         let (prompt, answer): (String, String) =
             db.query_row("SELECT prompt,answer FROM sessions WHERE id=?", [id], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?;
-        reply["prompt"] = prompt.into();
+        reply["prompt"] = match pictures::unpack(&prompt) {
+            Some(("", _)) => "Image".into(),
+            Some((caption, _)) => caption.into(),
+            None => prompt.into(),
+        };
         reply["answer"] = answer.into();
     }
     Ok(reply)

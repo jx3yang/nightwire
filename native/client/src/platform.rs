@@ -168,6 +168,18 @@ impl ApplicationHandler<Wake> for App {
         if id != view.window.id() {
             return;
         }
+        if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && self.client.desktop.accepts_images(&self.ctx)
+            && crate::pictures::paste(
+                &self.ctx,
+                &mut self.client.state,
+                key,
+                view.input.egui_input().modifiers,
+            )
+        {
+            view.window.request_redraw();
+            return;
+        }
         let response = view.input.on_window_event(&view.window, &event);
         match event {
             WindowEvent::RedrawRequested => {

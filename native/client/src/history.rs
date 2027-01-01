@@ -47,6 +47,10 @@ impl Kind {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Message {
+    #[serde(default)]
+    pub uploads: Vec<crate::pictures::Upload>,
+    #[serde(skip)]
+    pub pictures: Vec<crate::pictures::Source>,
     #[serde(skip)]
     pub kind: Kind,
     pub key: String,
@@ -59,6 +63,8 @@ pub struct Message {
 impl Message {
     pub fn outgoing(text: String, key: &str, stamp: &str) -> Self {
         Self {
+            uploads: vec![],
+            pictures: vec![],
             kind: Kind::Chat,
             key: format!("sending:{key}"),
             role: "You".into(),
@@ -68,8 +74,8 @@ impl Message {
         }
     }
     fn parse(row: &Value, index: usize) -> Option<Self> {
-        let text = field(row, "text");
-        if text.is_empty() {
+        let (text, pictures) = crate::pictures::from_row(row);
+        if text.is_empty() && pictures.is_empty() {
             return None;
         }
         let key = row["mid"]
@@ -77,6 +83,8 @@ impl Message {
             .map(str::to_owned)
             .unwrap_or_else(|| format!("item-{index}"));
         Some(Self {
+            uploads: vec![],
+            pictures,
             key,
             kind: Kind::parse(row),
             role: field(row, "role").into(),
@@ -124,6 +132,7 @@ fn latest_action(v: &Value, page: &[Message]) -> Option<String> {
 
 #[derive(Default)]
 pub struct History {
+    pub workspace: Option<std::path::PathBuf>,
     pub messages: Vec<Message>,
     pub action: Option<String>,
     pub action_time: String,
@@ -203,9 +212,10 @@ impl History {
         previews.reverse();
         self.previews = previews;
     }
-    pub fn acknowledge(&mut self, text: &str, key: &str) {
-        self.messages
-            .push(Message::outgoing(text.into(), key, "Sent"));
+    pub fn acknowledge(&mut self, text: &str, key: &str, uploads: Vec<crate::pictures::Upload>) {
+        let mut msg = Message::outgoing(text.into(), key, "Sent");
+        msg.uploads = uploads;
+        self.messages.push(msg);
         self.jump = true;
         self.state = "Running".into();
         self.action = None;
@@ -214,6 +224,9 @@ impl History {
     }
     pub fn update(&mut self, v: &Value, agent: &str, older: bool) {
         self.error = false;
+        if let Some(cwd) = v["cwd"].as_str() {
+            self.workspace = Some(cwd.into());
+        }
         let mut page = if let Some(rows) = v["messages"].as_array() {
             rows.iter()
                 .enumerate()
@@ -290,6 +303,7 @@ impl History {
                 && new.role == old.role
                 && new.text == old.text
                 && new.kind == old.kind
+                && new.pictures == old.pictures
             {
                 new.height = old.height;
             }
@@ -300,9 +314,13 @@ impl History {
             .map_or(0, |n| n + 1);
         let pending = echo.filter(|m| {
             self.owned
-                && !page[first_new..]
-                    .iter()
-                    .any(|row| row.role == "You" && row.text.trim() == m.text.trim())
+                && !page[first_new..].iter().any(|row| {
+                    row.role == "You"
+                        && (row.text.trim() == m.text.trim()
+                            || (!m.uploads.is_empty()
+                                && row.pictures.len() == m.uploads.len()
+                                && row.text.starts_with(m.text.trim())))
+                })
         });
         self.messages.truncate(cut);
         self.messages.extend(page);

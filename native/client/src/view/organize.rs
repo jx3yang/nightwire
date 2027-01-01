@@ -38,6 +38,7 @@ fn name_field(
 #[derive(Default)]
 pub(super) struct Editor {
     target: Option<Target>,
+    moving: Option<String>,
     name: String,
     folder: String,
     create: bool,
@@ -81,6 +82,10 @@ impl Editor {
             ..Default::default()
         };
     }
+    pub fn folder_for(&mut self, id: String) {
+        self.folder(None);
+        self.moving = Some(id);
+    }
     fn action(&self, s: &State, remove: bool) -> Result<Edit<'_>, &'static str> {
         let name = self.name.trim();
         match self.target.as_ref().unwrap() {
@@ -104,6 +109,12 @@ impl Editor {
                     folder: (!child).then_some(&self.folder),
                 })
             }
+            Target::Folder(None) if self.moving.is_some() => Ok(Edit::Place {
+                id: self.moving.as_deref().unwrap(),
+                folder: name,
+                anchor: None,
+                create: true,
+            }),
             Target::Folder(Some(old)) if remove => Ok(Edit::Remove(old)),
             Target::Folder(old) => Ok(Edit::Folder {
                 old: old.as_deref(),
@@ -189,7 +200,7 @@ impl Editor {
                     if !child {
                         ui.add_space(4.);
                         ui.label(RichText::new("Folder").color(MUTED).size(13.));
-                        let mut choices = vec!["Ungrouped".to_owned()];
+                        let mut choices = vec![crate::library::DEFAULT.to_owned()];
                         choices.extend(s.library.folders.keys().cloned());
                         choices.push("＋ New folder".into());
                         let index = if self.create {
@@ -258,9 +269,23 @@ impl Editor {
                             .size(12.5)
                             .color(MUTED),
                     );
+                } else if let Some(id) = &self.moving
+                    && let Some(row) = s.sessions.iter().find(|r| r["id"] == *id)
+                {
+                    ui.add(
+                        Label::new(
+                            RichText::new(format!(
+                                "Move “{}” into this folder",
+                                s.library.title(row)
+                            ))
+                            .size(13.)
+                            .color(MUTED),
+                        )
+                        .truncate(),
+                    );
                 } else if matches!(target, Target::Folder(Some(_))) {
                     ui.label(
-                        RichText::new("Removing the folder moves its sessions to Ungrouped.")
+                        RichText::new("Removing the folder moves its sessions to Default.")
                             .size(12.5)
                             .color(MUTED),
                     );
@@ -285,7 +310,9 @@ impl Editor {
                             .add_sized(
                                 [86., 32.],
                                 Button::new(
-                                    RichText::new(if matches!(target, Target::Folder(None)) {
+                                    RichText::new(if self.moving.is_some() {
+                                        "Create and move"
+                                    } else if matches!(target, Target::Folder(None)) {
                                         "Create"
                                     } else {
                                         "Save"

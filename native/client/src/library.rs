@@ -4,7 +4,7 @@ use super::{State, Value, config, field};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -16,6 +16,10 @@ pub struct Library {
     pub folders: BTreeMap<String, bool>,
     titles: BTreeMap<String, String>,
     members: BTreeMap<String, String>,
+    #[serde(default)]
+    order: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub default_folded: bool,
     #[serde(skip)]
     path: Option<PathBuf>,
     #[serde(skip)]
@@ -34,6 +38,18 @@ pub enum Edit<'a> {
     },
     Remove(&'a str),
     Toggle(&'a str),
+    Place {
+        id: &'a str,
+        folder: &'a str,
+        // An empty anchor drops at the top of a folder.
+        anchor: Option<(&'a str, bool)>,
+        create: bool,
+    },
+}
+
+pub const DEFAULT: &str = "Default";
+pub fn folder_label(name: &str) -> &str {
+    if name.is_empty() { DEFAULT } else { name }
 }
 
 fn key(id: &str) -> &str {
@@ -67,7 +83,31 @@ impl Library {
         if !path.try_exists()? {
             return Ok(Self::default());
         }
-        Ok(serde_json::from_slice(&config::unseal(fs::read(path)?)?)?)
+        let mut book: Self = serde_json::from_slice(&config::unseal(fs::read(path)?)?)?;
+        // Previously any name was allowed. Preserve the old custom folder as
+        // a separate group if its name collides with the new built-in one.
+        if let Some(old) = book
+            .folders
+            .keys()
+            .find(|n| n.eq_ignore_ascii_case(DEFAULT))
+            .cloned()
+        {
+            let mut name = "Default (saved)".to_owned();
+            let mut i = 2;
+            while book.folders.keys().any(|f| f.eq_ignore_ascii_case(&name)) {
+                name = format!("Default (saved {i})");
+                i += 1;
+            }
+            book.apply(
+                Edit::Folder {
+                    old: Some(&old),
+                    name: &name,
+                },
+                &[],
+            )
+            .map_err(anyhow::Error::msg)?;
+        }
+        Ok(book)
     }
     pub fn title<'a>(&'a self, row: &'a Value) -> &'a str {
         self.titles
@@ -77,14 +117,111 @@ impl Library {
     pub fn folder(&self, id: &str) -> &str {
         self.members.get(key(id)).map_or("", String::as_str)
     }
-    fn apply(&mut self, edit: Edit<'_>) -> Result<(), &'static str> {
+    pub fn collapsed(&self, folder: &str) -> bool {
+        if folder.is_empty() {
+            self.default_folded
+        } else {
+            self.folders.get(folder) == Some(&true)
+        }
+    }
+    pub fn sort(&self, indices: &mut [usize], sessions: &[Value]) {
+        if self.order.is_empty() {
+            return;
+        }
+        let ranks: HashMap<_, _> = self
+            .order
+            .values()
+            .flat_map(|ids| ids.iter().enumerate().map(|(i, id)| (id.as_str(), i + 1)))
+            .collect();
+        // Keep newly discovered chats in host order above the arranged chats.
+        indices.sort_by_key(|&i| {
+            ranks
+                .get(key(field(&sessions[i], "id")))
+                .copied()
+                .unwrap_or(0)
+        });
+    }
+    fn assign(&mut self, id: &str, name: &str) {
+        let id = key(id);
+        if self.folder(id) != name {
+            if let Some(list) = self
+                .order
+                .get_mut(self.members.get(id).map_or("", String::as_str))
+            {
+                list.retain(|s| s != id);
+            }
+            if name.is_empty() {
+                self.members.remove(id);
+            } else {
+                self.members.insert(id.into(), name.into());
+            }
+        }
+        if name.is_empty() {
+            self.default_folded = false;
+        } else {
+            self.folders.insert(name.into(), false);
+        }
+    }
+    fn apply(&mut self, edit: Edit<'_>, sessions: &[Value]) -> Result<(), &'static str> {
         match edit {
+            Edit::Place {
+                id,
+                folder,
+                anchor,
+                create,
+            } => {
+                let folder = folder.trim();
+                if create {
+                    self.apply(
+                        Edit::Folder {
+                            old: None,
+                            name: folder,
+                        },
+                        sessions,
+                    )?;
+                } else if !folder.is_empty() && !self.folders.contains_key(folder) {
+                    return Err("That folder has changed.");
+                }
+                let mut roots: Vec<_> = sessions
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, row)| {
+                        let other = field(row, "id");
+                        (row["parent"].is_null()
+                            && !other.starts_with("new:")
+                            && other != id
+                            && self.folder(other) == folder)
+                            .then_some(i)
+                    })
+                    .collect();
+                self.sort(&mut roots, sessions);
+                let mut order: Vec<_> = roots
+                    .into_iter()
+                    .map(|i| key(field(&sessions[i], "id")).to_owned())
+                    .collect();
+                let index = match anchor {
+                    Some((other, after)) => {
+                        order
+                            .iter()
+                            .position(|s| s == key(other))
+                            .ok_or("The list changed. Try dropping again.")?
+                            + usize::from(after)
+                    }
+                    None => 0,
+                };
+                self.assign(id, folder);
+                order.insert(index, key(id).into());
+                self.order.insert(folder.into(), order);
+            }
             Edit::Session { id, title, folder } => {
                 if id.is_empty() || id.starts_with("new:") {
                     return Err("Select a saved session.");
                 }
                 let id = key(id);
                 let title = title.trim();
+                if folder.is_some_and(|f| f.trim().eq_ignore_ascii_case(DEFAULT)) {
+                    return Err("Default already exists. Select it in the folder list.");
+                }
                 if title.is_empty() {
                     self.titles.remove(id);
                 } else if valid(title) {
@@ -95,7 +232,7 @@ impl Library {
                 if let Some(name) = folder {
                     let name = name.trim();
                     if name.is_empty() {
-                        self.members.remove(id);
+                        self.assign(id, "");
                     } else {
                         if !valid(name) {
                             return Err("Use a single line for the folder name.");
@@ -105,8 +242,7 @@ impl Library {
                             .keys()
                             .find(|f| f.eq_ignore_ascii_case(name))
                             .map_or_else(|| name.to_owned(), Clone::clone);
-                        self.folders.insert(name.clone(), false);
-                        self.members.insert(id.into(), name);
+                        self.assign(id, &name);
                     }
                 }
             }
@@ -114,6 +250,9 @@ impl Library {
                 let name = name.trim();
                 if !valid(name) {
                     return Err("Enter a folder name.");
+                }
+                if name.eq_ignore_ascii_case(DEFAULT) {
+                    return Err("Default is the built-in folder. Choose another name.");
                 }
                 if self
                     .folders
@@ -125,6 +264,9 @@ impl Library {
                 let mut folded = false;
                 if let Some(old) = old {
                     folded = self.folders.remove(old).ok_or("That folder has changed.")?;
+                    if let Some(order) = self.order.remove(old) {
+                        self.order.insert(name.into(), order);
+                    }
                     for entry in self.members.values_mut().filter(|f| *f == old) {
                         *entry = name.into();
                     }
@@ -134,7 +276,12 @@ impl Library {
             Edit::Remove(name) => {
                 self.folders.remove(name);
                 self.members.retain(|_, f| f != name);
+                if let Some(order) = self.order.remove(name) {
+                    self.order.entry("".into()).or_default().extend(order);
+                }
+                self.default_folded = false;
             }
+            Edit::Toggle("") => self.default_folded = !self.default_folded,
             Edit::Toggle(name) => {
                 let collapsed = self
                     .folders
@@ -145,12 +292,16 @@ impl Library {
         }
         Ok(())
     }
+    #[cfg(test)]
     fn edit(&mut self, edit: Edit<'_>) -> Result<(), &'static str> {
+        self.update(edit, &[])
+    }
+    fn update(&mut self, edit: Edit<'_>, sessions: &[Value]) -> Result<(), &'static str> {
         let Some(path) = &self.path else {
             if self.unreadable {
                 return Err("The local library is unavailable.");
             }
-            return self.apply(edit);
+            return self.apply(edit, sessions);
         };
         let parent = path.parent().ok_or("Missing data folder.")?;
         let error = "Couldn’t save the session library. Try again.";
@@ -164,7 +315,7 @@ impl Library {
         lock.try_lock().map_err(|_| error)?;
         let mut next = Self::read(path)
             .map_err(|_| "Couldn’t read the library. The file was left untouched.")?;
-        next.apply(edit)?;
+        next.apply(edit, sessions)?;
         let bytes =
             config::seal(serde_json::to_vec(&next).map_err(|_| error)?).map_err(|_| error)?;
         let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|_| error)?;
@@ -179,15 +330,24 @@ impl Library {
 
 impl State {
     pub fn organize(&mut self, edit: Edit<'_>) -> Result<(), &'static str> {
-        if let Edit::Session { id, folder, .. } = &edit {
-            let Some(row) = self.sessions.iter().find(|v| v["id"] == *id) else {
+        let target = match &edit {
+            Edit::Session { id, folder, .. } => Some((*id, folder.is_some())),
+            Edit::Place { id, .. } => Some((*id, true)),
+            _ => None,
+        };
+        if let Some((id, moving)) = target {
+            let Some(row) = self
+                .sessions
+                .iter()
+                .find(|v| v["id"] == id && !id.starts_with("new:"))
+            else {
                 return Err("That session is no longer listed.");
             };
-            if folder.is_some() && !row["parent"].is_null() {
+            if moving && !row["parent"].is_null() {
                 return Err("Move the lead session to move its entire branch.");
             }
         }
-        self.library.edit(edit)?;
+        self.library.update(edit, &self.sessions)?;
         self.list_version += 1;
         Ok(())
     }
@@ -196,6 +356,40 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn placing_sessions_persists_anchors_and_preserves_older_default_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("test");
+        let old = serde_json::json!({"titles":{"b":"Beta"},"members":{"b":"Default"},"folders":{"Default":true}});
+        fs::write(
+            &path,
+            config::seal(serde_json::to_vec(&old).unwrap()).unwrap(),
+        )
+        .unwrap();
+        let mut book = Library::open(path.clone());
+        assert_eq!(book.folder("b"), "Default (saved)");
+        assert!(book.collapsed("Default (saved)"));
+        let items = ["linked:a", "linked:b", "linked:c"].map(|id| serde_json::json!({"id":id}));
+        book.update(
+            Edit::Place {
+                id: "linked:b",
+                folder: "",
+                anchor: Some(("linked:c", true)),
+                create: false,
+            },
+            &items,
+        )
+        .unwrap();
+        book.edit(Edit::Toggle("")).unwrap();
+        let book = Library::open(path);
+        let mut roots = [1, 2, 0];
+        book.sort(&mut roots, &items);
+        assert_eq!(roots, [0, 2, 1]);
+        assert!(book.collapsed(""));
+        assert!(book.folder("b").is_empty());
+        assert_eq!(book.title(&items[1]), "Beta");
+    }
+
     #[test]
     fn labels_survive_restart_reordering_and_folder_removal_without_touching_the_host() {
         let tmp = tempfile::tempdir().unwrap();

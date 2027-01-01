@@ -175,10 +175,27 @@ pub(crate) async fn handle(app: Arc<App>, request: Value) -> Result<Value> {
         app.api.check(s, &s.parent).await?;
         let mut response = tokio::task::spawn_blocking(move || list(&app)).await??;
         response["catalog"] = profiles.menu.clone();
+        response["pictures"] = 1.into();
         return Ok(response);
     }
-    ensure!(matches!(op, "read" | "send" | "stop"));
+    ensure!(matches!(
+        op,
+        "read" | "send" | "send_images" | "picture" | "stop"
+    ));
     let id = field(&request, "id")?;
+    if op == "picture" {
+        let tid = if let Some(child) = id.strip_prefix("child:") {
+            child.split_once(':').context("Invalid child")?.0
+        } else {
+            id
+        };
+        scoped(s, tid)?;
+        app.api.check(s, tid).await?;
+        return tokio::task::spawn_blocking(move || {
+            node::lineage::picture(Some(&app.store), None, &request)
+        })
+        .await?;
+    }
     if let Some(child) = id.strip_prefix("child:") {
         ensure!(op == "read");
         let tid = child.split_once(':').context("Invalid child")?.0;
@@ -240,6 +257,22 @@ pub(crate) async fn handle(app: Arc<App>, request: Value) -> Result<Value> {
         page["state"] = state(&app, id, saved).into();
         return Ok(page);
     }
+    let owned_id = id.to_owned();
+    let id = owned_id.as_str();
+    let (received, uploads) = if op == "send_images" {
+        request_key(field(&request, "request_id")?)?;
+        let mut body = request;
+        let (body, dir) = tokio::task::spawn_blocking(move || {
+            let dir = uploads::desktop(&mut body)?;
+            Ok::<_, anyhow::Error>((body, dir))
+        })
+        .await??;
+        (body, Some(dir))
+    } else {
+        (request, None)
+    };
+    let request = &received;
+    let op = field(request, "op")?;
     let profiles = commands::catalog::profiles().await;
     let _guard = app.recovery.lock(id).await;
     scoped(s, id)?;
@@ -255,16 +288,33 @@ pub(crate) async fn handle(app: Arc<App>, request: Value) -> Result<Value> {
     let _launch = app.launches.try_read()?;
     ensure!(!app.draining.load(Ordering::Acquire));
     if op == "stop" {
-        if !claim(s, &request, &profiles)? {
+        if !claim(s, request, &profiles)? {
             return Ok(json!({"status":"duplicate"}));
         }
         let sent = admin::request_stop(&app, id, None)?;
         return Ok(json!({"status": if sent {"stop requested"} else {"queue cleared"}}));
     }
-    let text = field(&request, "prompt")?;
+    let text = field(request, "prompt")?;
     ensure!(!text.trim().is_empty() && !text.contains('\0'));
-    if !claim(s, &request, &profiles)? {
+    if uploads.is_some() {
+        let live = app.live.lock().unwrap().contains_key(id);
+        let agent = s.agent(id)?;
+        if (live && agent == "koji") || (!live && s.pending(id)? > 0) {
+            return Ok(json!({"status":"busy"}));
+        }
+        if !live
+            && let Some(sid) = s.turn(id, text.to_owned())?.request.session
+            && app.session_busy(&agent, &sid)
+        {
+            return Ok(json!({"status":"busy"}));
+        }
+    }
+    if !claim(s, request, &profiles)? {
         return Ok(json!({"status":"duplicate"}));
+    }
+    if let Some(dir) = uploads {
+        app.submit(id.to_owned(), text.to_owned(), Some(dir))?;
+        return Ok(json!({"status":"accepted"}));
     }
     send(&app, id, text)
 }
@@ -272,6 +322,30 @@ pub(crate) async fn handle(app: Arc<App>, request: Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn machine_preserves_image_only_steers_and_never_replays_them() -> Result<()> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let (dir, store) = crate::tests::fixture();
+        store.bind_agent("codex", "100", dir.path(), None, ("read", true), None)?;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let app = Arc::new(crate::tests::test_app(store, dir.path(), "100", tx));
+        let bytes = b"\x89PNG\r\n\x1a\npixels";
+        let body = json!({"op":"send_images","id":"100","request_id":"a".repeat(32),"prompt":"","images":[{"name":"photo.png","data":STANDARD.encode(bytes)}]});
+        assert_eq!(
+            handle(app.clone(), body.clone()).await?["status"],
+            "accepted"
+        );
+        assert_eq!(handle(app.clone(), body).await?["status"], "duplicate");
+        let Command::Images(prompt, paths, None) = rx.try_recv()? else {
+            panic!("expected image steer")
+        };
+        assert!(prompt.contains("photo.png"));
+        assert_eq!(paths.len(), 1);
+        assert_eq!(std::fs::read(&paths[0])?, bytes);
+        assert!(rx.try_recv().is_err());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn machine_limits_scope_and_claims_a_followup_once() -> Result<()> {
         let (dir, s) = crate::tests::fixture();

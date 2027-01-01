@@ -86,6 +86,9 @@ fn render_synthetic_conversations() {
     let path = std::path::PathBuf::from(path);
     for (name, size, dpi) in [
         ("chat", vec2(1170., 800.), 1.),
+        ("images", vec2(1140., 866.), 1.),
+        ("images-narrow", vec2(420., 555.), 1.5),
+        ("images-zoom", vec2(1050., 760.), 1.),
         ("activity", vec2(1140., 800.), 1.),
         ("activity-open", vec2(1140., 800.), 1.),
         ("organize", vec2(950., 740.), 1.),
@@ -118,6 +121,9 @@ fn render_synthetic_conversations() {
             theme.choose(&ctx, glass::Palette::MidnightBlue);
         }
         let mut ui = view::Desktop::with_theme(&ctx, theme);
+        if name.starts_with("images") {
+            pictures::image_fixture(&mut s);
+        }
         if matches!(
             name,
             "activity" | "activity-open" | "organize" | "persistent"
@@ -176,12 +182,13 @@ fn render_synthetic_conversations() {
             s.history.owned = true;
         }
         let click = match name {
+            "images-zoom" => Some(pos2(370., 568.)),
             "source" => Some(pos2(915., 44.)),
             "activity-open" => Some(pos2(450., 277.)),
             "shortcuts" => Some(pos2(260., 559.)),
             "browse" => Some(pos2(35., 43.)),
             "picker" => Some(pos2(380., 683.)),
-            "chat" | "blue" | "child" => Some(pos2(243., 177.)),
+            "chat" | "blue" | "child" => Some(pos2(243., 232.)),
             _ => None,
         };
         snapshot(

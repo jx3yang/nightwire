@@ -111,6 +111,35 @@ fn upload_dir() -> Result<TempDir> {
     }
     Ok(builder.tempdir()?)
 }
+pub(crate) fn desktop(request: &mut Value) -> Result<TempDir> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let files = request["images"].take();
+    let files = files
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .context("Images required")?;
+    let dir = upload_dir()?;
+    let mut names = vec![];
+    for (index, entry) in files.iter().enumerate() {
+        let bytes = STANDARD.decode(entry["data"].as_str().context("Missing image")?)?;
+        let ext = nightwire_mesh::pictures::extension(&bytes)?;
+        std::fs::write(dir.path().join(format!("{index:08}.{ext}")), bytes)?;
+        let name = entry["name"]
+            .as_str()
+            .filter(|s| s.len() <= 255 && !s.chars().any(char::is_control))
+            .unwrap_or("Image");
+        names.push(name.to_owned());
+    }
+    let mut prompt = request["prompt"]
+        .as_str()
+        .context("Missing prompt")?
+        .trim_end()
+        .to_owned();
+    prepare(&dir, &names, &mut prompt)?;
+    request["prompt"] = prompt.into();
+    request["op"] = "send".into();
+    Ok(dir)
+}
 pub fn image(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|s| s.to_str()),

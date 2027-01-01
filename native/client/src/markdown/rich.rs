@@ -32,7 +32,7 @@ fn parsed(ctx: &Context, source: &str) -> Events {
 
 // Translate bracket math outside literal regions before CommonMark unescapes it.
 fn normalize(source: &str) -> Cow<'_, str> {
-    if !source.contains(r"\[") && !source.contains(r"\(") {
+    if !source.contains(r"\[") && !source.contains(r"\(") && !source.contains("](") {
         return Cow::Borrowed(source);
     }
     let mut output = String::new();
@@ -49,13 +49,52 @@ fn normalize(source: &str) -> Cow<'_, str> {
                     | Event::InlineHtml(_)
             )
         {
-            delimiters(&source[from..range.start], &mut output);
+            normal_text(&source[from..range.start], &mut output);
             output.push_str(&source[range.clone()]);
             from = range.end;
         }
     }
-    delimiters(&source[from..], &mut output);
+    normal_text(&source[from..], &mut output);
     Cow::Owned(output)
+}
+// Providers sometimes send unescaped spaces or Windows separators. Normalize
+// only drive paths and file URLs, outside of literal code and math.
+fn normal_text(mut s: &str, out: &mut String) {
+    while let Some((prefix, tail)) = s.split_once("](") {
+        delimiters(prefix, out);
+        out.push_str("](");
+        s = tail;
+        if !matches!(
+            tail.as_bytes(),
+            [b'a'..=b'z' | b'A'..=b'Z', b':', b'/' | b'\\', ..]
+        ) && !tail.starts_with("file:///")
+            && !tail.starts_with("./")
+            && !tail.starts_with(".\\")
+        {
+            continue;
+        }
+        let mut depth = 0;
+        let end = tail
+            .char_indices()
+            .take_while(|(_, c)| !matches!(c, '\r' | '\n'))
+            .find_map(|(i, c)| {
+                match c {
+                    '(' => depth += 1,
+                    ')' if depth == 0 => return Some(i),
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                None
+            });
+        if let Some(end) = end {
+            let path = &tail[..end];
+            if !path.contains(['"', '<', '>']) {
+                out.push_str(&path.replace('\\', "/").replace(' ', "%20"));
+                s = &tail[end..];
+            }
+        }
+    }
+    delimiters(s, out)
 }
 fn delimiters(mut s: &str, out: &mut String) {
     while let Some(i) = s.find('\\') {
@@ -289,7 +328,8 @@ pub(super) fn show(ui: &mut Ui, source: &str, accent: Color32) {
     let mut table = Table::default();
     let mut fence = None;
     let mut literal = String::new();
-    for event in events.iter() {
+    let mut events = events.iter();
+    while let Some(event) = events.next() {
         match event {
             Start(Tag::Strong) => style.strong += 1,
             End(TagEnd::Strong) => style.strong -= 1,
@@ -297,6 +337,33 @@ pub(super) fn show(ui: &mut Ui, source: &str, accent: Color32) {
             End(TagEnd::Emphasis) => style.italic -= 1,
             Start(Tag::Strikethrough) => style.strike += 1,
             End(TagEnd::Strikethrough) => style.strike -= 1,
+            Start(Tag::Image { dest_url, .. }) if style.link == 0 && table.align.is_empty() => {
+                let mut alt = String::new();
+                let mut depth = 1;
+                for next in events.by_ref() {
+                    match next {
+                        Start(Tag::Image { .. }) => depth += 1,
+                        End(TagEnd::Image) => {
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                        }
+                        Text(chunk) | Code(chunk) => alt.push_str(chunk),
+                        _ => {}
+                    }
+                }
+                flush(ui, &mut run);
+                if let Some(source) = links::picture(ui, dest_url) {
+                    crate::pictures::draw(ui, &source, &alt);
+                } else {
+                    links::draw(
+                        ui,
+                        if alt.is_empty() { "Open image" } else { &alt },
+                        dest_url,
+                    );
+                }
+            }
             Start(Tag::Link { dest_url, .. }) | Start(Tag::Image { dest_url, .. }) => {
                 if style.link == 0 {
                     target = Some((std::mem::take(&mut run.job), dest_url.to_string()));
@@ -311,10 +378,18 @@ pub(super) fn show(ui: &mut Ui, source: &str, accent: Color32) {
                 if style.link == 0
                     && let Some((before, dest)) = target.take()
                 {
-                    run.parts.push((
-                        before,
-                        Inline::Link(std::mem::take(&mut run.job).text, dest),
-                    ));
+                    let photo = if table.align.is_empty() {
+                        links::picture(ui, &dest)
+                    } else {
+                        None
+                    };
+                    let caption = std::mem::take(&mut run.job).text;
+                    run.parts
+                        .push((before, Inline::Link(caption.clone(), dest)));
+                    if let Some(source) = photo {
+                        flush(ui, &mut run);
+                        crate::pictures::draw(ui, &source, &caption);
+                    }
                 }
             }
             Start(Tag::Heading { level, .. }) => {

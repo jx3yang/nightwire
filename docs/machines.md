@@ -49,11 +49,14 @@ Claude records some mid-turn follow-ups in its input queue before writing the te
 | --- | --- |
 | Start a conversation | **New session** or Ctrl+N |
 | Send or insert a line break | Enter or Shift+Enter |
+| Add a screenshot or copied image files | Ctrl+V or Shift+Insert |
+| Open a picture, zoom or close it | Click the thumbnail, click the picture, then Esc |
 | Delete the previous word | Ctrl+Backspace |
 | Find a session | Ctrl+K, type a name, press Enter |
 | Rename or move a session | Click the chat title, press F2, or right-click the session |
 | Create a folder | Folder-plus beside **Sessions** |
-| Move a whole branch | Drag the lead onto a folder heading |
+| Reorder or move a whole branch | Drag the lead to the insertion line or a folder heading |
+| Move into a new folder | Drag the lead to **Drop in new folder**, then name it |
 | Cycle through visible sessions | Ctrl+Tab or Ctrl+Shift+Tab |
 | Read a subagent | Click the count beside the lead, then the branch |
 | Reply from a nested subagent | **Reply through** or Alt+Left returns to the lead |
@@ -66,15 +69,27 @@ Claude records some mid-turn follow-ups in its input queue before writing the te
 | Reopen with the latest tested desktop build | Ctrl+Shift+R |
 | Refresh | F5 |
 
-Click a folder to collapse it. Use the folder’s **…** menu to rename or remove it. Removing a folder returns its sessions to **Ungrouped**. Changing a desktop name leaves the Discord thread, agent session, working directory and permissions intact. **Use original name** clears a nickname. Search also matches original names and folders.
+**Default** holds every session without a custom folder. Drag a lead above or below another session to place it there, including across folders. Its subagents follow it. Hold near the top or bottom edge of the list to scroll. Drop on a folder heading to move into it, even if it’s collapsed. The **Drop in new folder** target appears above the list during a drag. Cancel the naming dialog to leave the session in place.
 
-Nightwire saves labels and folders on the PC running the client, separately for each host address. Windows protects them for the current user.
+Click a folder to collapse it. Use a custom folder’s **…** menu to rename or remove it. Removing a folder returns its sessions to **Default**. **Use original name** clears a nickname. Search also matches original names and folders. Nightwire saves labels, order and folders on this PC separately for each host address. Windows protects them for the current user. Organizing a chat leaves the Discord thread, agent session, working directory and permissions intact.
 
 Snap the window beside your work to give the conversation the full width. In a narrow window, Ctrl+B switches between the session list and the chat. On a wider screen, drag the divider to resize the sidebar.
 
 You can start typing your next message as soon as you send. If delivery fails, Nightwire restores the original above anything you’ve typed since. Switching chats preserves unfinished drafts and their model and effort selections in memory. The sidebar marks chats with unsent text. Closing the window discards drafts after confirmation.
 
-The client renders Markdown, tables, code and LaTeX locally. Use the message actions to quote a message or copy the source. Web links open on click. A linked absolute Windows path on **This PC** reveals the file in Explorer. For another machine the link copies the target. The client never automatically fetches images from messages.
+The client renders Markdown, tables, code and LaTeX locally. Use the message actions to quote a message or copy the source. Web links open on click. A linked absolute Windows path on **This PC** reveals the file in Explorer. For another machine the link copies the target.
+
+## Send and view images
+
+Paste a screenshot with **Ctrl+V**, copy one or more pictures in Explorer and paste them, or drag image files into the open chat. Review the thumbnails above your draft. **×** removes one. Press **Enter** to send with or without a caption. The pictures stay with that draft if you change chats. A failed send restores them.
+
+![Example with a chart in the conversation and three draft images](desktop-images.png)
+
+Click a picture to open it. Click again to zoom, then scroll to inspect details. Press **Esc** to return to the chat. The client previews PNG, JPEG, WebP, GIF and BMP. It shows a still frame for animated files and converts clipboard pixels and BMP to PNG. A send fits just under 48 MiB of images before encoding. Split larger selections into separate messages.
+
+On **This PC**, inline previews can come from the session archive or a linked local image. With the session’s working directory available, relative links such as `./renders/test.png` work too. Codex-generated images appear when the completed result is in the archive. An older screenshot can still display after a temporary upload disappears if the provider kept the pixels. For Discord history, the client can retrieve the original attachment from Discord while its link works. Ordinary web links stay click-to-open.
+
+The current host accepts images directly. When an older standalone host is running on **This PC**, Nightwire sends local file paths so the agent can open them. A paired PC needs an image-capable host. Standalone sends keep one copy of each distinct original under `%LOCALAPPDATA%\Nightwire\mesh\pictures` on the owning PC for future viewing. These are ordinary image files. Removing them can break references in older chats.
 
 The default **Black glass** theme pairs charcoal panels with muted blue-gray accents. Choose **Midnight blue** in settings for a deeper navy tint. Nightwire saves your choice in `%LOCALAPPDATA%\Nightwire\desktop-theme.txt`. If Reality Marble is installed, the client reads its glass finish and opacity. The color choice belongs to Nightwire.
 

@@ -13,6 +13,7 @@ use std::{
 mod activity;
 pub mod compatible;
 pub mod history;
+pub mod pictures;
 pub mod record;
 
 fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
@@ -39,6 +40,7 @@ impl View {
     }
 }
 
+#[derive(Clone)]
 struct Child {
     parent: String,
     sid: String,
@@ -241,9 +243,9 @@ fn indexed_path(lead: &Lead) -> Option<PathBuf> {
         .then_some(path)
 }
 
-pub fn lead_page(lead: Lead, before: Option<&str>, timeline: bool) -> Result<Value> {
+fn lead_file(lead: &Lead) -> Result<File> {
     ensure!(history::valid(&lead.sid) && matches!(lead.agent.as_str(), "codex" | "claude"));
-    let path = indexed_path(&lead)
+    let path = indexed_path(lead)
         .or_else(|| {
             record::resolve(
                 &lead.agent,
@@ -253,7 +255,19 @@ pub fn lead_page(lead: Lead, before: Option<&str>, timeline: bool) -> Result<Val
             )
         })
         .context("Unknown session")?;
-    let mut file = File::open(path)?;
+    Ok(File::open(path)?)
+}
+
+pub fn lead_page(lead: Lead, before: Option<&str>, timeline: bool) -> Result<Value> {
+    let mut result = read_lead(&lead, before, timeline)?;
+    if timeline {
+        result["cwd"] = lead.cwd.to_str().into();
+    }
+    Ok(result)
+}
+
+fn read_lead(lead: &Lead, before: Option<&str>, timeline: bool) -> Result<Value> {
+    let mut file = lead_file(lead)?;
     let size = file.metadata()?.len();
     if lead.agent == "codex" && before.is_none_or(|c| c.starts_with("item:")) {
         let result = projected(&lead.sid, 0, size, before, View::lead(timeline));
@@ -283,7 +297,7 @@ fn line_cursor(before: Option<&str>, size: u64) -> Result<u64> {
     })
 }
 
-pub fn child_page(lead: Lead, sid: &str, before: Option<&str>, timeline: bool) -> Result<Value> {
+fn child_file(lead: &Lead, sid: &str) -> Result<(File, Child)> {
     ensure!(history::valid(&lead.sid) && matches!(lead.agent.as_str(), "codex" | "claude"));
     let children = if lead.agent == "codex" {
         codex_index()?
@@ -302,9 +316,21 @@ pub fn child_page(lead: Lead, sid: &str, before: Option<&str>, timeline: bool) -
                 .skip(1)
                 .all(|p| history::regular(p, true))
     );
-    let mut file = File::open(&child.path)?;
+    let file = File::open(&child.path)?;
+    Ok((file, child.clone()))
+}
+pub fn child_page(lead: Lead, sid: &str, before: Option<&str>, timeline: bool) -> Result<Value> {
+    let mut result = read_child(&lead, sid, before, timeline)?;
+    if timeline {
+        result["cwd"] = lead.cwd.to_str().into();
+    }
+    Ok(result)
+}
+
+fn read_child(lead: &Lead, sid: &str, before: Option<&str>, timeline: bool) -> Result<Value> {
+    let (mut file, child) = child_file(lead, sid)?;
     let (first, session, side) = if lead.agent == "codex" {
-        let (header, inherited) = codex_header(&mut file, child)?;
+        let (header, inherited) = codex_header(&mut file, &child)?;
         if before.is_none_or(|v| v.starts_with("item:")) {
             let result = projected(
                 &child.sid,
@@ -406,9 +432,13 @@ fn items(
         None => i64::MAX as u64,
     };
     let lead = view.lead;
-    let mut query=db.prepare("SELECT rollout_ordinal,created_at_ms,item_json FROM thread_items
+    // Project only the status of generated images. Their base64 result can
+    // span several MiB and is read from the matching rollout only on demand.
+    let mut query=db.prepare("SELECT rollout_ordinal,created_at_ms,
+        CASE WHEN item_type='imageGeneration' THEN json_object('type',item_type,'status',json_extract(item_json,'$.status'))
+        ELSE item_json END FROM thread_items
         WHERE thread_id=? AND rollout_ordinal>? AND rollout_ordinal<? AND (item_type IN ('agentMessage','userMessage')
-            OR (? AND item_type IN ('commandExecution','fileChange','webSearch','imageView','subAgentActivity',
+            OR (? AND item_type IN ('commandExecution','fileChange','webSearch','imageView','imageGeneration','subAgentActivity',
                     'collabAgentToolCall','mcpToolCall','dynamicToolCall','contextCompaction')))
         ORDER BY rollout_ordinal DESC")?;
     let mut rows = query.query(params![sid, inherited, end, view.timeline])?;
@@ -422,6 +452,11 @@ fn items(
         let item: Value = serde_json::from_str(row.get_ref(2)?.as_str()?)?;
         let mid = format!("item:{ord}");
         let mut message = if view.timeline
+            && item["type"] == "imageGeneration"
+            && item["status"] == "completed"
+        {
+            pictures::generated_row()
+        } else if view.timeline
             && let Some(row) = activity::codex(&item)
         {
             row
@@ -441,11 +476,15 @@ fn items(
                 }
                 _ => continue,
             };
-            if text.trim().is_empty() {
+            let mut row = json!({"role":role,"text":bounded(&text)});
+            if view.timeline && item["type"] == "userMessage" {
+                pictures::annotate(&mut row, &item["content"], None);
+            }
+            if text.trim().is_empty() && row.get("pictures").is_none() {
                 continue;
             }
             chat += 1;
-            json!({"role":role,"text":bounded(&text)})
+            row
         };
         bytes += message["text"].as_str().map_or(0, str::len);
         message["mid"] = mid.clone().into();
@@ -605,9 +644,19 @@ fn page(
                     messages.push(row);
                 }
             }
-            if let Some((user, text)) = record::visible_message(agent, sid, side, &v)
-                && !text.is_empty()
-            {
+            if view.timeline && agent == "codex" && pictures::generated(&v, sid).is_some() {
+                let mut row = pictures::generated_row();
+                row["timestamp"] = timestamp.into();
+                row["mid"] = format!("line:{start}").into();
+                messages.push(row);
+            } else if let Some((user, text)) = record::visible_message(agent, sid, side, &v) {
+                let mut row = json!({"timestamp":timestamp,"mid":format!("line:{start}")});
+                if view.timeline && user {
+                    pictures::annotate(&mut row, pictures::content(&v), Some(&text));
+                }
+                if text.is_empty() && row.get("pictures").is_none() {
+                    continue;
+                }
                 activity.message();
                 chat += 1;
                 let text = if user { prompt(&text) } else { text };
@@ -622,7 +671,9 @@ fn page(
                 };
                 let text = bounded(&text);
                 bytes += text.len();
-                messages.push(json!({"role":role,"text":text,"timestamp":timestamp,"mid":format!("line:{start}")}));
+                row["role"] = role.into();
+                row["text"] = text.into();
+                messages.push(row);
             }
             if full(messages.len(), chat, bytes) {
                 before = (start > first).then(|| format!("line:{start}"));
@@ -681,6 +732,31 @@ mod tests {
         let child = items(&db, "s", 2, None, View::branch(false))?;
         assert!(child["before"].is_null());
         assert!(items(&db, "s", 0, Some("line:0"), View::branch(false)).is_err());
+        Ok(())
+    }
+    #[test]
+    fn generated_pictures_are_lightweight_and_only_appear_in_the_client() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("CREATE TABLE thread_items(thread_id,rollout_ordinal,created_at_ms,item_type,item_json);")?;
+        for (i, status) in ["failed", "completed", "inProgress"]
+            .into_iter()
+            .enumerate()
+        {
+            let data = json!({"type":"imageGeneration","status":status,"result":"private","savedPath":"ignored"});
+            db.execute(
+                "INSERT INTO thread_items VALUES ('s',?,12000,'imageGeneration',?)",
+                params![i + 1, data.to_string()],
+            )?;
+        }
+        let rows = items(&db, "s", 0, None, View::lead(true))?;
+        assert_eq!(
+            rows["messages"],
+            json!([{"role":"Codex","text":"","mid":"item:2","unix":12,"pictures":[{"index":0}]}])
+        );
+        assert_eq!(
+            items(&db, "s", 0, None, View::lead(false))?["messages"],
+            json!([])
+        );
         Ok(())
     }
     #[test]

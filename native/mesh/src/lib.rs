@@ -1,5 +1,6 @@
 //! Authenticated loopback RPC. The remote TLS endpoint is Tailscale Serve.
 pub mod config;
+pub mod pictures;
 
 use anyhow::{Result, ensure};
 use http_body_util::{BodyExt, Full, Limited};
@@ -24,6 +25,13 @@ use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
 
 const REQUEST_LIMIT: usize = 1024 * 1024;
 const RESPONSE_LIMIT: usize = 8 * REQUEST_LIMIT;
+// Keep ordinary messages small. Only authenticated picture transfers use
+// the separate, bounded JSON envelope (base64 + metadata).
+pub const PICTURE_LIMIT: usize = 64 * REQUEST_LIMIT;
+
+fn pictures_op(body: &Value) -> bool {
+    matches!(body["op"].as_str(), Some("send_images" | "picture"))
+}
 
 pub fn validate_secret(secret: &str) -> Result<()> {
     ensure!(
@@ -88,10 +96,20 @@ static CLIENT: LazyLock<reqwest::Result<Client>> = LazyLock::new(|| {
 
 pub async fn request(url: &str, secret: &str, body: Value) -> Result<Value> {
     let mut target = origin(url)?;
-    target.set_path("/v1");
+    let pictures = pictures_op(&body);
+    target.set_path(if pictures { "/v1/pictures" } else { "/v1" });
     validate_secret(secret)?;
-    let body = serde_json::to_vec(&body)?;
-    ensure!(body.len() <= REQUEST_LIMIT, "Machine request too large");
+    let serialized = serde_json::to_vec(&body)?;
+    drop(body);
+    ensure!(
+        serialized.len()
+            <= if pictures {
+                PICTURE_LIMIT
+            } else {
+                REQUEST_LIMIT
+            },
+        "Machine request too large"
+    );
     let mut auth = HeaderValue::from_str(&format!("Bearer {secret}"))?;
     auth.set_sensitive(true);
     let mut reply = CLIENT
@@ -100,7 +118,7 @@ pub async fn request(url: &str, secret: &str, body: Value) -> Result<Value> {
         .post(target)
         .header(AUTHORIZATION, auth)
         .header(CONTENT_TYPE, "application/json")
-        .body(body)
+        .body(serialized)
         .send()
         .await
         .map_err(|_| anyhow::anyhow!("Machine connection failed. Check status before retrying."))?;
@@ -116,7 +134,12 @@ pub async fn request(url: &str, secret: &str, body: Value) -> Result<Value> {
     let mut bytes = Vec::new();
     while let Some(chunk) = reply.chunk().await? {
         ensure!(
-            bytes.len() + chunk.len() <= RESPONSE_LIMIT,
+            bytes.len() + chunk.len()
+                <= if pictures {
+                    PICTURE_LIMIT
+                } else {
+                    RESPONSE_LIMIT
+                },
             "Machine response too large"
         );
         bytes.extend_from_slice(&chunk);
@@ -144,7 +167,11 @@ where
     Fut: Future<Output = Result<Value>>,
 {
     let reject = |code| response(code, Vec::new());
-    if req.method() != Method::POST || req.uri() != "/v1" || req.headers().contains_key(ORIGIN) {
+    let pictures = req.uri() == "/v1/pictures";
+    if req.method() != Method::POST
+        || (req.uri() != "/v1" && !pictures)
+        || req.headers().contains_key(ORIGIN)
+    {
         return reject(StatusCode::NOT_FOUND);
     }
     let mut headers = req.headers().get_all(AUTHORIZATION).iter();
@@ -161,8 +188,16 @@ where
     {
         return reject(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
-    let read = Limited::new(req.into_body(), REQUEST_LIMIT).collect();
-    let data = match timeout(Duration::from_secs(10), read).await {
+    let read = Limited::new(
+        req.into_body(),
+        if pictures {
+            PICTURE_LIMIT
+        } else {
+            REQUEST_LIMIT
+        },
+    )
+    .collect();
+    let data = match timeout(Duration::from_secs(if pictures { 30 } else { 10 }), read).await {
         Ok(Ok(data)) => data.to_bytes(),
         Ok(Err(_)) => return reject(StatusCode::PAYLOAD_TOO_LARGE),
         Err(_) => return reject(StatusCode::REQUEST_TIMEOUT),
@@ -170,12 +205,25 @@ where
     let Ok(body) = serde_json::from_slice(&data) else {
         return reject(StatusCode::BAD_REQUEST);
     };
+    drop(data);
+    if pictures_op(&body) != pictures {
+        return reject(StatusCode::BAD_REQUEST);
+    }
     // Never serialize an internal error. It could contain command output or credentials.
     match handler(body)
         .await
         .and_then(|v| Ok(serde_json::to_vec(&v)?))
     {
-        Ok(bytes) if bytes.len() <= RESPONSE_LIMIT => response(StatusCode::OK, bytes),
+        Ok(bytes)
+            if bytes.len()
+                <= if pictures {
+                    PICTURE_LIMIT
+                } else {
+                    RESPONSE_LIMIT
+                } =>
+        {
+            response(StatusCode::OK, bytes)
+        }
         _ => reject(StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
@@ -279,6 +327,30 @@ mod tests {
         ] {
             assert!(serve("127.0.0.1:0".parse()?, key, echo).await.is_err());
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn picture_envelope_is_authenticated_and_ordinary_requests_keep_their_limit() -> Result<()>
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let key = "a".repeat(64);
+        let task = tokio::spawn(listen(listener, key.clone(), |v| async move { Ok(v) }));
+        let body = json!({"op":"send_images","images":[{"data":"a".repeat(REQUEST_LIMIT+100)}]});
+        assert!(request(&url, &"b".repeat(64), body.clone()).await.is_err());
+        assert_eq!(request(&url, &key, body.clone()).await?, body);
+        let raw = Client::builder().no_proxy().build()?;
+        assert_eq!(
+            raw.post(format!("{url}/v1/pictures"))
+                .bearer_auth(&key)
+                .json(&json!({"op":"send"}))
+                .send()
+                .await?
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        task.abort();
         Ok(())
     }
 

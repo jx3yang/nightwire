@@ -1,13 +1,60 @@
 //! One I/O thread. A slow history page never delays a send or a machine switch.
 use crate::{Job, Reply};
 use egui::Context;
-use nightwire_mesh::{config::Machine, request};
+use nightwire_mesh::{
+    config::{LOCAL, Machine},
+    pictures, request,
+};
+use serde_json::{Value, json};
 use std::sync::{Arc, mpsc};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 pub struct Transport {
     pub jobs: UnboundedSender<Job>,
     pub replies: mpsc::Receiver<Reply>,
+}
+
+// Keep full-resolution data out of the list and history refreshes. An older
+// paired machine must never accept a text send and silently drop the images.
+fn payload(
+    mut body: Value,
+    uploads: &[crate::pictures::Upload],
+    native: bool,
+    local: bool,
+) -> Result<Value, &'static str> {
+    if uploads.is_empty() {
+        return Ok(body);
+    }
+    if !native && !local {
+        return Err("images unsupported");
+    }
+    let size: usize = uploads.iter().map(|p| p.data.len()).sum();
+    if size > pictures::MAX_BYTES / 3 * 4 {
+        return Err("images too large");
+    }
+    // Base64 never needs JSON escaping. Measure the envelope without making
+    // an extra full-size copy of every photo just to check the wire limit.
+    body["images"] = uploads
+        .iter()
+        .map(|p| json!({"data":"","name":p.name}))
+        .collect::<Vec<_>>()
+        .into();
+    if native {
+        body["op"] = "send_images".into();
+        if serde_json::to_vec(&body)
+            .map_or(true, |b| b.len() + size > nightwire_mesh::PICTURE_LIMIT)
+        {
+            return Err("images too large");
+        }
+    }
+    for (i, upload) in uploads.iter().enumerate() {
+        body["images"][i]["data"] = upload.data.as_ref().into();
+    }
+    if !native {
+        let dir = pictures::folder().map_err(|_| "image failed")?;
+        pictures::prepare(&dir, &mut body, true).map_err(|_| "image failed")?;
+    }
+    Ok(body)
 }
 
 impl Transport {
@@ -42,11 +89,27 @@ impl Transport {
                             let Some(m) = machines.get(job.target.0) else {
                                 return;
                             };
-                            let mut answer =
-                                request(&m.url, &m.secret, job.body.clone()).await.ok();
+                            let body = if job.images.is_empty() {
+                                Ok(job.body.clone())
+                            } else {
+                                let uploads = job.images.clone();
+                                let body = job.body.clone();
+                                let local = m.url == LOCAL;
+                                let native = job.native_images;
+                                tokio::task::spawn_blocking(move || {
+                                    payload(body, &uploads, native, local)
+                                })
+                                .await
+                                .unwrap_or(Err("image failed"))
+                            };
+                            let mut answer = match body {
+                                Ok(body) => request(&m.url, &m.secret, body).await.ok(),
+                                Err(status) => Some(json!({"status":status})),
+                            };
                             // Only the paired loopback host can request local enrichment.
                             // Leave remote hosts, Discord, and upgraded providers alone.
                             if let Some(page) = answer.as_ref()
+                                && !job.native_images
                                 && m.url == nightwire_mesh::config::LOCAL
                                 && nightwire_transcript::compatible::eligible(&job.body, page)
                                 && let Ok(dir) = nightwire_mesh::config::root()
@@ -79,4 +142,25 @@ impl Transport {
             })?;
         Ok(Self { jobs, replies })
     }
+}
+
+#[test]
+fn images_round_trip_on_capable_hosts_and_are_never_dropped_on_older_peers() {
+    let request = json!({"op":"send","prompt":"","id":"new:codex","request_id":"a".repeat(32)});
+    let uploads = [crate::pictures::Upload::rgba(1, 1, &[9, 20, 45, 255]).unwrap()];
+    assert_eq!(
+        payload(request.clone(), &[], false, false).unwrap(),
+        request
+    );
+    assert_eq!(
+        payload(request.clone(), &uploads, false, false).unwrap_err(),
+        "images unsupported"
+    );
+    let mut body = payload(request.clone(), &uploads, true, false).unwrap();
+    assert_eq!(body["op"], "send_images");
+    assert_eq!(body["request_id"], request["request_id"]);
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = pictures::prepare(tmp.path(), &mut body, false).unwrap();
+    let rgba = image::open(&paths[0]).unwrap().into_rgba8();
+    assert_eq!(rgba.as_raw(), &[9, 20, 45, 255]);
 }

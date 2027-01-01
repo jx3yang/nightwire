@@ -100,7 +100,11 @@ pub(super) fn height(ui: &Ui, s: &State, size: Vec2) -> f32 {
     if s.is_child() {
         return 58.;
     }
-    let Some(d) = s.drafts.get(&s.target).filter(|d| !d.text.is_empty()) else {
+    let Some(d) = s
+        .drafts
+        .get(&s.target)
+        .filter(|d| !d.text.is_empty() || !d.images.is_empty())
+    else {
         return 148.;
     };
     let width = size.x.min(908.) - 39.;
@@ -111,7 +115,8 @@ pub(super) fn height(ui: &Ui, s: &State, size: Vec2) -> f32 {
             .size()
             .y
     });
-    (text_height + 105.).clamp(148., max_height)
+    let pictures = if d.images.is_empty() { 0. } else { 75. };
+    (text_height + 105.).clamp(148., max_height.max(148.)) + pictures
 }
 
 pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
@@ -149,8 +154,14 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
     let mut rect = full;
     rect.max.y -= 30.;
     t.paint(ui.painter(), rect, "composer", 19.);
+    let has_images = !s.draft().images.is_empty();
+    if has_images {
+        let bounds = Rect::from_min_size(rect.min + vec2(12., 7.), vec2(rect.width() - 24., 72.));
+        let mut tray = panel(ui, bounds, "attachment tray");
+        crate::pictures::tray(&mut tray, &mut s.draft().images, t);
+    }
     let field_rect = Rect::from_min_max(
-        rect.min + vec2(16., 12.),
+        rect.min + vec2(16., if has_images { 87. } else { 12. }),
         rect.right_bottom() - vec2(12., 54.),
     );
     let mut editor = ui.new_child(UiBuilder::new().max_rect(field_rect).id_salt("composer"));
@@ -235,7 +246,7 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
         selector(&mut bar, t, s, id, w);
     }
     let running = s.history.owned || (s.active() && !s.target.1.contains(':'));
-    let enabled = !writing && (running || !s.draft().text.trim().is_empty());
+    let enabled = !writing && (running || (s.draft().has_content() && s.draft().loading == 0));
     let action = Rect::from_center_size(controls.right_center() - vec2(18., 0.), Vec2::splat(36.));
     let r = ui.interact(
         action,
@@ -297,8 +308,11 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
     );
     let active = s.active();
     let online = s.online;
+    let loading = s.draft().loading > 0;
     let notice = &s.draft().notice;
-    let msg = if !notice.is_empty() {
+    let msg = if loading {
+        "Preparing images…"
+    } else if !notice.is_empty() {
         notice.as_str()
     } else if !online {
         "Host offline   ·   Drafts stay here while reconnecting"
@@ -307,7 +321,11 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
     } else if active {
         "Active in another client   ·   Keep your draft here until it finishes"
     } else {
-        "Enter to send     Shift + Enter for a new line"
+        if note.width() > 405. {
+            "Enter to send     Shift + Enter for a new line     Ctrl + V to paste an image"
+        } else {
+            "Enter to send     Shift + Enter for a new line"
+        }
     };
     label(
         ui.painter(),

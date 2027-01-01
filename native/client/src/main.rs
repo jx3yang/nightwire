@@ -7,6 +7,7 @@ mod history;
 mod library;
 mod local_time;
 mod markdown;
+mod pictures;
 mod settings;
 mod transport;
 mod update;
@@ -24,6 +25,8 @@ use transport::Transport;
 type Target = (usize, String);
 const NEW: &str = "new:codex";
 struct Job {
+    images: Vec<pictures::Upload>,
+    native_images: bool,
     target: Target,
     serial: u64,
     body: Value,
@@ -35,6 +38,10 @@ fn field<'a>(v: &'a Value, key: &str) -> &'a str {
 
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Draft {
+    #[serde(default)]
+    images: Vec<pictures::Upload>,
+    #[serde(skip)]
+    loading: usize,
     text: String,
     retry: Option<(history::Message, String)>,
     #[serde(skip)]
@@ -43,12 +50,17 @@ struct Draft {
     choices: Option<settings::Settings>,
 }
 impl Draft {
+    fn has_content(&self) -> bool {
+        !self.text.trim().is_empty() || !self.images.is_empty()
+    }
     fn sending(&self) -> bool {
         self.writing && self.retry.is_some()
     }
 }
 
 struct State {
+    intake: pictures::Intake,
+    native_images: bool,
     transport: Transport,
     machines: Vec<String>,
     endpoints: Vec<String>,
@@ -78,6 +90,8 @@ impl State {
     fn new(machines: Vec<String>, transport: Transport, recent: bool) -> Self {
         let now = Instant::now();
         Self {
+            intake: Default::default(),
+            native_images: false,
             transport,
             machines,
             endpoints: Vec::new(),
@@ -158,6 +172,16 @@ impl State {
     fn request(&mut self, body: Value) -> u64 {
         self.serial += 1;
         let job = Job {
+            images: if body["op"] == "send" {
+                self.draft()
+                    .retry
+                    .as_ref()
+                    .map(|(m, _)| m.uploads.clone())
+                    .unwrap_or_default()
+            } else {
+                vec![]
+            },
+            native_images: self.native_images,
             target: self.target.clone(),
             serial: self.serial,
             body,
@@ -236,6 +260,7 @@ impl State {
         }
         self.stash_settings();
         self.target = (index, String::new());
+        self.native_images = false;
         self.library = self
             .endpoints
             .get(index)
@@ -258,7 +283,7 @@ impl State {
         }
         let mut body = json!({"op":if stop{"stop"}else{"send"},"id":self.target.1});
         let draft = self.draft();
-        if !stop && draft.text.trim().is_empty() {
+        if !stop && (!draft.has_content() || draft.loading > 0) {
             return;
         }
         let Ok(key) = config::random() else {
@@ -269,6 +294,7 @@ impl State {
         if !stop {
             if let Some((message, retry)) = &draft.retry
                 && message.text == draft.text
+                && message.uploads == draft.images
             {
                 key = retry.clone();
             }
@@ -276,10 +302,9 @@ impl State {
             // responding is the *next* draft, never part of this request.
             let prompt = std::mem::take(&mut draft.text);
             body["prompt"] = prompt.clone().into();
-            draft.retry = Some((
-                history::Message::outgoing(prompt, &key, "Sending…"),
-                key.clone(),
-            ));
+            let mut bubble = history::Message::outgoing(prompt, &key, "Sending…");
+            bubble.uploads = std::mem::take(&mut draft.images);
+            draft.retry = Some((bubble, key.clone()));
         } else {
             draft.retry = None;
         }
@@ -306,10 +331,13 @@ impl State {
         if !stop && !ok {
             let mut original = field(&job.body, "prompt").to_owned();
             if !draft.text.is_empty() {
-                original.push('\n');
+                if !original.is_empty() {
+                    original.push('\n');
+                }
                 original.push_str(&draft.text);
             }
             draft.text = original;
+            draft.images.splice(0..0, job.images.iter().cloned());
         }
         if !stop && ok && job.target.1 == NEW {
             draft.choices = None;
@@ -318,6 +346,11 @@ impl State {
             draft.retry = None;
         }
         draft.notice = match status {
+            "images unsupported" => {
+                "Update the receiving host to send images. Your draft is saved."
+            }
+            "image failed" => "Couldn’t prepare the images. Your draft is saved.",
+            "images too large" => "Images too large for one send. Split them into smaller groups.",
             "busy" => "This session is working in another turn. Your draft is saved.",
             "approval required" => {
                 "Confirm this session’s approval setting in Discord. Draft saved."
@@ -345,11 +378,16 @@ impl State {
             {
                 // Keep the composer on screen between the send receipt and the next list.
                 if !self.sessions.iter().any(|r| r["id"] == id) {
-                    let name = field(&job.body, "prompt")
-                        .chars()
-                        .take(60)
-                        .map(|c| if c.is_control() { ' ' } else { c })
-                        .collect::<String>();
+                    let title = field(&job.body, "prompt");
+                    let name = if title.trim().is_empty() {
+                        "Image"
+                    } else {
+                        title
+                    }
+                    .chars()
+                    .take(60)
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect::<String>();
                     let agent = field(&job.body, "id")
                         .strip_prefix("new:")
                         .unwrap_or("codex");
@@ -359,9 +397,10 @@ impl State {
                 // Any text typed during creation belongs in the new chat.
                 // Don't overwrite a pre-existing draft on a duplicate receipt.
                 let next = (self.target.0, id.to_owned());
-                if !draft.text.is_empty() && !self.drafts.contains_key(&next) {
-                    let text = std::mem::take(&mut self.draft().text);
-                    self.drafts.entry(next).or_default().text = text;
+                if (draft.has_content() || draft.loading > 0) && !self.drafts.contains_key(&next) {
+                    let draft = std::mem::take(self.draft());
+                    self.intake.retarget(&job.target, &next);
+                    self.drafts.insert(next, draft);
                 }
                 self.settings = Default::default();
                 self.select(id);
@@ -371,8 +410,11 @@ impl State {
                 && matches!(status, "started" | "accepted")
                 && (self.target == job.target || job.target.1 == NEW)
             {
-                self.history
-                    .acknowledge(field(&job.body, "prompt"), field(&job.body, "request_id"));
+                self.history.acknowledge(
+                    field(&job.body, "prompt"),
+                    field(&job.body, "request_id"),
+                    job.images,
+                );
             }
             if (ok || stop) && self.target == job.target {
                 self.read_job = None;
@@ -402,6 +444,7 @@ impl State {
                 return;
             };
             self.health = field(&v, "health").replace('\n', "   ·   ");
+            self.native_images = v["pictures"] == 1;
             self.catalog = v["catalog"].take();
             let mut rows = v["sessions"]
                 .take()
@@ -411,6 +454,11 @@ impl State {
             let mut new = false;
             rows.retain_mut(|s| {
                 if !field(s, "id").starts_with("new:") {
+                    if !self.native_images
+                        && let Some(title) = pictures::legacy_title(field(s, "name"))
+                    {
+                        s["name"] = title.into();
+                    }
                     return true;
                 }
                 if new {

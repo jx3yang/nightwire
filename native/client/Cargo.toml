@@ -8,7 +8,7 @@ nightwire-transcript = { path = "../transcript" }
 anyhow = "1"
 nightwire-mesh = { path = "../mesh" }
 serde_json = "1"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 sha2 = "0.10"
 tempfile = "3"
 url = "2"
@@ -18,7 +18,10 @@ egui = { version = "0.33.3", features = ["accesskit"] }
 egui-winit = { version = "0.33.3", default-features = false, features = ["clipboard", "links", "accesskit"] }
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 egui_software_backend = { version = "0.0.2", default-features = false, features = ["std"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["native-tls"] }
 ratex-render = { version = "0.1.16", default-features = false, features = ["embed-fonts"] }
 ratex-layout = { version = "0.1.16", default-features = false }
 ratex-parser = { version = "0.1.16", default-features = false }
@@ -27,5 +30,5 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation", "Win32_System_Time", "Win32_UI_Shell",
-    "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_Graphics_Gdi",
+    "Win32_UI_Shell_Common", "Win32_System_Com", "Win32_Graphics_Gdi", "Win32_System_DataExchange",
 ] }

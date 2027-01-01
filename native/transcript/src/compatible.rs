@@ -7,7 +7,13 @@ use super::*;
 pub fn eligible(request: &Value, reply: &Value) -> bool {
     request["op"] == "read"
         && request["timeline"] == true
-        && reply.get("timeline").is_none()
+        // A host from the first timeline release has tool rows but no
+        // working directory or image references. The transport has already
+        // checked that this local host didn't advertise image support.
+        && (reply.get("timeline").is_none()
+            || (reply["timeline"] == true && reply.get("cwd").is_none()
+                && reply["messages"].as_array().is_some_and(|rows|
+                    rows.iter().all(|row| row.get("pictures").is_none()))))
         && (reply["source"] == "provider" && request["source"] == "provider"
             || reply["state"] == "Subagent"
                 && request["id"]
@@ -19,6 +25,19 @@ pub fn eligible(request: &Value, reply: &Value) -> bool {
 pub fn enrich(file: &Path, request: &Value, reply: &mut Value) -> Result<()> {
     ensure!(eligible(request, reply));
     let id = field(request, "id")?;
+    let (lead, child) = binding(file, id)?;
+    let before = request["before"].as_str();
+    let rich = match child {
+        Some(sid) => child_page(lead, sid, before, true)?,
+        None => lead_page(lead, before, true)?,
+    };
+    merge(reply, rich)
+}
+pub fn picture(file: &Path, id: &str, mid: &str, index: usize) -> Result<Vec<u8>> {
+    let (lead, child) = binding(file, id)?;
+    pictures::read(lead, child, mid, index)
+}
+fn binding<'a>(file: &Path, id: &'a str) -> Result<(Lead, Option<&'a str>)> {
     let (tid, child) = if let Some(pair) = id.strip_prefix("child:") {
         let (root, child) = pair.split_once(':').context("Invalid branch")?;
         (root, Some(child))
@@ -42,12 +61,7 @@ pub fn enrich(file: &Path, request: &Value, reply: &mut Value) -> Result<()> {
         },
     )?;
     drop(db);
-    let before = request["before"].as_str();
-    let rich = match child {
-        Some(sid) => child_page(lead, sid, before, true)?,
-        None => lead_page(lead, before, true)?,
-    };
-    merge(reply, rich)
+    Ok((lead, child))
 }
 
 fn merge(reply: &mut Value, mut rich: Value) -> Result<()> {
@@ -55,9 +69,14 @@ fn merge(reply: &mut Value, mut rich: Value) -> Result<()> {
     let rows = rich["messages"].as_array().context("No local page")?;
     let mut chat = rows.iter().rev().filter(|v| v["kind"].is_null()).peekable();
     ensure!(chat.peek().is_some());
-    let mut original = approved.iter().rev();
+    let mut original = approved.iter().rev().filter(|v| v["kind"].is_null());
+    let mut matched = false;
     for row in chat {
+        if row["text"] == "" && row["pictures"].is_array() {
+            continue;
+        }
         let prev = original.next().context("Different page")?;
+        matched = true;
         ensure!(
             row["mid"].is_string()
                 && row["mid"] == prev["mid"]
@@ -65,9 +84,12 @@ fn merge(reply: &mut Value, mut rich: Value) -> Result<()> {
                 && row["text"] == prev["text"]
         );
     }
-    ensure!(rich["before"].is_string() || original.next().is_none());
+    ensure!(matched && (rich["before"].is_string() || original.next().is_none()));
     reply["messages"] = rich["messages"].take();
     reply["before"] = rich["before"].take();
+    if let Some(cwd) = rich["cwd"].as_str() {
+        reply["cwd"] = cwd.into();
+    }
     reply["timeline"] = true.into();
     Ok(())
 }
@@ -82,14 +104,14 @@ mod tests {
         assert!(eligible(&request, &reply));
         for (key, value) in [
             ("source", json!("discord")),
-            ("timeline", json!(true)),
+            ("timeline", json!(false)),
             ("messages", json!([])),
         ] {
             let mut other = reply.clone();
             other[key] = value;
             assert!(!eligible(&request, &other));
         }
-        let rich = json!({"messages":[{"mid":"item:5","role":"You","text":"go"},{"mid":"item:6","kind":"tool","text":"cargo test"}],"state":"Idle","before":"item:5"});
+        let rich = json!({"cwd":"C:/Example","messages":[{"mid":"item:5","role":"You","text":"go"},{"mid":"item:6","kind":"tool","text":"cargo test"}],"state":"Idle","before":"item:5"});
         for (key, value) in [("mid", "line:5"), ("text", "unrelated"), ("role", "Claude")] {
             let mut other = rich.clone();
             other["messages"][0][key] = value.into();
@@ -103,5 +125,23 @@ mod tests {
         assert_eq!(reply["state"], "Running");
         assert_eq!(reply["owned"], true);
         assert!(!eligible(&request, &reply));
+    }
+
+    #[test]
+    fn a_legacy_timeline_only_gains_images_when_the_visible_chat_matches() {
+        let request = json!({"op":"read","id":"linked:1","source":"provider","timeline":true});
+        let mut page = json!({"source":"provider","timeline":true,"messages":[
+            {"mid":"item:4","role":"You","text":"see this"},
+            {"mid":"item:5","kind":"tool","text":"work"}
+        ]});
+        assert!(eligible(&request, &page));
+        let photo = json!({"mid":"item:3","role":"Codex","text":"","pictures":[{"index":0}]});
+        assert!(merge(&mut page, json!({"messages":[photo],"before":"item:3"})).is_err());
+        let mut rich = page.clone();
+        rich["messages"][0]["pictures"] = json!([{"index":0}]);
+        rich["messages"].as_array_mut().unwrap().insert(0, photo);
+        merge(&mut page, rich).unwrap();
+        assert_eq!(page["messages"][1]["pictures"][0]["index"], 0);
+        assert!(!eligible(&request, &page));
     }
 }

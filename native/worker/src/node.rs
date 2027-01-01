@@ -2,6 +2,7 @@
 //! not need a bot token, a Discord connection, or another resident broker.
 use super::*;
 use nightwire_mesh::config;
+use nightwire_mesh::pictures;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::io::IsTerminal;
 
@@ -145,6 +146,16 @@ fn health(active: usize) -> String {
 }
 
 impl Node {
+    fn picture_dir(&self) -> Result<PathBuf> {
+        #[cfg(test)]
+        {
+            Ok(self.cwd.join("test-pictures"))
+        }
+        #[cfg(not(test))]
+        {
+            pictures::folder()
+        }
+    }
     fn open(db: Connection, cwd: PathBuf, full: bool) -> Result<Self> {
         db.execute_batch("CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,agent TEXT,cwd TEXT,sid TEXT,name TEXT,prompt TEXT,answer TEXT,state TEXT,updated INTEGER);
             CREATE TABLE IF NOT EXISTS sent(key TEXT PRIMARY KEY,id TEXT);
@@ -184,7 +195,25 @@ impl Node {
         let op = field(&v, "op")?;
         let before = v["before"].as_str();
         let timeline = v["timeline"] == true;
-        let target = v["id"].as_str().unwrap_or_default();
+        let target = v["id"].as_str().unwrap_or_default().to_owned();
+        if op == "picture" {
+            let root = target
+                .strip_prefix("child:")
+                .and_then(|s| s.split_once(':'))
+                .map(|v| v.0);
+            if let Some(tid) = root
+                .filter(|s| !s.starts_with("local-"))
+                .or_else(|| target.strip_prefix("linked:"))
+            {
+                let linked = self.linked.as_ref().context("Linked sessions disabled")?;
+                dispatch::check(linked, tid).await?;
+            }
+            let node = self.clone();
+            return tokio::task::spawn_blocking(move || {
+                lineage::picture(node.linked.as_ref().map(|l| &l.store), Some(&node), &v)
+            })
+            .await?;
+        }
         if target.starts_with("child:") {
             ensure!(op == "read");
             let id = target.split(':').nth(1).context("Thread required")?;
@@ -241,7 +270,7 @@ impl Node {
                 let page = linked.read(id, dispatch::cursor(before)?.0).await?;
                 return self.merge(&linked.store, id, page, before);
             }
-            ensure!(matches!(op, "send" | "stop"));
+            ensure!(matches!(op, "send" | "send_images" | "stop"));
             dispatch::check(linked, id).await?;
             Some((&linked.store, id))
         } else {
@@ -293,8 +322,18 @@ impl Node {
             return tokio::task::spawn_blocking(move || node.list(linked, profiles.menu.clone()))
                 .await?;
         }
-        ensure!(matches!(op, "send" | "stop"));
-        self.mutate(&v, link, &profiles)
+        ensure!(matches!(op, "send" | "send_images" | "stop"));
+        if op == "send_images" {
+            let dir = self.picture_dir()?;
+            let (body, images) = tokio::task::spawn_blocking(move || {
+                let mut body = v;
+                let files = pictures::prepare(&dir, &mut body, false)?;
+                Ok::<_, anyhow::Error>((body, files))
+            })
+            .await??;
+            return self.mutate(&body, link, &profiles, images);
+        }
+        self.mutate(&v, link, &profiles, vec![])
     }
     fn list(&self, linked: Vec<Value>, menu: Value) -> Result<Value> {
         let cwd = self.cwd.to_str().context("Workspace path unavailable")?;
@@ -321,13 +360,14 @@ impl Node {
                 )
             })
             .count();
-        Ok(json!({"sessions":sessions,"health":health(active),"catalog":menu}))
+        Ok(json!({"sessions":sessions,"health":health(active),"catalog":menu,"pictures":1}))
     }
     fn mutate(
         self: &Arc<Self>,
         v: &Value,
         link: Option<(&Store, &str)>,
         profiles: &commands::catalog::Profiles,
+        images: Vec<PathBuf>,
     ) -> Result<Value> {
         let external = field(v, "id")?;
         let op = field(v, "op")?;
@@ -385,7 +425,8 @@ impl Node {
             (target.to_owned(), b.agent.clone(), b.sid.clone())
         } else if let Some(agent) = new {
             let id = config::random()?[..32].to_owned();
-            let name = prompt
+            let title = pictures::unpack(prompt).map_or(prompt, |(title, _)| title);
+            let name = if title.is_empty() { "Image" } else { title }
                 .chars()
                 .take(60)
                 .map(|c| if c.is_control() { ' ' } else { c })
@@ -456,6 +497,7 @@ impl Node {
                 nightwire_agent::Access::WorkspaceWrite
             },
         });
+        req.images = images;
         req.model = model;
         req.effort = effort;
         let (input, rx) = mpsc::unbounded_channel();
@@ -486,8 +528,13 @@ impl Node {
                 req.session.unwrap_or_else(|| "fake-session".into()),
             ))
             .unwrap();
-            tx.send(Event::Answer(format!("{agent} {}", req.prompt)))
-                .unwrap();
+            let response = if req.images.is_empty() {
+                format!("{agent} {}", req.prompt)
+            } else {
+                assert!(req.images.iter().all(|p| p.is_file()));
+                format!("{agent} received {} originals", req.images.len())
+            };
+            tx.send(Event::Answer(response)).unwrap();
             Ok::<(), String>(())
         });
         let mut state = "Failed";
@@ -554,6 +601,55 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn image_send_reaches_each_provider_once_and_preserves_the_original() -> Result<()> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let dir = tempfile::tempdir()?;
+        let node = Arc::new(Node::open(
+            Connection::open_in_memory()?,
+            dir.path().into(),
+            false,
+        )?);
+        let one = b"\x89PNG\r\n\x1a\npixels";
+        let two = b"\xff\xd8\xffanother";
+        for (i, agent) in AGENTS.into_iter().enumerate() {
+            let send = json!({"op":"send_images","id":format!("new:{agent}"),"request_id":format!("{i:032x}"),"prompt":"","images":[{"data":STANDARD.encode(one),"name":"image.png"},{"data":STANDARD.encode(two),"name":"two.jpg"}]});
+            let result = node.handle(send.clone()).await?;
+            assert_eq!(result["status"], "accepted");
+            assert_eq!(node.handle(send).await?["status"], "duplicate");
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !node.turns.lock().unwrap().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            let id = &result["id"];
+            let page = node.handle(json!({"op":"read","id":id})).await?;
+            assert_eq!(page["answer"], format!("{agent} received 2 originals"));
+            let stored = pictures::key(one)?;
+            assert_eq!(page["messages"][0]["pictures"][0]["stored"], stored);
+            assert_eq!(page["messages"][0]["text"], "");
+            assert_eq!(page["prompt"], "Image");
+            assert!(!page.to_string().contains("nightwire_picture"));
+            let query = json!({"op":"picture","id":id,"stored":stored});
+            assert_eq!(node.handle(query).await?["data"], STANDARD.encode(one));
+            assert!(
+                node.handle(json!({"op":"picture","stored":"../outside","id":id}))
+                    .await
+                    .is_err()
+            );
+        }
+        assert!(node.handle(json!({"op":"send_images","id":"new:codex","request_id":"b".repeat(32),"prompt":"only with image","images":[{"data":"garbage"}]})).await.is_err());
+        assert_eq!(
+            node.db
+                .lock()
+                .unwrap()
+                .query_row("SELECT count(*) FROM sent", [], |r| r.get::<_, i64>(0))?,
+            3
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn independent_hosts_dispatch_locally_and_recover_without_replay() -> Result<()> {
         let dir = tempfile::tempdir()?;
