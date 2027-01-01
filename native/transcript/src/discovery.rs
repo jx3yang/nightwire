@@ -195,6 +195,15 @@ impl Inventory {
     pub fn lookup(&self, id: &str) -> Option<Lead> {
         self.visible.read().unwrap().get(id).map(|e| e.lead.clone())
     }
+    /// A CLI launched by another agent can have a regular external ID.
+    /// Use the same parent resolution as the latest inventory snapshot.
+    pub fn is_external_lead(&self, id: &str) -> bool {
+        self.visible
+            .read()
+            .unwrap()
+            .get(id)
+            .is_some_and(|e| !e.child)
+    }
     pub fn resume(&self, id: &str) -> Result<(Lead, String)> {
         let entry = self
             .visible

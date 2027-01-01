@@ -371,14 +371,14 @@ impl Node {
             return usage::home::report(self.linked.as_ref().map(|l| l.store.file.clone())).await;
         }
         if op == "seen" {
-            return inbox::seen(&self.db.lock().unwrap(), &v);
+            return inbox::seen(self, &v);
         }
         if op == "clear" {
             return clear::handle(self, &v).await;
         }
         // Capture before loading the page. A concurrent reply must remain unread.
         let pending = if op == "read" && v.get("before").is_none() {
-            inbox::pending(&self.db.lock().unwrap(), field(&v, "id")?)?
+            inbox::pending(self, field(&v, "id")?)?
         } else {
             None
         };

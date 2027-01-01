@@ -170,7 +170,9 @@ fn render_synthetic_conversations() {
                     item["id"].as_str(),
                     Some("linked:3" | "linked:5" | "child:0:0" | "child:0:2")
                 ) {
-                    item["unread"] = true.into();
+                    if item["parent"].is_null() {
+                        item["unread"] = true.into();
+                    }
                     item["activity_ms"] = 1000.into();
                 }
             }

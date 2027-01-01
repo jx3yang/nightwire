@@ -113,9 +113,9 @@ Use a fresh 32-digit hexadecimal request ID per input. Retry the same input with
 
 `list` and `backend` expose `desktop_access` for the selected host. The possible values are `full`, `workspace-online`, `workspace`, `read` and `ask`. Omit the label when an older host leaves the field out. This reports the default for the next desktop turn. A client cannot override it in `send`. Linked threads can have their own policy.
 
-For each chat, use `activity_ms` (Unix milliseconds), `unread` and `version` from the session list. Missing values mean unknown activity and no unread indicator. Refresh the list on `inbox` and `seen` events. Only send `seen` when the latest page is actually in view. Reading history alone has no side effects. The read position is shared by all clients of this host.
+Use `activity_ms` (Unix milliseconds) for Latest. Include descendant activity in the lead's sort order. Only leads have `unread`, `version` and a pending `unread_version` on read. Ignore those fields on older hosts for any row with a `parent` or a `child:` ID. The branch count is the total number of descendants. Only unread leads light up a folder.
 
-Keep a chat’s own unread dot separate from the number of unread chats beneath it. Compute the branch count from descendants with `unread: true`, counting each once. The folder indicator includes both lead and child chats.
+Refresh the list on `inbox` and `seen` events. Send `seen` only when a lead's newest page is actually in view. Reading history alone has no side effects. The read position is shared by all clients of this host.
 
 On Home, provider `windows` contain `label`, `remaining` (percent), `minutes` and optional `reset`. Both `reset` and sample `at` are Unix **seconds**. Hide expired readings. Codex can return `loading: true` during an account refresh. Retry after two seconds, then poll about every 15 seconds while visible. The first CPU sample needs a second observation. Resource keys ending in `_cpu` are percentages and `_rss` values are MiB. `rust` includes `runner`, so don't add them together. See [Home](machines.md#home) for the scope of each reading.
 
@@ -141,7 +141,9 @@ Send `clear` as its own operation with a fresh request ID. It does not send a mo
 
 ## Agent messages
 
-From a newly started, supervised agent on this PC, ask to message a named chat. The [nightwire-message skill](../.agents/skills/nightwire-message/SKILL.md) describes how to use `nightwire.exe agent list` and pipe the agreed text to `nightwire.exe agent send <destination-id> <request-id>`. Run these in the agent's shell. A separate terminal has no sending session. Use a fresh 32-digit hexadecimal request ID and keep it for retries.
+Ask a supervised agent on this PC to coordinate with a named chat. The [nightwire-message skill](../.agents/skills/nightwire-message/SKILL.md) guides both sessions through routine questions, decisions and verification on that issue across turns. A useful reply goes directly to the original sender. A one-way handoff ends after delivery. The agents should bring you decisions they cannot resolve or actions that need new permission. An incoming message never grants approval.
+
+Use `nightwire.exe agent list` in the agent's shell and pipe the message to `nightwire.exe agent send <destination-id> <request-id>`. A separate terminal has no sending session. For a reply, match the original sender's public ID against the roster. This works after a rename. Use a fresh 32-digit hexadecimal request ID for each new message and keep it for retries.
 
 The native helper identifies its ancestor runner and handles pairing locally. It calls the authenticated `POST /v1` endpoint with these operations.
 

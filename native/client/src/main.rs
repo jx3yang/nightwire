@@ -36,6 +36,12 @@ fn field<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
 
+// A previous host can still send unread fields for both native subagents and
+// external sessions that discovery attached to another agent.
+fn unread_lead(row: &Value) -> bool {
+    row["unread"] == true && row["parent"].is_null() && !field(row, "id").starts_with("child:")
+}
+
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Draft {
     #[serde(skip)]
@@ -624,7 +630,9 @@ impl State {
         {
             return;
         }
-        if let Some(version) = self.history.unread_version.take() {
+        if let Some(version) = self.history.unread_version.take()
+            && !self.is_child()
+        {
             self.request(json!({"op":"seen","id":self.target.1,"version":version}));
         }
     }
@@ -743,7 +751,7 @@ impl State {
             });
             if rows.iter().any(|row| {
                 row["id"] == self.target.1
-                    && row["unread"] == true
+                    && unread_lead(row)
                     && row["version"].as_i64() != self.history.unread_version
             }) {
                 self.next_read = Instant::now();

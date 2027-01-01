@@ -94,22 +94,26 @@ fn codex(root: &Path) -> Vec<Entry> {
             millis(&header["payload"]["timestamp"]).or_else(|| millis(&header["timestamp"]));
         entry.exec = header["payload"]["source"] == "exec";
         if title.is_empty()
-            && let Ok(file) = File::open(&path)
+            && let Some(text) = first_message(&path, &sid)
         {
-            let reader = BufReader::new(file.take(1024 * 1024));
-            for line in reader.lines().take(64).map_while(Result::ok) {
-                if let Ok(v) = serde_json::from_str(&line)
-                    && let Some((true, text)) = record::visible_message("codex", &sid, None, &v)
-                    && !text.is_empty()
-                {
-                    entry.name = label(text.trim());
-                    break;
-                }
-            }
+            entry.name = label(text.trim());
         }
         entries.push(entry);
     }
     entries
+}
+
+pub(super) fn first_message(path: &Path, sid: &str) -> Option<String> {
+    let reader = BufReader::new(File::open(path).ok()?.take(1024 * 1024));
+    for line in reader.lines().take(64).map_while(Result::ok) {
+        if let Ok(v) = serde_json::from_str(&line)
+            && let Some((true, text)) = record::visible_message("codex", sid, None, &v)
+            && !text.is_empty()
+        {
+            return Some(text);
+        }
+    }
+    None
 }
 
 fn paths(root: &Path, ext: &str) -> Vec<(String, PathBuf)> {
@@ -273,6 +277,7 @@ impl Scanner {
             }
         }
         self.claude.retain(|path, _| seen.contains(path));
+        evidence.match_piped(&entries);
         let mut checkpoints = HashMap::new();
         for (id, path) in paths(&koji::root(profile), "json") {
             if !koji::valid(&id) {

@@ -17,6 +17,78 @@ struct Call {
     spawn: bool,
     codex: bool,
     background: bool,
+    piped: Option<PipedExec>,
+}
+
+/// A PowerShell background task can redirect all output, including Codex's
+/// session ID. Only match literal stdin and an explicit, absolute working
+/// directory. Never evaluate a shell expression or read a redirection target.
+#[derive(Clone)]
+struct PipedExec {
+    cwd: String,
+    digest: [u8; 32],
+}
+
+fn digest(text: &str) -> [u8; 32] {
+    Sha256::digest(text.trim().replace("\r\n", "\n")).into()
+}
+
+impl PipedExec {
+    fn parse(command: &str) -> Option<Self> {
+        let command = command.replace("\r\n", "\n");
+        let (before, literal) = command.split_once("@'\n")?;
+        let (prompt, after) = literal.split_once("\n'@")?;
+        if !before.trim_end_matches([' ', '\t']).ends_with([';', '\n']) && !before.trim().is_empty()
+            || prompt.trim().is_empty()
+            || after.contains("@'\n")
+        {
+            return None;
+        }
+        let mut cmd = after.trim_start().strip_prefix('|')?.trim_start();
+        let mut words = Vec::new();
+        while !cmd.is_empty() && !cmd.starts_with([';', '\n', '|', '>', '*', '&']) {
+            let word;
+            if let Some(quote @ ('\'' | '"')) = cmd.chars().next() {
+                (word, cmd) = cmd[1..].split_once(quote)?;
+                if !cmd.is_empty() && !cmd.starts_with(char::is_whitespace) {
+                    return None;
+                }
+            } else {
+                let end = cmd
+                    .find([' ', '\t', '\n', ';', '|', '>'])
+                    .unwrap_or(cmd.len());
+                (word, cmd) = cmd.split_at(end);
+            }
+            words.push(word);
+            if words.len() > 128 {
+                return None;
+            }
+            cmd = cmd.trim_start_matches([' ', '\t']);
+        }
+        if !matches!(
+            words.first()?.to_ascii_lowercase().as_str(),
+            "codex" | "codex.exe"
+        ) || words.get(1)? != &"exec"
+            || !words.contains(&"-")
+            || words
+                .iter()
+                .any(|w| matches!(*w, "resume" | "review") || w.starts_with("--cd="))
+        {
+            return None;
+        }
+        let mut dirs = words.windows(2).filter(|p| matches!(p[0], "-C" | "--cd"));
+        let cwd = dirs.next()?[1];
+        if dirs.next().is_some()
+            || !Path::new(cwd).is_absolute()
+            || cwd.contains(['$', '`', '*', '?'])
+        {
+            return None;
+        }
+        Some(Self {
+            cwd: cwd.to_owned(),
+            digest: digest(prompt),
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -31,6 +103,7 @@ enum Proof {
     Job {
         path: PathBuf,
         start: i64,
+        piped: Option<PipedExec>,
         resolved: std::cell::OnceCell<String>,
     },
     Launch {
@@ -164,10 +237,8 @@ impl Evidence {
                 let Some(call) = part["id"].as_str() else {
                     continue;
                 };
-                let command = part["input"]["command"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
+                let raw = part["input"]["command"].as_str().unwrap_or_default();
+                let command = raw.to_ascii_lowercase();
                 let background = part["input"]["run_in_background"] == true;
                 let codex = command.contains("thread/start") || command.contains("codex exec");
                 let spawn = command.split_ascii_whitespace().any(|w| {
@@ -192,6 +263,11 @@ impl Evidence {
                             background,
                             codex,
                             spawn,
+                            piped: if background && part["name"] == "PowerShell" {
+                                PipedExec::parse(raw)
+                            } else {
+                                None
+                            },
                         },
                     );
                 }
@@ -215,6 +291,7 @@ impl Evidence {
                 self.proof.push(Proof::Job {
                     path,
                     start: call.start,
+                    piped: call.piped.clone(),
                     resolved: Default::default(),
                 })
             }
@@ -293,6 +370,7 @@ type Target = (&'static str, String);
 pub(super) struct Claims {
     records: Vec<Registration>,
     links: HashMap<Target, Vec<(Owner, Check)>>,
+    piped: Vec<(Owner, i64, PipedExec)>,
 }
 
 enum Check {
@@ -329,6 +407,7 @@ impl Claims {
         Self {
             records,
             links: HashMap::new(),
+            piped: Vec::new(),
         }
     }
     pub fn add(&mut self, owner: &Owner, e: &Evidence) {
@@ -351,6 +430,7 @@ impl Claims {
                 Proof::Job {
                     path,
                     start,
+                    piped,
                     resolved,
                 } => {
                     // Claude cleans up completed tasks. Retain only the
@@ -365,6 +445,8 @@ impl Claims {
                             .entry(("codex", id.clone()))
                             .or_default()
                             .push((owner.clone(), Check::Exec(*start)));
+                    } else if let Some(piped) = piped {
+                        self.piped.push((owner.clone(), *start, piped.clone()));
                     }
                 }
                 Proof::Launch { pid, start, end } => {
@@ -381,13 +463,31 @@ impl Claims {
         }
     }
 
+    pub fn match_piped(&mut self, entries: &[Entry]) {
+        // Re-evaluate uniqueness on every snapshot. A second rollout may have
+        // appeared since the last scan. Read only the few plausible headers.
+        let mut prompts = HashMap::new();
+        for (owner, start, launch) in self.piped.drain(..) {
+            let mut candidates = entries.iter().filter(|entry| {
+                is_exec(entry, start)
+                    && same_cwd(entry, &launch.cwd)
+                    && *prompts.entry(&entry.path).or_insert_with(|| {
+                        sources::first_message(&entry.path, &entry.lead.sid).map(|s| digest(&s))
+                    }) == Some(launch.digest)
+            });
+            if let Some(entry) = candidates.next()
+                && candidates.next().is_none()
+            {
+                self.links
+                    .entry(("codex", entry.lead.sid.clone()))
+                    .or_default()
+                    .push((owner, Check::Exec(start)));
+            }
+        }
+    }
+
     fn owner(&self, item: &Entry) -> Option<&Owner> {
-        let dir = item.lead.cwd.to_str()?.replace('/', "\\");
-        let matches = |d: &str| {
-            d.trim_start_matches(r"\\?\")
-                .replace('/', "\\")
-                .eq_ignore_ascii_case(&dir)
-        };
+        let matches = |d: &str| same_cwd(item, d);
         let agent = match item.lead.agent.as_str() {
             "claude" => "claude",
             "codex" => "codex",
@@ -403,17 +503,28 @@ impl Claims {
                     item.started.is_some_and(|t| *start <= t && t <= *end)
                         && cwd.as_deref().is_none_or(matches)
                 }
-                Check::Exec(start) => {
-                    item.exec
-                        && item
-                            .started
-                            .is_some_and(|t| t >= *start && t.abs_diff(*start) <= 30_000)
-                }
+                Check::Exec(start) => is_exec(item, *start),
             })
             .map(|(owner, _)| owner);
         let first = claims.next()?;
         claims.all(|owner| owner == first).then_some(first)
     }
+}
+
+fn is_exec(item: &Entry, start: i64) -> bool {
+    item.exec
+        && item.lead.agent == "codex"
+        && item
+            .started
+            .is_some_and(|t| t >= start && t.abs_diff(start) <= 30_000)
+}
+
+fn same_cwd(item: &Entry, cwd: &str) -> bool {
+    let normalized = |dir: &str| dir.trim_start_matches(r"\\?\").replace('/', "\\");
+    item.lead
+        .cwd
+        .to_str()
+        .is_some_and(|d| normalized(cwd).eq_ignore_ascii_case(&normalized(d)))
 }
 
 pub(super) fn attach(known: &[Lead], entries: &[Entry], claims: &Claims, rows: &mut [Value]) {

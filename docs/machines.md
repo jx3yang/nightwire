@@ -54,7 +54,9 @@ For a message sent in Discord, Nightwire can show a temporary **Discord** previe
 
 Open **Default** or press **Ctrl+K** to find a conversation. The standalone host checks the Windows user's Codex, Claude Code and Koji histories when the list refreshes. Press **F5** to check immediately. Each paired client sees the history on its selected host. Sessions already represented by a desktop or linked chat keep their existing row and folder.
 
-Expand a lead to see its subagents. Nightwire checks provider relationships first. It can also match a launch by Claude to a separate Codex or Claude session using the corresponding tool result, launch time and session metadata. An ambiguous match stays in **Default**. Select a child to inspect it and use **Alt+Left** to return to its lead.
+Expand a lead to see its subagents. Nightwire checks provider relationships first. It can also match a launch by Claude to a separate Codex or Claude session using the corresponding tool result, launch time and session metadata. Select a child to inspect it and use **Alt+Left** to return to its lead.
+
+When a PowerShell background job redirects Codex output, Claude's job receipt can lack the session ID. Nightwire checks the receipt, the explicit working directory and the complete literal prompt piped to `codex exec`. Exactly one matching execution must have started within 30 seconds of the launch. Matching titles alone never group chats. Ambiguous sessions stay separate.
 
 Opening a chat reads history without starting an agent. Sending resumes its saved session in its original working directory under the host's existing permissions. If the session says **Open elsewhere**, close its other writer before continuing here. A completed background job may still have a transcript after its temporary folder is gone.
 
@@ -129,7 +131,7 @@ Folders group chats across clients on the same host. They do not change the agen
 
 **Folders** keeps your custom order. Drag a heading to move a folder. The list temporarily collapses so you can drop it between other folders. **Latest** shows leads sorted by the newest activity anywhere in their branch. Expand a lead to open its subagents. Switching views preserves the current conversation, draft and folder order.
 
-A **blue dot** on a chat means that chat has a new reply. Bring the conversation into focus and scroll to the latest message to clear it on all paired clients of that host. The branch button shows **2 unread** when two subagent chats still have unread replies. Click it to expand the branch. Each subagent keeps its own read position. The folder dot stays until all its chats are read, including nested subagents.
+A **blue dot** marks a new reply in a lead session. Focus that chat and scroll to the latest message to clear the dot on every paired client. A folder keeps its dot until all its leads are read. Subagents have no read status. The number beside the lead counts all its subagents. Click it to expand the branch.
 
 Background refreshes, searching history and tool calls alone do not mark chats read. Existing history starts read. Terminal changes appear on the next inventory refresh. Reading a transcript directly in a terminal or in Discord does not send a read receipt.
 
@@ -138,9 +140,9 @@ If Latest looks unsorted and no unread dots appear, check the host with `.\deskt
 <details>
 <summary>Compare Folders and Latest with the same sample conversations</summary>
 
-![Folders with blue dots for new replies and a separate branch button for two unread subagents](desktop-folders.png)
+![Folders with blue dots for new lead replies and a branch button showing three subagents](desktop-folders.png)
 
-![Latest with the read lead at the top and two unread subagent chats on its branch button](desktop-latest.png)
+![Latest with a three-subagent branch and blue dots only on leads with new replies](desktop-latest.png)
 
 </details>
 

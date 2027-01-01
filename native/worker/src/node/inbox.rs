@@ -1,5 +1,6 @@
-//! Host-owned read positions. The client can only acknowledge a revision it
-//! rendered. A simultaneous reply increments the revision before the next read.
+//! Host-owned read positions for leads. Subagents contribute activity only.
+//! A client can only acknowledge a revision it rendered. A simultaneous reply
+//! increments the revision before the next read.
 use super::*;
 use nightwire_transcript::discovery::Sources;
 
@@ -35,7 +36,21 @@ CREATE TRIGGER IF NOT EXISTS mesh_seen_message AFTER UPDATE OF seen ON mesh_inbo
  INSERT INTO mesh_events(session,kind) VALUES(NEW.id,'seen');
 END;";
 
-pub(super) fn pending(db: &Connection, id: &str) -> Result<Option<i64>> {
+fn tracks_reads(node: &Node, id: &str) -> bool {
+    if id.starts_with(PREFIX) {
+        return node.inventory.is_external_lead(id);
+    }
+    !id.starts_with("child:") && !id.starts_with("new:")
+}
+
+pub(super) fn pending(node: &Node, id: &str) -> Result<Option<i64>> {
+    if !tracks_reads(node, id) {
+        return Ok(None);
+    }
+    pending_version(&node.db.lock().unwrap(), id)
+}
+
+fn pending_version(db: &Connection, id: &str) -> Result<Option<i64>> {
     Ok(db
         .query_row(
             "SELECT version FROM mesh_inbox WHERE id=? AND version>seen",
@@ -45,14 +60,19 @@ pub(super) fn pending(db: &Connection, id: &str) -> Result<Option<i64>> {
         .optional()?)
 }
 
-pub(super) fn seen(db: &Connection, v: &Value) -> Result<Value> {
+pub(super) fn seen(node: &Node, v: &Value) -> Result<Value> {
     let id = field(v, "id")?;
+    if !tracks_reads(node, id) {
+        // Older clients can still have a child receipt from before an update.
+        return Ok(json!({"status":"ok"}));
+    }
     let version = v["version"].as_i64().context("Version required")?;
+    let db = node.db.lock().unwrap();
     db.execute(
         "UPDATE mesh_inbox SET seen=version WHERE id=? AND version=? AND seen<version",
         params![id, version],
     )?;
-    Ok(json!({"status":"ok","unread":pending(db,id)?.is_some()}))
+    Ok(json!({"status":"ok","unread":pending_version(&db,id)?.is_some()}))
 }
 
 // Check only bytes appended since the last scan, outside the database lock.
@@ -75,7 +95,10 @@ pub(super) fn decorate(node: &Node, rows: &mut [Value], sources: Sources) -> Res
     let mut updates = Vec::new();
     for (id, source) in sources {
         let old = offsets.get(&id).copied();
-        if let Ok(Some(change)) = source.changes(old, started) {
+        if let Ok(Some(mut change)) = source.changes(old, started) {
+            if !tracks_reads(node, &id) {
+                change.reply = 0;
+            }
             updates.push((id, old, change));
         }
     }
@@ -112,11 +135,14 @@ pub(super) fn decorate(node: &Node, rows: &mut [Value], sources: Sources) -> Res
     for row in rows {
         let id = field(row, "id")?;
         if let Some((activity, version, seen)) = lookup.remove(id) {
+            let lead = row["parent"].is_null() && !id.starts_with("child:");
             row["activity_ms"] = activity
                 .max(row["activity_ms"].as_i64().unwrap_or_default())
                 .into();
-            row["unread"] = (version > seen).into();
-            row["version"] = version.into();
+            if lead {
+                row["unread"] = (version > seen).into();
+                row["version"] = version.into();
+            }
         }
     }
     Ok(())
@@ -125,6 +151,92 @@ pub(super) fn decorate(node: &Node, rows: &mut [Value], sources: Sources) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_and_indirect_children_have_activity_but_no_read_receipts() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let home = tmp.path();
+        let root = home.join(".claude/projects/sample");
+        let lead = "10000000-0000-4000-8000-000000000001";
+        let nested = "20000000-0000-4000-8000-000000000002";
+        let side = root.join(lead).join("subagents");
+        fs::create_dir_all(&side)?;
+        let intro = |sid, at| {
+            json!({"type":"user","sessionId":sid,"cwd":home,"isSidechain":false,
+            "timestamp":at,"message":{"role":"user","content":"Start"}})
+        };
+        let answer = |sid, agent: Option<&str>, at| {
+            json!({"type":"assistant","sessionId":sid,
+            "agentId":agent,"isSidechain":agent.is_some(),"timestamp":at,
+            "message":{"role":"assistant","content":[{"type":"text","text":"Finished"}]}})
+        };
+        for (sid, at) in [
+            (lead, "2026-01-01T00:00:00Z"),
+            (nested, "2026-01-01T00:00:02Z"),
+        ] {
+            fs::write(
+                root.join(format!("{sid}.jsonl")),
+                format!("{}\n{}\n", intro(sid, at), answer(sid, None, at)),
+            )?;
+        }
+        let call = json!({"type":"assistant","timestamp":"2026-01-01T00:00:01Z","sessionId":lead,"agentId":"aabbcc","isSidechain":true,
+            "message":{"content":[{"type":"tool_use","name":"Bash","id":"test","input":{"command":"python spawnterm.py claude"}}]}});
+        let result = json!({"type":"user","timestamp":"2026-01-01T00:00:03Z","sessionId":lead,"agentId":"aabbcc","isSidechain":true,
+            "message":{"content":[{"type":"tool_result","tool_use_id":"test","content":format!("created claude:{nested} in {}",home.display())}]}});
+        fs::write(
+            side.join("agent-aabbcc.jsonl"),
+            format!(
+                "{call}\n{result}\n{}\n",
+                answer(lead, Some("aabbcc"), "2026-01-01T00:00:04Z")
+            ),
+        )?;
+
+        let mut node = Node::open(Connection::open_in_memory()?, home.into(), false)?;
+        node.inventory = Inventory::for_profile(home.into());
+        node.db
+            .lock()
+            .unwrap()
+            .execute("UPDATE mesh_epoch SET started=1", [])?;
+        let list = node.list(vec![], Value::Null)?;
+        let rows = list["sessions"].as_array().unwrap();
+        let parent = rows
+            .iter()
+            .find(|r| r["external"] == true && r["parent"].is_null())
+            .unwrap();
+        assert_eq!(parent["unread"], true);
+        let id = field(parent, "id")?;
+        assert_eq!(pending(&node, id)?, Some(1));
+        let child = rows.iter().find(|r| r["parent"] == id).unwrap();
+        let indirect = rows.iter().find(|r| r["parent"] == child["id"]).unwrap();
+        assert!(field(child, "id")?.starts_with("child:"));
+        assert!(field(indirect, "id")?.starts_with(PREFIX));
+        for row in [child, indirect] {
+            let branch = field(row, "id")?;
+            assert!(row["activity_ms"].as_i64() > parent["activity_ms"].as_i64());
+            assert!(row.get("unread").is_none() && row.get("version").is_none());
+            let db = node.db.lock().unwrap();
+            assert_eq!(pending_version(&db, branch)?, None);
+            // An earlier release left this version in the database.
+            db.execute("UPDATE mesh_inbox SET version=7 WHERE id=?", [branch])?;
+            drop(db);
+            assert_eq!(pending(&node, branch)?, None);
+            assert_eq!(
+                seen(&node, &json!({"id":branch,"version":7}))?,
+                json!({"status":"ok"})
+            );
+            assert_eq!(pending_version(&node.db.lock().unwrap(), branch)?, Some(7));
+        }
+        let refreshed = node.list(vec![], Value::Null)?;
+        assert!(
+            refreshed["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["parent"].is_string())
+                .all(|row| row.get("unread").is_none() && row.get("version").is_none())
+        );
+        assert_eq!(seen(&node, &json!({"id":id,"version":1}))?["unread"], false);
+        Ok(())
+    }
     #[tokio::test]
     async fn reads_do_not_ack_and_old_clients_cannot_clear_newer_messages() -> Result<()> {
         let tmp = tempfile::tempdir()?;

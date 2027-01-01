@@ -10,6 +10,75 @@ fn parent() -> Owner {
 }
 
 #[test]
+fn redirected_exec_needs_a_valid_receipt_and_unique_literal_prompt() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let cwd = tmp.path().join("example project");
+    let cmd = format!(
+        "Set-Location '{}'; @'\r\nSame heading\r\nTask A\r\n'@ | codex exec -C '{}' -o result.txt - *> out.log",
+        cwd.display(),
+        cwd.display()
+    );
+    let call = json!({"type":"assistant","timestamp":"2026-12-31T19:03:00Z","message":{"content":[
+        {"type":"tool_use","name":"PowerShell","id":"launch","input":{"command":cmd,"run_in_background":true}}
+    ]}});
+    let job = env::temp_dir()
+        .join("claude/123456780abcdef0")
+        .join(PARENT)
+        .join("tasks/abc-123.output");
+    let mut result = json!({"type":"user","timestamp":"2026-12-31T19:03:01Z","toolUseResult":{
+        "backgroundTaskId":"wrong","backgroundOutputPath":job
+    },"message":{"content":[{"type":"tool_result","tool_use_id":"launch","content":"running"}]}});
+    let mut evidence = Evidence::default();
+    let file = tmp.path().join("rollout.jsonl");
+    let save = |suffix: &str| {
+        fs::write(
+            &file,
+            json!({"type":"event_msg","payload":{
+                "type":"user_message","message":format!("Same heading\nTask {suffix}")
+            }})
+            .to_string(),
+        )
+    };
+    save("A")?;
+    let mut child = Entry::new("codex", CHILD, cwd.clone(), &file, "Same heading").unwrap();
+    child.exec = true;
+    child.started = millis(&json!("2026-12-31T19:03:03Z"));
+    let matches = |e: &Evidence, entries: &[Entry]| {
+        let mut claims = Claims::new(tmp.path());
+        claims.add(&parent(), e);
+        claims.match_piped(entries);
+        claims.owner(&entries[0]) == Some(&parent())
+    };
+    evidence.observe(&parent(), &call);
+    evidence.observe(&parent(), &result);
+    assert!(!matches(&evidence, std::slice::from_ref(&child)));
+    result["toolUseResult"]["backgroundTaskId"] = "abc-123".into();
+    evidence.observe(&parent(), &call);
+    evidence.observe(&parent(), &result);
+    assert!(matches(&evidence, std::slice::from_ref(&child)));
+    let mut sibling = child.clone();
+    sibling.lead.sid = "30000000-0000-4000-8000-000000000003".into();
+    assert!(!matches(&evidence, &[child.clone(), sibling.clone()]));
+    sibling.lead.cwd = tmp.path().into();
+    assert!(matches(&evidence, &[child.clone(), sibling]));
+    child.exec = false;
+    assert!(!matches(&evidence, std::slice::from_ref(&child)));
+    child.exec = true;
+    save("B")?;
+    assert!(!matches(&evidence, &[child]));
+    for modified in [
+        cmd.replace("exec ", "exec resume "),
+        cmd.replace("-C ", "-c "),
+        cmd.replace("@'", "@\""),
+        cmd.replace("| codex", "| echo codex"),
+        cmd.replace(" - *> ", " *> "),
+    ] {
+        assert!(PipedExec::parse(&modified).is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn claude_launch_checks_job_paths_finished_marker_timing_and_unique_exec() -> Result<()> {
     let id = "abc-12";
     let path = env::temp_dir()
@@ -56,6 +125,7 @@ fn claude_launch_checks_job_paths_finished_marker_timing_and_unique_exec() -> Re
     let mut e = Evidence::default();
     e.proof.push(Proof::Job {
         path: file.clone(),
+        piped: None,
         start: 50,
         resolved: Default::default(),
     });
