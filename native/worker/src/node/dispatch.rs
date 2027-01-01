@@ -166,8 +166,10 @@ fn time(row: &Value) -> i64 {
 pub(super) fn decorate(db: &Connection, b: &Binding, row: &mut Value) -> Result<()> {
     let mut q=db.prepare_cached("SELECT state,updated,model,effort FROM sessions LEFT JOIN preferences USING(id) WHERE id=?")?;
     let mut local = q.query([&b.key])?;
+    row["activity_ms"] = (b.updated * 1000).into();
     row["owned"] = false.into();
     if let Some(r) = local.next()? {
+        row["activity_ms"] = (b.updated.max(r.get::<_, i64>(1)?) * 1000).into();
         let state: String = r.get(0)?;
         if state == "Running" || (!b.busy && r.get::<_, i64>(1)? >= b.updated) {
             row["owned"] = (state == "Running").into();

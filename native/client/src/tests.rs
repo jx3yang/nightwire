@@ -74,6 +74,34 @@ fn press(key: Key, modifiers: Modifiers) -> Event {
 }
 
 #[test]
+fn only_visible_latest_page_is_acknowledged() {
+    let (mut client, mut jobs) = fixture();
+    client.history.unread_version = Some(7);
+    client.mark_visible(false);
+    client.history.reading_back = true;
+    client.mark_visible(true);
+    client.history.reading_back = false;
+    client.history.deferred_tail = true;
+    client.mark_visible(true);
+    assert!(jobs.try_recv().is_err());
+    client.history.deferred_tail = false;
+    client.mark_visible(true);
+    client.mark_visible(true);
+    let job = jobs.try_recv().unwrap();
+    assert_eq!(job.body, json!({"op":"seen","id":"linked:0","version":7}));
+    assert!(jobs.try_recv().is_err());
+    let row = client
+        .sessions
+        .iter_mut()
+        .find(|r| r["id"] == "linked:0")
+        .unwrap();
+    row["version"] = 8.into();
+    row["unread"] = true.into();
+    client.reply((job, Some(json!({"unread":false}))));
+    assert_eq!(client.row().unwrap()["unread"], true);
+}
+
+#[test]
 fn editor_word_deletion_newline_and_send() {
     let (mut state, mut rx) = fixture();
     let ctx = Context::default();
@@ -996,6 +1024,47 @@ fn persistent_and_model_fit_at_minimum_width() {
             );
         }
     }
+}
+
+#[test]
+fn reorder_folders_and_switch_to_activity_without_losing_the_draft() {
+    let (mut s, mut rx) = fixture();
+    for name in ["Art", "Code"] {
+        s.organize(library::Edit::Folder { old: None, name })
+            .unwrap();
+    }
+    s.draft().text = "stay here".into();
+    s.sessions
+        .iter_mut()
+        .find(|row| row["id"] == "linked:2")
+        .unwrap()["activity_ms"] = 999.into();
+    let ctx = Context::default();
+    let mut desktop = view::Desktop::new(&ctx);
+    let mut paint =
+        |s: &mut State, events| painted(&ctx, &mut desktop, s, vec2(1140., 800.), events);
+    paint(&mut s, vec![]);
+    let labels = paint(&mut s, vec![]);
+    let start = point(&labels, "Code");
+    let end = point(&labels, "Art") - vec2(0., 10.);
+    paint(&mut s, pointer(start, true));
+    paint(&mut s, vec![Event::PointerMoved(end)]);
+    paint(&mut s, vec![Event::PointerMoved(end)]);
+    paint(&mut s, pointer(end, false));
+    let labels = paint(&mut s, vec![]);
+    assert_eq!(s.library.ordered_folders(), vec!["Code", "Art", ""]);
+    let tab = point(&labels, "Latest");
+    paint(&mut s, pointer(tab, true));
+    paint(&mut s, pointer(tab, false));
+    let labels = paint(&mut s, vec![]);
+    assert!(!labels.iter().any(|(name, _, _)| name == "Default"));
+    assert!(point(&labels, "Studio lights").y < point(&labels, "Orbital mechanics").y);
+    let tab = point(&labels, "Folders");
+    paint(&mut s, pointer(tab, true));
+    paint(&mut s, pointer(tab, false));
+    let labels = paint(&mut s, vec![]);
+    assert!(point(&labels, "Code").y < point(&labels, "Art").y);
+    assert_eq!(s.draft().text, "stay here");
+    assert!(rx.try_recv().is_err());
 }
 
 #[test]

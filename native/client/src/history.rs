@@ -158,6 +158,7 @@ pub struct History {
     pending_inputs: Vec<i64>,
     pub before: Option<String>,
     pub loaded: bool,
+    pub unread_version: Option<i64>,
     pub owned: bool,
     pub steer: Option<String>,
     pub question: Option<Question>,
@@ -340,6 +341,7 @@ impl History {
             self.deferred_tail = true;
             return;
         }
+        self.unread_version = v["unread_version"].as_i64();
         self.deferred_tail = false;
         self.source = field(v, "source").into();
         // A transcript can lag the acknowledgement while the CLI starts up.

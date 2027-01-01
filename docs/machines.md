@@ -75,7 +75,9 @@ The window and host update separately. A newer window can show local history on 
 | Delete the previous word | Ctrl+Backspace |
 | Find a session | Ctrl+K, type a name, press Enter |
 | Rename or move a session | Click the chat title, press F2, or right-click the session |
-| Create a folder | Folder-plus beside **Sessions** |
+| Create a folder | Folder-plus beside **Latest** in Folders view |
+| Switch between manual and recent order | Choose **Folders** or **Latest** above the session list |
+| Reorder folders, including Default | Drag a folder heading above or below another heading |
 | Reorder or move a whole branch | Drag the lead to the insertion line or a folder heading |
 | Move into a new folder | Drag the lead to **Drop in new folder**, then name it |
 | Cycle through visible sessions | Ctrl+Tab or Ctrl+Shift+Tab |
@@ -89,6 +91,21 @@ The window and host update separately. A newer window can show local history on 
 | Settings and shortcuts | Gear beside the machine selector, F1 or Ctrl+, |
 | Reopen with the latest tested desktop build | Ctrl+Shift+R |
 | Refresh | F5 |
+
+### Folders, Latest and unread messages
+
+**Folders** keeps your custom order. Drag a heading to move a folder. The list temporarily collapses so you can drop it between other folders. **Latest** shows leads sorted by the newest activity anywhere in their branch. Expand a lead to open its subagents. Switching views preserves the current conversation, draft and folder order.
+
+A **blue dot** means a chat has a new reply. It also appears on the parent and folder, even when collapsed. Bring the conversation into focus and scroll to the latest message to clear it on all paired clients of that host. Opening a parent leaves unread children marked. Background refreshes, searching history and tool calls alone do not mark chats read. Existing history starts read. Terminal changes appear on the next inventory refresh. Reading a transcript directly in a terminal or in Discord does not send a read receipt.
+
+<details>
+<summary>Compare Folders and Latest with the same sample conversations</summary>
+
+![Folders view with blue dots on two chats and their folders](desktop-folders.png)
+
+![Latest view with the same two chats at the top](desktop-latest.png)
+
+</details>
 
 **Default** holds every session without a custom folder. Drag a lead above or below another session to place it there, including across folders. Its subagents follow it. Hold near the top or bottom edge of the list to scroll. Drop on a folder heading to move into it, even if it’s collapsed. The **Drop in new folder** target appears above the list during a drag. Cancel the naming dialog to leave the session in place.
 

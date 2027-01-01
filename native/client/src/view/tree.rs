@@ -10,6 +10,7 @@ enum Entry {
         folder: String,
         count: usize,
         folded: bool,
+        unread: bool,
     },
     Chat(Row),
 }
@@ -20,6 +21,10 @@ impl Entry {
             _ => None,
         }
     }
+}
+struct FolderDrag {
+    name: String,
+    machine: usize,
 }
 struct Dragged {
     id: String,
@@ -36,6 +41,8 @@ pub(super) struct Tree {
     error: Option<&'static str>,
     version: u64,
     dirty: bool,
+    latest: bool,
+    sorting: bool,
     find: bool,
     pub(super) reveal: bool,
 }
@@ -45,6 +52,7 @@ struct Row {
     children: usize,
     last: bool,
     guides: u64,
+    unread: bool,
 }
 
 fn matches(s: &Value, book: &Library, query: &str) -> bool {
@@ -59,7 +67,13 @@ fn matches(s: &Value, book: &Library, query: &str) -> bool {
                 .contains(query))
 }
 
-fn rows(items: &[Value], open: &HashSet<String>, query: &str, book: &Library) -> Vec<Row> {
+fn rows(
+    items: &[Value],
+    open: &HashSet<String>,
+    query: &str,
+    book: &Library,
+    latest: bool,
+) -> Vec<Row> {
     let indices: HashMap<_, _> = items
         .iter()
         .enumerate()
@@ -68,6 +82,11 @@ fn rows(items: &[Value], open: &HashSet<String>, query: &str, book: &Library) ->
     let mut groups = vec![Vec::new(); items.len()];
     let mut roots = vec![];
     let mut matched = vec![query.is_empty(); items.len()];
+    let mut activity: Vec<_> = items
+        .iter()
+        .map(|v| v["activity_ms"].as_i64().unwrap_or_default())
+        .collect();
+    let mut unread: Vec<_> = items.iter().map(|v| v["unread"] == true).collect();
     let mut counts = vec![0; items.len()];
     let parent = |i: usize| indices.get(field(&items[i], "parent")).copied();
     for (i, s) in items.iter().enumerate() {
@@ -92,10 +111,16 @@ fn rows(items: &[Value], open: &HashSet<String>, query: &str, book: &Library) ->
         matched[i] |= matches(s, book, query);
         for j in chain {
             counts[j] += 1;
+            activity[j] = activity[j].max(activity[i]);
+            unread[j] |= s["unread"] == true;
             matched[j] |= matched[i];
         }
     }
-    book.sort(&mut roots, items);
+    if latest {
+        roots.sort_by_key(|&i| std::cmp::Reverse(activity[i]));
+    } else {
+        book.sort(&mut roots, items);
+    }
     let mut stack: Vec<_> = roots
         .iter()
         .rev()
@@ -111,6 +136,7 @@ fn rows(items: &[Value], open: &HashSet<String>, query: &str, book: &Library) ->
             depth,
             last,
             children: counts[item],
+            unread: unread[item],
             guides,
         });
         if !query.is_empty() || open.contains(field(&items[item], "id")) {
@@ -128,8 +154,17 @@ fn rows(items: &[Value], open: &HashSet<String>, query: &str, book: &Library) ->
     visible
 }
 
-fn arranged(s: &State, expanded: &HashSet<String>, query: &str) -> Vec<Entry> {
-    let raw = rows(&s.sessions, expanded, query, &s.library);
+fn arranged(
+    s: &State,
+    expanded: &HashSet<String>,
+    query: &str,
+    latest: bool,
+    sorting: bool,
+) -> Vec<Entry> {
+    let raw = rows(&s.sessions, expanded, query, &s.library, latest);
+    if latest {
+        return raw.into_iter().map(Entry::Chat).collect();
+    }
     let mut groups = HashMap::<&str, Vec<Row>>::new();
     let mut folder = "";
     for row in raw {
@@ -139,20 +174,16 @@ fn arranged(s: &State, expanded: &HashSet<String>, query: &str) -> Vec<Entry> {
         groups.entry(folder).or_default().push(row);
     }
     let mut out = vec![];
-    for (folder, collapsed) in s
-        .library
-        .folders
-        .iter()
-        .map(|(k, c)| (k.as_str(), *c))
-        .chain([("", s.library.default_folded)])
-    {
+    for folder in s.library.ordered_folders() {
+        let collapsed = s.library.collapsed(folder);
         let bucket = groups.remove(folder).unwrap_or_default();
         if bucket.is_empty() && !query.is_empty() {
             continue;
         }
-        let folded = collapsed && query.is_empty();
+        let folded = sorting || (collapsed && query.is_empty());
         out.push(Entry::Heading {
             folder: folder.into(),
+            unread: bucket.iter().any(|r| r.unread),
             count: bucket.iter().filter(|r| r.depth == 0).count(),
             folded,
         });
@@ -163,22 +194,42 @@ fn arranged(s: &State, expanded: &HashSet<String>, query: &str) -> Vec<Entry> {
     out
 }
 
+fn unread_dot(p: &Painter, center: Pos2, t: &Theme) {
+    p.circle_filled(center, 6., t.panel);
+    p.circle_filled(center, 4., Color32::from_rgb(105, 184, 255));
+}
+
 fn heading(
     ui: &mut Ui,
     area: Rect,
-    name: &str,
-    count: usize,
-    folded: bool,
+    entry: &Entry,
+    machine: usize,
     t: &Theme,
     editor: &mut Editor,
 ) -> (bool, Option<std::sync::Arc<Dragged>>) {
+    let Entry::Heading {
+        folder: name,
+        count,
+        folded,
+        unread,
+    } = entry
+    else {
+        unreachable!()
+    };
+    let folded = *folded;
     let options = Rect::from_center_size(area.right_center() - vec2(16., 0.), vec2(29., 29.));
     let mut hit = area;
     let editing = !name.is_empty() && !DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx());
     if editing {
         hit.max.x = options.left();
     }
-    let r = ui.interact(hit, ui.id().with(("group", name)), Sense::click());
+    let r = ui.interact(hit, ui.id().with(("group", name)), Sense::click_and_drag());
+    if r.drag_started() {
+        r.dnd_set_drag_payload(FolderDrag {
+            name: name.clone(),
+            machine,
+        });
+    }
     let label_text = folder_label(name);
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label_text));
     let hot = hover(ui, &r);
@@ -198,6 +249,9 @@ fn heading(
         MUTED,
     );
     icon(p, left + vec2(32., 0.), Icon::Folder, t.accent);
+    if *unread {
+        unread_dot(p, left + vec2(40., -8.), t);
+    }
     let count_text = p.text(
         options.left_center() - vec2(5., 0.),
         Align2::RIGHT_CENTER,
@@ -239,9 +293,9 @@ fn heading(
     let moved = r.dnd_release_payload::<Dragged>();
     r.on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(if folded {
-            "Expand folder"
+            "Expand · Drag to reorder"
         } else {
-            "Collapse folder"
+            "Collapse · Drag to reorder"
         });
     (toggle, moved)
 }
@@ -367,7 +421,13 @@ pub(super) fn short_state(status: &str) -> &str {
 impl Tree {
     pub fn cycle(&mut self, state: &mut State, back: bool) {
         if self.version != state.list_version || self.dirty {
-            self.rows = arranged(state, &self.expanded, &self.query);
+            self.rows = arranged(
+                state,
+                &self.expanded,
+                &self.query,
+                self.latest,
+                self.sorting,
+            );
             self.version = state.list_version;
             self.dirty = false;
         }
@@ -444,12 +504,16 @@ impl Tree {
     }
     pub fn show(&mut self, ui: &mut Ui, s: &mut State, t: &Theme, editor: &mut Editor) -> bool {
         let open_match = self.search_bar(ui);
-        let leads = s
-            .sessions
-            .iter()
-            .filter(|v| v["parent"].is_null() && v["id"] != NEW)
-            .count();
         ui.add_space(5.);
+        let sorting =
+            DragAndDrop::payload::<FolderDrag>(ui.ctx()).filter(|d| d.machine == s.target.0);
+        if sorting.is_some() != self.sorting {
+            self.dirty = true;
+            self.sorting = sorting.is_some();
+        }
+        if self.sorting {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
         let drag = DragAndDrop::payload::<Dragged>(ui.ctx()).filter(|d| d.machine == s.target.0);
         if let Some(ref source) = drag {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
@@ -457,20 +521,40 @@ impl Tree {
             drop_target(ui, t, editor);
         } else {
             ui.horizontal(|ui| {
-                ui.add_space(5.);
-                ui.label(
-                    RichText::new("SESSIONS")
-                        .size(11.)
-                        .extra_letter_spacing(1.4)
-                        .color(MUTED),
-                );
-                ui.label(RichText::new(leads.to_string()).size(12.).color(t.accent));
+                ui.spacing_mut().item_spacing.x = 3.;
+                for (latest, caption) in [(false, "Folders"), (true, "Latest")] {
+                    let (area, r) = ui.allocate_exact_size(
+                        vec2(if latest { 56. } else { 62. }, 28.),
+                        Sense::click(),
+                    );
+                    let active = self.latest == latest;
+                    let hot = hover(ui, &r);
+                    ui.painter().rect_filled(
+                        area,
+                        9,
+                        t.accent
+                            .gamma_multiply(if active { 0.16 } else { 0.085 * hot }),
+                    );
+                    ui.painter().text(
+                        area.center(),
+                        Align2::CENTER_CENTER,
+                        caption,
+                        FontId::proportional(13.),
+                        if active { t.accent } else { MUTED },
+                    );
+                    r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, caption));
+                    if r.on_hover_cursor(CursorIcon::PointingHand).clicked() && !active {
+                        self.latest = latest;
+                        self.dirty = true;
+                        self.reveal = false;
+                    }
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if tool(ui, Icon::Refresh, "Refresh sessions   F5", MUTED).clicked() {
                         s.refresh();
                         s.read(false);
                     }
-                    if tool(ui, Icon::NewFolder, "New folder", MUTED).clicked() {
+                    if !self.latest && tool(ui, Icon::NewFolder, "New folder", MUTED).clicked() {
                         editor.folder(None);
                     }
                 });
@@ -487,7 +571,7 @@ impl Tree {
         let changed = q != self.query;
         if self.dirty || self.version != s.list_version || changed {
             self.query = q;
-            self.rows = arranged(s, &self.expanded, &self.query);
+            self.rows = arranged(s, &self.expanded, &self.query, self.latest, self.sorting);
             self.version = s.list_version;
             self.dirty = false;
         }
@@ -517,10 +601,14 @@ impl Tree {
         }
         let mut toggle = None;
         let mut collapse = None;
+        let mut reorder = None;
         let mut moved: Option<Placement> = None;
-        let mut list = ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .id_salt(("sessions", s.target.0));
+        let mut list = ScrollArea::vertical().auto_shrink([false, false]).id_salt((
+            "sessions",
+            s.target.0,
+            self.latest,
+            self.sorting,
+        ));
         if changed {
             list = list.vertical_scroll_offset(0.);
         }
@@ -534,18 +622,39 @@ impl Tree {
         }
         ui.spacing_mut().item_spacing.y = 0.;
         list.show_rows(ui, 55., self.rows.len(), |ui, range| {
-            if drag.is_some() {
+            if drag.is_some() || self.sorting {
                 scroll_at_edge(ui);
             }
             for i in range {
                 let (_, mut area) = ui.allocate_space(vec2(ui.available_width() - 7., 55.));
                 let info = match &self.rows[i] {
-                    Entry::Heading {
-                        folder,
-                        count,
-                        folded,
-                    } => {
-                        let (flip, drop) = heading(ui, area, folder, *count, *folded, t, editor);
+                    entry @ Entry::Heading { folder, .. } => {
+                        let (flip, drop) = heading(ui, area, entry, s.target.0, t, editor);
+                        if let Some(src) = &sorting {
+                            if &src.name == folder {
+                                ui.painter().rect_stroke(
+                                    area.shrink2(vec2(0., 6.)),
+                                    9,
+                                    Stroke::new(1_f32, t.accent),
+                                    StrokeKind::Inside,
+                                );
+                            } else if let Some(at) = ui.input(|i| i.pointer.interact_pos())
+                                && ui.clip_rect().contains(at)
+                                && area.contains(at)
+                            {
+                                let after = at.y >= area.center().y;
+                                let y = if after {
+                                    area.bottom() - 1.
+                                } else {
+                                    area.top() + 1.
+                                };
+                                ui.painter()
+                                    .hline(area.x_range(), y, Stroke::new(2_f32, t.accent));
+                                if ui.input(|i| i.pointer.primary_released()) {
+                                    reorder = Some((src.name.clone(), folder.clone(), after));
+                                }
+                            }
+                        }
                         if flip {
                             collapse = Some(folder.clone());
                         }
@@ -587,7 +696,7 @@ impl Tree {
                     .interact(
                         hit,
                         ui.id().with(id),
-                        if info.depth == 0 {
+                        if info.depth == 0 && !self.latest {
                             Sense::click_and_drag()
                         } else {
                             Sense::click()
@@ -689,6 +798,9 @@ impl Tree {
                 }
                 let c = area.left_center() + vec2(22., 0.);
                 agent_mark(p, c, agent);
+                if info.unread {
+                    unread_dot(p, c + vec2(11., -11.), t);
+                }
                 let mut text = hit;
                 text.min.x = c.x + 22.;
                 text.max.x -= 5.;
@@ -768,6 +880,16 @@ impl Tree {
                 }
             }
         });
+        if let Some((name, anchor, after)) = reorder {
+            self.error = s
+                .organize(Edit::MoveFolder {
+                    name: &name,
+                    anchor: &anchor,
+                    after,
+                })
+                .err();
+            ui.ctx().request_repaint();
+        }
         if let Some(folder) = collapse {
             self.error = s.organize(Edit::Toggle(&folder)).err();
             self.search.clear();
@@ -825,6 +947,29 @@ impl Tree {
 }
 
 #[test]
+fn collapsed_folder_keeps_unread_descendants_visible() {
+    let (mut s, _) = crate::tests::fixture();
+    s.organize(Edit::Session {
+        id: "linked:0",
+        title: "",
+        folder: Some("Testing"),
+    })
+    .unwrap();
+    s.organize(Edit::Toggle("Testing")).unwrap();
+    let child = s
+        .sessions
+        .iter()
+        .position(|v| v["id"] == "child:0:1")
+        .unwrap();
+    for unread in [true, false] {
+        s.sessions[child]["unread"] = unread.into();
+        let entries = arranged(&s, &HashSet::new(), "", false, false);
+        assert!(
+            matches!(&entries[0],Entry::Heading{folder,unread:flag,folded:true,..} if folder=="Testing" && *flag==unread)
+        );
+    }
+}
+#[test]
 fn expand_and_search_include_real_ancestors() {
     use serde_json::json;
     let items = vec![
@@ -833,20 +978,38 @@ fn expand_and_search_include_real_ancestors() {
         json!({"id":"child","parent":"lead"}),
         json!({"id":"grandchild","name":"Typesetter","parent":"child"}),
     ];
-    let folded = rows(&items, &Default::default(), "", &Library::default());
+    let folded = rows(&items, &Default::default(), "", &Library::default(), false);
     assert_eq!(folded.len(), 2);
     assert_eq!(folded[0].children, 2);
+    let mut active = items.clone();
+    active[1]["activity_ms"] = 10.into();
+    active[3]["activity_ms"] = 15.into();
+    active[3]["unread"] = true.into();
+    let latest = rows(&active, &Default::default(), "", &Library::default(), true);
+    assert!(latest[0].unread && latest[0].item == 0);
+    active[1]["activity_ms"] = 20.into();
+    assert_eq!(
+        rows(&active, &Default::default(), "", &Library::default(), true)[0].item,
+        1
+    );
     assert_eq!(
         rows(
             &items,
             &HashSet::from(["lead".into()]),
             "",
-            &Library::default()
+            &Library::default(),
+            false
         )
         .len(),
         3
     );
-    let found = rows(&items, &Default::default(), "type", &Library::default());
+    let found = rows(
+        &items,
+        &Default::default(),
+        "type",
+        &Library::default(),
+        false,
+    );
     assert_eq!(
         found.iter().map(|r| (r.item, r.depth)).collect::<Vec<_>>(),
         [(0, 0), (2, 1), (3, 2)]

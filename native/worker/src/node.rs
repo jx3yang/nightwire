@@ -9,6 +9,7 @@ use std::io::IsTerminal;
 
 mod dispatch;
 pub(crate) mod durable;
+mod inbox;
 pub(crate) mod lineage;
 pub(crate) mod linked;
 mod shared;
@@ -212,6 +213,7 @@ impl Node {
             END;
             UPDATE sessions SET state='Interrupted' WHERE state='Running' AND id NOT IN (SELECT id FROM mesh_runs);")?;
         db.execute_batch(shared::SCHEMA)?;
+        db.execute_batch(inbox::SCHEMA)?;
         Ok(Self::from_db(db, cwd, full))
     }
     fn from_db(db: Connection, cwd: PathBuf, full: bool) -> Self {
@@ -227,6 +229,23 @@ impl Node {
         }
     }
     async fn handle(self: &Arc<Self>, v: Value) -> Result<Value> {
+        let op = field(&v, "op")?;
+        if op == "seen" {
+            return inbox::seen(&self.db.lock().unwrap(), &v);
+        }
+        // Capture before loading the page. A concurrent reply must remain unread.
+        let pending = if op == "read" && v.get("before").is_none() {
+            inbox::pending(&self.db.lock().unwrap(), field(&v, "id")?)?
+        } else {
+            None
+        };
+        let mut reply = self.process(v).await?;
+        if let Some(version) = pending {
+            reply["unread_version"] = version.into();
+        }
+        Ok(reply)
+    }
+    async fn process(self: &Arc<Self>, v: Value) -> Result<Value> {
         let op = field(&v, "op")?;
         let before = v["before"].as_str();
         let timeline = v["timeline"] == true;
@@ -400,9 +419,9 @@ impl Node {
         {
             let db = self.db.lock().unwrap();
             let mut q = db.prepare(
-                "SELECT id,name,agent,state,model,effort FROM sessions LEFT JOIN preferences USING(id) WHERE cwd=? AND id NOT LIKE 'linked:%' AND id NOT LIKE 'external-%' ORDER BY updated DESC",
+                "SELECT id,name,agent,state,model,effort,updated FROM sessions LEFT JOIN preferences USING(id) WHERE cwd=? AND id NOT LIKE 'linked:%' AND id NOT LIKE 'external-%' ORDER BY updated DESC",
             )?;
-            for row in q.query_map([cwd],|r|Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"agent":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?,"model":r.get::<_,Option<String>>(4)?,"effort":r.get::<_,Option<String>>(5)?})))?{sessions.push(row?);}
+            for row in q.query_map([cwd],|r|Ok(json!({"id":r.get::<_,String>(0)?,"name":r.get::<_,String>(1)?,"agent":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?,"model":r.get::<_,Option<String>>(4)?,"effort":r.get::<_,Option<String>>(5)?,"activity_ms":r.get::<_,Option<i64>>(6)?.unwrap_or_default()*1000})))?{sessions.push(row?);}
         }
         sessions.extend(linked);
         lineage::append(
@@ -588,6 +607,10 @@ impl Node {
             id.clone()
         };
         tx.execute("INSERT INTO sent VALUES(?,?)", params![key, response_id])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO mesh_addresses VALUES(?,?)",
+            params![id, response_id],
+        )?;
         tx.execute("DELETE FROM desktop_followups WHERE id=?", [&id])?;
         tx.execute("INSERT INTO desktop_history(id,prompt,answer,created,updated) VALUES(?,?,'',unixepoch(),unixepoch())",params![id,prompt])?;
         tx.execute(

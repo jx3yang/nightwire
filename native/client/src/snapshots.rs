@@ -89,6 +89,8 @@ fn render_synthetic_conversations() {
         ("images", vec2(1140., 866.), 1.),
         ("images-narrow", vec2(420., 555.), 1.5),
         ("images-zoom", vec2(1050., 760.), 1.),
+        ("folders", vec2(1140., 800.), 1.),
+        ("latest", vec2(1140., 800.), 1.),
         ("activity", vec2(1140., 800.), 1.),
         ("activity-open", vec2(1140., 800.), 1.),
         ("organize", vec2(950., 740.), 1.),
@@ -133,6 +135,15 @@ fn render_synthetic_conversations() {
             "activity" | "activity-open" | "organize" | "persistent"
         ) {
             activity_fixture(&mut s);
+        }
+        if matches!(name, "folders" | "latest") {
+            activity_fixture(&mut s);
+            for item in &mut s.sessions {
+                if matches!(item["id"].as_str(), Some("linked:3" | "linked:5")) {
+                    item["unread"] = true.into();
+                    item["activity_ms"] = 1000.into();
+                }
+            }
         }
         if name.starts_with("live") {
             s.local = Some(0);
@@ -203,6 +214,7 @@ fn render_synthetic_conversations() {
             s.history.owned = true;
         }
         let click = match name {
+            "latest" => Some(pos2(120., 136.)),
             "images-zoom" => Some(pos2(370., 568.)),
             "source" => Some(pos2(915., 44.)),
             "activity-open" => Some(pos2(450., 277.)),

@@ -607,6 +607,18 @@ impl Desktop {
                     self.welcome(&mut messages, s);
                 } else {
                     self.timeline.show(&mut messages, s, &self.theme);
+                    if !self.settings_open
+                        && !self.editor.open()
+                        && !self.closing
+                        && !self.updates.replacing()
+                        && !Popup::is_any_open(ctx)
+                        && area.is_positive()
+                        && !ctx.will_discard()
+                    {
+                        s.mark_visible(
+                            ctx.input(|i| i.focused && i.viewport().minimized != Some(true)),
+                        );
+                    }
                 }
                 let mut composer = panel(ui, bottom, "compose");
                 composer::show(&mut composer, s, &self.theme);

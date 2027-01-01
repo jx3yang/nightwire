@@ -2,7 +2,7 @@
 //! messages enter a desktop page. No plaintext checkpoint is written.
 use super::*;
 use sha2::{Digest, Sha256};
-fn checkpoint(path: &Path) -> Result<(PathBuf, Value)> {
+pub(super) fn checkpoint(path: &Path) -> Result<(PathBuf, Value)> {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::{
         Foundation::LocalFree,
@@ -61,7 +61,7 @@ pub fn root(home: &Path) -> PathBuf {
         .join("koji-code")
 }
 
-fn visible(item: &Value) -> Option<(&'static str, String)> {
+pub(super) fn visible(item: &Value) -> Option<(&'static str, String)> {
     if !matches!(item["type"].as_str(), None | Some("message")) {
         return None;
     }

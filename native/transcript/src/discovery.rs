@@ -7,6 +7,8 @@ use std::{
     time::SystemTime,
 };
 
+mod changes;
+pub use changes::{Source, Sources};
 mod lineage;
 mod sources;
 #[cfg(test)]
@@ -88,6 +90,11 @@ fn desktop_id(lead: &Lead) -> String {
         .unwrap_or_else(|| format!("linked:{}", lead.tid))
 }
 
+impl Source {
+    pub(super) fn child(lead: &Lead, child: &Child) -> Self {
+        Self::branch(lead, child)
+    }
+}
 impl Inventory {
     pub fn local() -> Self {
         env::var_os("USERPROFILE")
@@ -103,9 +110,13 @@ impl Inventory {
 
     /// Build a snapshot off the I/O loop. Neither chat reads nor live
     /// submission take the scanner mutex, even on a cold inventory.
-    pub fn append(&self, mut known: Vec<Lead>, rows: &mut Vec<Value>) -> Result<()> {
+    pub fn append(&self, known: Vec<Lead>, rows: &mut Vec<Value>) -> Result<()> {
+        self.tracked(known, rows).map(|_| ())
+    }
+    pub fn tracked(&self, mut known: Vec<Lead>, rows: &mut Vec<Value>) -> Result<Sources> {
         let Some(profile) = &self.profile else {
-            return super::append(known, rows, true);
+            super::append(known, rows, true)?;
+            return Ok(Sources::new());
         };
         let mut scan = self.scan.lock().unwrap();
         let (mut entries, evidence) = scan.refresh(profile);
@@ -132,7 +143,17 @@ impl Inventory {
             visible.insert(id, e.clone());
             known.push(lead.clone());
         }
-        super::append_from(&known, rows, true, profile)?;
+        let mut sources = Sources::new();
+        let files: HashMap<_, _> = entries
+            .iter()
+            .map(|e| ((&e.lead.agent, &e.lead.sid), &e.path))
+            .collect();
+        for lead in &known {
+            if let Some(path) = files.get(&(&lead.agent, &lead.sid)) {
+                sources.insert(desktop_id(lead), Source::lead(lead, path));
+            }
+        }
+        super::append_from(&known, rows, true, profile, Some(&mut sources))?;
         lineage::attach(&known, &entries, &evidence, rows);
         for row in rows {
             if let Some(e) = row["id"].as_str().and_then(|id| visible.get_mut(id)) {
@@ -140,7 +161,7 @@ impl Inventory {
             }
         }
         *self.visible.write().unwrap() = visible;
-        Ok(())
+        Ok(sources)
     }
     pub fn lookup(&self, id: &str) -> Option<Lead> {
         self.visible.read().unwrap().get(id).map(|e| e.lead.clone())

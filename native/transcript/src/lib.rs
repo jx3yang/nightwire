@@ -190,12 +190,18 @@ fn branch<'a>(children: &'a [Child], root: &str) -> Vec<&'a Child> {
 pub fn append(all: Vec<Lead>, rows: &mut Vec<Value>, standalone: bool) -> Result<()> {
     let home = env::var_os("USERPROFILE").map(PathBuf::from);
     if let Some(home) = home {
-        append_from(&all, rows, standalone, &home)?;
+        append_from(&all, rows, standalone, &home, None)?;
     }
     Ok(())
 }
 
-fn append_from(all: &[Lead], rows: &mut Vec<Value>, standalone: bool, home: &Path) -> Result<()> {
+fn append_from(
+    all: &[Lead],
+    rows: &mut Vec<Value>,
+    standalone: bool,
+    home: &Path,
+    mut sources: Option<&mut discovery::Sources>,
+) -> Result<()> {
     if all.is_empty() {
         return Ok(());
     }
@@ -240,6 +246,9 @@ fn append_from(all: &[Lead], rows: &mut Vec<Value>, standalone: bool, home: &Pat
             } else {
                 id(&child.parent)
             };
+            if let Some(sources) = sources.as_deref_mut() {
+                sources.insert(id(&child.sid), discovery::Source::child(lead, child));
+            }
             rows.push(json!({"id":id(&child.sid),"parent":parent,"name":child.name,"agent":lead.agent,"state":"Subagent"}));
         }
     }

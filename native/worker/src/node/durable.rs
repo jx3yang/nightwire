@@ -429,8 +429,10 @@ mod tests {
         assert_eq!(second.handle(late).await?["status"], "turn ended");
         let events = second.handle(json!({"op":"events","after":0})).await?;
         assert!(!events.to_string().contains("follow up"));
+        let events = events["events"].as_array().unwrap();
+        assert!(events.iter().any(|e| e["kind"] == "inbox" && e["id"] == id));
         assert_eq!(
-            events["events"].as_array().unwrap().last().unwrap()["kind"],
+            events.iter().rev().find(|e| e["kind"] != "inbox").unwrap()["kind"],
             "finished"
         );
         Ok(())

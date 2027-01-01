@@ -39,7 +39,10 @@ pub(super) fn snapshot(db: &Connection) -> Result<Value> {
 
 fn validate(book: &Value) -> Result<()> {
     let valid = |s: &str| !s.trim().is_empty() && !s.chars().any(char::is_control);
-    ensure!(book.as_object().is_some_and(|m| m.len() == 4));
+    ensure!(
+        book.as_object()
+            .is_some_and(|m| m.len() == 4 + usize::from(m.contains_key("folder_order")))
+    );
     let folders = book["folders"].as_object().context("folders")?;
     let mut names = HashSet::new();
     for (k, v) in folders {
@@ -49,6 +52,15 @@ fn validate(book: &Value) -> Result<()> {
                 && names.insert(k.to_ascii_lowercase())
                 && v == false
         );
+    }
+    if let Some(order) = book.get("folder_order") {
+        let order = order.as_array().context("folder_order")?;
+        let mut listed = HashSet::new();
+        ensure!(order.len() == folders.len() + 1);
+        for item in order {
+            let name = item.as_str().context("folder")?;
+            ensure!((name.is_empty() || folders.contains_key(name)) && listed.insert(name));
+        }
     }
     let members = book["members"].as_object().context("members")?;
     for (k, v) in members {
@@ -103,9 +115,27 @@ pub(super) async fn handle(node: &Node, v: &Value) -> Result<Value> {
         validate(&v["library"])?;
         let db = node.db.lock().unwrap();
         ensure!(!node.draining.load(Ordering::Acquire));
+        // Older clients do not know about folder order. Preserve the
+        // existing positions of folders that still exist on their edit.
+        let mut book = v["library"].clone();
+        if book.get("folder_order").is_none()
+            && let Some(order) = snapshot(&db)?["library"]["folder_order"].as_array()
+        {
+            let mut names = order
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|&s| s.is_empty() || book["folders"].get(s).is_some())
+                .collect::<Vec<_>>();
+            for name in book["folders"].as_object().unwrap().keys() {
+                if !names.contains(&name.as_str()) {
+                    names.push(name);
+                }
+            }
+            book["folder_order"] = json!(names);
+        }
         let saved = db.execute(
             "UPDATE mesh_library SET body=?,rev=rev+1 WHERE singleton=1 AND rev=?",
-            params![v["library"].to_string(), rev],
+            params![book.to_string(), rev],
         )?;
         let mut result = snapshot(&db)?;
         result["status"] = if saved == 1 { "saved" } else { "conflict" }.into();

@@ -200,17 +200,16 @@ impl Editor {
                     if !child {
                         ui.add_space(4.);
                         ui.label(RichText::new("Folder").color(MUTED).size(13.));
-                        let mut choices = vec![crate::library::DEFAULT.to_owned()];
-                        choices.extend(s.library.folders.keys().cloned());
+                        let folders = s.library.ordered_folders();
+                        let mut choices = folders
+                            .iter()
+                            .map(|s| crate::library::folder_label(s).to_owned())
+                            .collect::<Vec<_>>();
                         choices.push("＋ New folder".into());
                         let index = if self.create {
                             choices.len() - 1
                         } else {
-                            s.library
-                                .folders
-                                .keys()
-                                .position(|n| n == &self.folder)
-                                .map_or(0, |i| i + 1)
+                            folders.iter().position(|&s| s == self.folder).unwrap_or(0)
                         };
                         let (r, choice) = ui.allocate_exact_size(vec2(width, 34.), Sense::click());
                         choice.widget_info(|| {
@@ -236,10 +235,10 @@ impl Editor {
                         let mut focus_folder = false;
                         if let Some(pick) = popup(ui, &choice, &choices, index, t.accent) {
                             self.create = pick == choices.len() - 1;
-                            self.folder = if pick == 0 || self.create {
+                            self.folder = if self.create {
                                 String::new()
                             } else {
-                                choices[pick].clone()
+                                folders[pick].into()
                             };
                             focus_folder = self.create;
                         }
@@ -265,7 +264,7 @@ impl Editor {
                         );
                     }
                     ui.label(
-                        RichText::new("Saved on this PC. The original thread keeps its name.")
+                        RichText::new("The original thread keeps its name.")
                             .size(12.5)
                             .color(MUTED),
                     );

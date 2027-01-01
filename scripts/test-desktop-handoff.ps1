@@ -84,6 +84,17 @@ function Wait-Answer($id,$prefix){
     }
     throw "Fixture did not produce $prefix. State $($page.state)"
 }
+# Seed a pre-existing terminal transcript. An appended tool call should
+# stay quiet, while a new visible reply should become unread on this host.
+$sid=[Guid]::NewGuid().ToString()
+$project=New-Item -ItemType Directory -Path (Join-Path $tmp '.claude\projects\sample') -Force
+$log=Join-Path $project.FullName "$sid.jsonl"
+function Add-TestMessage($role,$content){
+    $row=@{type=$role;sessionId=$sid;isSidechain=$false;cwd=$tmp;timestamp=[DateTime]::UtcNow.ToString('o');message=@{role=$role;content=$content}}
+    [IO.File]::AppendAllText($log,($row|ConvertTo-Json -Depth 8 -Compress)+"`n")
+}
+Add-TestMessage 'user' 'from the terminal'
+Add-TestMessage 'assistant' 'before startup'
 $first=New-RequestId
 $start=[Diagnostics.ProcessStartInfo]::new((Join-Path $bin 'nightwire-supervisor.exe'),('--desktop "'+$source+'" workspace '+$address+' '+$first))
 $start.WorkingDirectory=$tmp
@@ -96,6 +107,19 @@ try{
     $old=Wait-Online $first
     $catalog=Invoke-DesktopApi @{op='list'}
     if(!$catalog.independent -or $catalog.release -ne $old){throw 'Wrong host'}
+    $external=$catalog.sessions | Where-Object agent -eq 'claude' | Where-Object external
+    if (!$external.id -or $external.unread){throw 'Missing or unexpectedly unread terminal history'}
+    Add-TestMessage 'assistant' @(@{type='tool_use';name='Read'})
+    $tool=(Invoke-DesktopApi @{op='list'}).sessions | Where-Object id -eq $external.id
+    if (!$tool -or $tool.unread -or $tool.activity_ms -ne $external.activity_ms){throw 'Tool call changed the inbox'}
+    Add-TestMessage 'assistant' 'after startup'
+    $catalog=Invoke-DesktopApi @{op='list'}
+    $reply=$catalog.sessions | Where-Object id -eq $external.id
+    if (!$reply.unread -or $reply.activity_ms -le $external.activity_ms){throw 'Terminal reply missing from inbox'}
+    $terminalPage=Invoke-DesktopApi @{op='read';id=$external.id;timeline=$true}
+    if ($terminalPage.unread_version -ne $reply.version -or $terminalPage.messages[-1].text -ne 'after startup'){throw 'Unread reply does not match terminal history'}
+    $initialEvents=Invoke-DesktopApi @{op='events';after=$catalog.cursor}
+    if (!($initialEvents.events | Where-Object { $_.id -eq $external.id -and $_.kind -eq 'inbox' })) {throw 'Missing terminal inbox notification'}
     $unpaired=[Net.WebSockets.ClientWebSocket]::new()
     try {
         $rejected=$false
@@ -106,7 +130,7 @@ try{
     } finally { $unpaired.Dispose() }
     $ws=[Net.WebSockets.ClientWebSocket]::new()
     $ws.Options.SetRequestHeader('Authorization',"Bearer $key")
-    $ws.ConnectAsync("ws://$address/v1/events?after=$($catalog.cursor)",[Threading.CancellationToken]::None).GetAwaiter().GetResult() | Out-Null
+    $ws.ConnectAsync("ws://$address/v1/events?after=$($initialEvents.cursor)",[Threading.CancellationToken]::None).GetAwaiter().GetResult() | Out-Null
     $a=Invoke-DesktopApi @{op='send';id='new:codex';prompt='start';request_id=(New-RequestId)}
     $buffer=New-Object byte[] 8192
     $deadline=[Threading.CancellationTokenSource]::new(5000)
@@ -121,7 +145,7 @@ try{
         $before=Invoke-DesktopApi @{op='read';id=$a.id}
     }
     if(!$before.question.key){throw 'Provider question missing'}
-    $library=@{folders=@{Games=$false};titles=@{};members=@{};order=@{}}
+    $library=@{folders=@{Games=$false};titles=@{};members=@{};order=@{};folder_order=@('','Games')}
     $library.members[$a.id]='Games'
     $saved=Invoke-DesktopApi @{op='organize';revision=0;library=$library}
     if($saved.status -ne 'saved'){throw 'Folder sync failed'}
@@ -139,6 +163,9 @@ try{
     if ($old -eq $next) {throw 'Backend did not change'}
     $newList=Invoke-DesktopApi @{op='list'}
     if($newList.library.members.($a.id) -ne 'Games'){throw 'Folder lost'}
+    if ($newList.library.folder_order[1] -ne 'Games'){throw 'Custom folder order lost'}
+    $initial=$newList.sessions | Where-Object id -eq $a.id
+    if (!$initial.unread -or !$initial.activity_ms -or $initial.version -ne $before.unread_version){throw 'Unread reply lost on update'}
     $after=Invoke-DesktopApi @{op='read';id=$a.id}
     if (!$after.steer -or $after.steer -ne $before.steer -or $after.answer -ne $before.answer){throw 'Turn lost'}
     if($after.question.key -ne $before.question.key){throw 'Question lost during handoff'}
@@ -153,6 +180,11 @@ try{
     if ((Invoke-DesktopApi $steer).status -ne 'duplicate'){throw 'Duplicate not fenced'}
     $final=Wait-Answer $a.id 'done'
     if ($final.answer -ne "done-$agentPid-second-client" -or $final.followups[0].state -ne 'recorded'){throw 'Provider changed or receipt missing'}
+    if ($final.unread_version -le $before.unread_version){throw 'No new reply revision'}
+    $stale=Invoke-DesktopApi @{op='seen';id=$a.id;version=$before.unread_version}
+    if(!$stale.unread){throw 'Old page marked the new message seen'}
+    $seen=Invoke-DesktopApi @{op='seen';id=$a.id;version=$final.unread_version}
+    if($seen.unread){throw 'New reply still unread'}
     if ((Switch-Api 'rollback') -ne $old){throw 'Rollback failed'}
     # Simulate an abrupt API crash. Only the disposable profile's exact API child can be stopped.
     $owner=Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id)"|Where-Object { $_.ExecutablePath -eq (Join-Path $runtime "releases\$old\nightwire.exe") -and $_.CommandLine -match ' mesh serve$' }
@@ -170,9 +202,14 @@ try{
     $null=Invoke-DesktopApi @{op='steer';id=$b.id;steer=$other.steer;prompt='rollback';request_id=(New-RequestId)}
     $result=Wait-Answer $b.id 'done'
     if ($result.answer -ne "done-$($other.answer.Split('-')[1])-rollback"){throw 'Rollback lost provider'}
+    $lastList=Invoke-DesktopApi @{op='list'}
+    $oldRow=$lastList.sessions | Where-Object id -eq $a.id
+    $newRow=$lastList.sessions | Where-Object id -eq $b.id
+    if (!$newRow.unread -or $oldRow.unread -or $newRow.activity_ms -le $oldRow.activity_ms) {throw 'Wrong shared read state or activity order'}
     $changes=Invoke-DesktopApi @{op='events';after=$evt.cursor}
+    if (@($changes.events | Where-Object kind -eq 'seen').Count -ne 1) {throw 'Wrong read receipt count'}
     if (@($changes.events | Where-Object kind -eq 'finished').Count -ne 2) {throw 'Lost event'}
-    Write-Host 'PASS. Original provider PIDs survived API replacement, rollback and crash recovery. WebSocket, questions, folders, cross-client steering, recorded receipt, deduplication and catch-up verified.'
+    Write-Host 'PASS. Original provider PIDs survived API replacement, rollback and crash recovery. WebSocket, questions, ordered folders, terminal messages, unread state, activity order, cross-client steering, recorded receipt, deduplication and catch-up verified.'
 }finally{
     if(!$process.HasExited){$process.Kill();$null=$process.WaitForExit(5000)}
     $process.Dispose()

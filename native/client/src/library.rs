@@ -19,6 +19,8 @@ pub struct Library {
     #[serde(default)]
     order: BTreeMap<String, Vec<String>>,
     #[serde(default)]
+    folder_order: Vec<String>,
+    #[serde(default)]
     pub default_folded: bool,
     #[serde(skip)]
     path: Option<PathBuf>,
@@ -35,6 +37,11 @@ pub enum Edit<'a> {
     Folder {
         old: Option<&'a str>,
         name: &'a str,
+    },
+    MoveFolder {
+        name: &'a str,
+        anchor: &'a str,
+        after: bool,
     },
     Remove(&'a str),
     Toggle(&'a str),
@@ -61,13 +68,42 @@ fn valid(text: &str) -> bool {
 }
 
 impl Library {
+    pub fn ordered_folders(&self) -> Vec<&str> {
+        let mut names = self
+            .folder_order
+            .iter()
+            .map(String::as_str)
+            .filter(|s| s.is_empty() || self.folders.contains_key(*s))
+            .collect::<Vec<_>>();
+        let mut used = std::collections::HashSet::new();
+        names.retain(|&s| used.insert(s));
+        let position = names
+            .iter()
+            .position(|s| s.is_empty())
+            .unwrap_or(names.len());
+        names.splice(
+            position..position,
+            self.folders
+                .keys()
+                .map(String::as_str)
+                .filter(|s| !used.contains(s)),
+        );
+        if !used.contains("") {
+            names.push("");
+        }
+        names
+    }
     fn export(&self) -> Value {
         let folders = self
             .folders
             .keys()
             .map(|s| (s.clone(), false))
             .collect::<BTreeMap<_, _>>();
-        serde_json::json!({"folders":folders,"members":self.members,"titles":self.titles,"order":self.order})
+        let mut book = serde_json::json!({"folders":folders,"members":self.members,"titles":self.titles,"order":self.order});
+        if !self.folder_order.is_empty() {
+            book["folder_order"] = serde_json::json!(self.ordered_folders());
+        }
+        book
     }
     fn receive(&mut self, body: &Value) -> bool {
         let Ok(mut next) = serde_json::from_value::<Library>(body.clone()) else {
@@ -284,6 +320,9 @@ impl Library {
                 }
                 let mut folded = false;
                 if let Some(old) = old {
+                    if let Some(slot) = self.folder_order.iter_mut().find(|s| s.as_str() == old) {
+                        *slot = name.into();
+                    }
                     folded = self.folders.remove(old).ok_or("That folder has changed.")?;
                     if let Some(order) = self.order.remove(old) {
                         self.order.insert(name.into(), order);
@@ -294,7 +333,33 @@ impl Library {
                 }
                 self.folders.insert(name.into(), folded);
             }
+            Edit::MoveFolder {
+                name,
+                anchor,
+                after,
+            } => {
+                if name == anchor {
+                    return Ok(());
+                }
+                let mut order = self
+                    .ordered_folders()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+                let from = order
+                    .iter()
+                    .position(|s| s == name)
+                    .ok_or("Folder no longer exists.")?;
+                let moved = order.remove(from);
+                let to = order
+                    .iter()
+                    .position(|s| s == anchor)
+                    .ok_or("Folder no longer exists.")?;
+                order.insert(to + usize::from(after), moved);
+                self.folder_order = order;
+            }
             Edit::Remove(name) => {
+                self.folder_order.retain(|s| s != name);
                 self.folders.remove(name);
                 self.members.retain(|_, f| f != name);
                 if let Some(order) = self.order.remove(name) {
@@ -422,8 +487,11 @@ impl State {
             let mut read = list;
             if let Some(events) = v["events"].as_array() {
                 for e in events {
-                    list |= matches!(field(e, "kind"), "started" | "finished" | "library");
-                    read |= e["id"] == self.target.1;
+                    list |= matches!(
+                        field(e, "kind"),
+                        "started" | "finished" | "library" | "inbox" | "seen"
+                    );
+                    read |= e["id"] == self.target.1 && e["kind"] != "seen";
                 }
             }
             if list {
@@ -473,6 +541,35 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folder_order_includes_default_and_survives_renames_and_sync() {
+        let mut book = Library::default();
+        for name in ["A", "B"] {
+            book.edit(Edit::Folder { old: None, name }).unwrap();
+        }
+        book.edit(Edit::MoveFolder {
+            name: "",
+            anchor: "A",
+            after: false,
+        })
+        .unwrap();
+        book.edit(Edit::MoveFolder {
+            name: "A",
+            anchor: "B",
+            after: true,
+        })
+        .unwrap();
+        book.edit(Edit::Folder {
+            old: Some("B"),
+            name: "Z",
+        })
+        .unwrap();
+        let mut peer = Library::default();
+        assert!(peer.receive(&book.export()));
+        assert_eq!(peer.ordered_folders(), vec!["", "Z", "A"]);
+        peer.edit(Edit::Remove("Z")).unwrap();
+        assert_eq!(peer.ordered_folders(), vec!["", "A"]);
+    }
     #[test]
     fn shared_layout_migrates_once_and_conflicts_keep_other_clients_edits() {
         let (mut client, mut rx) = crate::tests::fixture();

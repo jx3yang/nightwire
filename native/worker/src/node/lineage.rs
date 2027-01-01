@@ -55,7 +55,8 @@ pub(crate) fn append(
     };
     if let Some(node) = node {
         all.extend(local_leads(&node.db.lock().unwrap(), &node.cwd)?);
-        node.inventory.append(all, rows)?;
+        let sources = node.inventory.tracked(all, rows)?;
+        super::inbox::decorate(node, rows, sources)?;
         let db = node.db.lock().unwrap();
         let mut settings = db.prepare_cached(
             "SELECT state,model,effort FROM sessions LEFT JOIN preferences USING(id) WHERE id=?",

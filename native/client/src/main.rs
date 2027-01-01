@@ -495,8 +495,35 @@ impl State {
         self.request(body);
     }
 
+    fn mark_visible(&mut self, focused: bool) {
+        if !focused
+            || self.history.reading_back
+            || self.history.deferred_tail
+            || self.history.error
+            || self.history.messages.is_empty()
+        {
+            return;
+        }
+        if let Some(version) = self.history.unread_version.take() {
+            self.request(json!({"op":"seen","id":self.target.1,"version":version}));
+        }
+    }
+
     fn reply(&mut self, (job, result): Reply) {
         let op = field(&job.body, "op");
+        if op == "seen" {
+            if job.target.0 == self.target.0
+                && result.as_ref().is_some_and(|v| v["unread"] == false)
+                && let Some(row) = self
+                    .sessions
+                    .iter_mut()
+                    .find(|r| r["id"] == job.target.1 && r["version"] == job.body["version"])
+            {
+                row["unread"] = false.into();
+                self.list_version += 1;
+            }
+            return;
+        }
         if matches!(op, "events" | "organize") {
             self.shared_reply(job, result);
             return;
@@ -561,6 +588,13 @@ impl State {
                 *s = json!({"id":NEW,"agent":"codex","name":"New session","state":"New"});
                 true
             });
+            if rows.iter().any(|row| {
+                row["id"] == self.target.1
+                    && row["unread"] == true
+                    && row["version"].as_i64() != self.history.unread_version
+            }) {
+                self.next_read = Instant::now();
+            }
             if self.sessions != rows {
                 self.sessions = rows;
                 self.list_version += 1;
