@@ -136,8 +136,33 @@ pub(super) fn page(lead: &Lead, before: Option<&str>, timeline: bool) -> Result<
     )
 }
 
+// Keep only the receipt ID. The host verifies it against this chat's outbox.
+fn mail_receipt(item: &Value) -> Option<String> {
+    if item["type"] != "function_call_output" {
+        return None;
+    }
+    let raw = item["output"].as_str()?;
+    if !raw.contains("request_id") {
+        return None;
+    }
+    let result: Value = serde_json::from_str(raw).ok()?;
+    if result["exit_code"] != 0 {
+        return None;
+    }
+    let text = result["output"].as_str()?;
+    let reply: Value = serde_json::from_str(text[text.find('{')?..].trim()).ok()?;
+    let key = reply["request_id"].as_str()?;
+    (reply["status"].is_string() && reply["id"].is_string() && valid(key)).then(|| key.into())
+}
+
 fn project(data: &Value, before: Option<&str>, timeline: bool) -> Result<Value> {
     let rows = data["history"].as_array().context("Missing Koji history")?;
+    let meta: std::collections::HashMap<_, _> = data["history_meta"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| Some((m["history_index"].as_u64()? as usize, m)))
+        .collect();
     let mut items: Vec<_> = (0..rows.len()).map(|i| (i, None)).collect();
     if timeline && let Some(tools) = data["tool_records"].as_array() {
         for tool in tools {
@@ -165,7 +190,7 @@ fn project(data: &Value, before: Option<&str>, timeline: bool) -> Result<Value> 
     let mut bytes = 0;
     for i in (0..end).rev() {
         let (index, tool) = items[i];
-        let row = if let Some(t) = tool {
+        let mut row = if let Some(t) = tool {
             let Some(id) = t["id"].as_str().filter(|s| !s.is_empty() && s.len() <= 128) else {
                 continue;
             };
@@ -178,12 +203,36 @@ fn project(data: &Value, before: Option<&str>, timeline: bool) -> Result<Value> 
                 _ => "failed",
             };
             json!({"kind":"tool","text":label.chars().take(200).collect::<String>(),"shell":t["name"]=="bash","mid":format!("koji-tool:{id}"),"duration_ms":t["duration_ms"].as_u64(),"status":status})
+        } else if timeline && rows[index]["type"] == "compaction" {
+            json!({"kind":"compaction","text":"Older context was compacted","mid":format!("koji:{index}")})
+        } else if let Some(key) = mail_receipt(&rows[index]) {
+            json!({"koji_mail":key})
         } else {
             let Some((role, text)) = visible(&rows[index]) else {
                 continue;
             };
             json!({"role":role,"text":text,"mid":format!("koji:{index}")})
         };
+        if let Some(m) = tool.or_else(|| meta.get(&index).copied()) {
+            if let Some(ms) = m["unix_ms"].as_u64().filter(|n| *n > 0) {
+                row["unix"] = json!(ms / 1000);
+            }
+            if tool.is_none() {
+                if let Some(id) = m["id"].as_str().filter(|v| {
+                    !v.is_empty()
+                        && v.len() <= 128
+                        && v.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"-_:.".contains(&c))
+                }) {
+                    row["mid"] = json!(format!("koji:msg:{id}"));
+                }
+                if row["role"] == "You"
+                    && let Some(input) = m["input_id"].as_str().filter(|s| valid(s))
+                {
+                    row["_koji_input"] = json!(format!("koji:{input}"));
+                }
+            }
+        }
         let text = row["text"].as_str().unwrap_or_default();
         if page.len() >= 60 || bytes + text.len() > 1024 * 1024 {
             next = Some(format!("item:{}", i + 1));
@@ -193,9 +242,48 @@ fn project(data: &Value, before: Option<&str>, timeline: bool) -> Result<Value> 
         page.push(row);
     }
     page.reverse();
-    Ok(json!({"messages":page,"before":next,"timeline":true}))
+    let mut anchors = json!({});
+    let mut pos = 0;
+    page.retain(|row| {
+        if let Some(key) = row["koji_mail"].as_str() {
+            anchors[key] = json!(pos);
+            false
+        } else {
+            pos += 1;
+            true
+        }
+    });
+    Ok(json!({"messages":page,"before":next,"timeline":true,"koji_mail":anchors}))
 }
 
+#[test]
+fn timed_rows_expose_only_safe_compaction_marker_and_exact_input() {
+    let data = json!({"history":[{"role":"user","content":"one"},{"type":"compaction","encrypted_content":"secret"}],
+        "history_meta":[{"history_index":0,"unix_ms":123456,"id":"msg-1","input_id":"b".repeat(32)}],
+        "tool_records":[{"history_index":1,"id":"a","unix_ms":133456,"summary":"Checking","status":"completed"}]});
+    let mut p = project(&data, None, true).unwrap();
+    assert_eq!(
+        take_inputs(&mut p),
+        vec![format!("koji:{}", "b".repeat(32))]
+    );
+    assert_eq!(p["messages"][0]["mid"], "koji:msg:msg-1");
+    assert_eq!(p["messages"][0]["unix"], 123);
+    assert_eq!(p["messages"][1]["unix"], 133);
+    assert_eq!(p["messages"][2]["kind"], "compaction");
+    assert!(!p.to_string().contains("secret"));
+}
+
+#[test]
+fn outgoing_mail_has_position_but_no_tool_output() {
+    let id = "a".repeat(32);
+    let response = json!({"id":"recipient","status":"steering","request_id":id,"private":"secret"});
+    let output = json!({"exit_code":0,"output":format!("{id}\r\n{response}\n")});
+    let data = json!({"history":[{"role":"user","content":"one"},{"type":"function_call_output","output":output.to_string()},{"role":"user","content":"two"}]});
+    let page = project(&data, None, true).unwrap();
+    assert_eq!(page["koji_mail"][&id], 1);
+    assert_eq!(page["messages"].as_array().unwrap().len(), 2);
+    assert!(!page.to_string().contains("secret"));
+}
 #[test]
 fn checkpoints_only_project_conversation_rows() {
     let data = json!({"history":[{"role":"user","content":[{"type":"input_text","text":"start"}]},

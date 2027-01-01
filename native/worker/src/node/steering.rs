@@ -204,6 +204,13 @@ impl Node {
                             r["transcript"] = "visible".into();
                             return Ok(r);
                         }
+                        // Legacy Koji checkpoints have no per-input IDs. Leave
+                        // text reconciliation to the client on those builds.
+                        if source.starts_with("koji:")
+                            && !inputs.iter().any(|s| s.starts_with("koji:"))
+                        {
+                            return Ok(r);
+                        }
                         // Suppress only the extra Discord preview for a
                         // timestamp-only enqueue. Time never proves delivery.
                         let queued = consume_preview(reply, created);
@@ -267,6 +274,12 @@ pub(super) fn receipt(db: &Connection, id: &str, r: &nightwire_agent::Receipt) -
             .client_id
             .strip_prefix("claude:")
             .filter(|s| history::valid(s))
+            .or_else(|| {
+                r.client_id
+                    .strip_prefix("koji:")
+                    .filter(|s| nightwire_transcript::koji::valid(s))
+                    .map(|_| r.client_id.as_str())
+            })
     {
         tx.execute(
             "INSERT OR IGNORE INTO claude_echoes(key,history_seq,source)

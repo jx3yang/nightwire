@@ -347,6 +347,7 @@ fn at(row: &Value) -> Option<i64> {
 }
 
 pub(super) fn overlay(db: &Connection, id: &str, latest: bool, page: &mut Value) -> Result<()> {
+    let anchors = page.as_object_mut().and_then(|v| v.remove("koji_mail"));
     let oldest = page["before"].is_null();
     let Some(messages) = page["messages"].as_array_mut() else {
         return Ok(());
@@ -368,6 +369,7 @@ pub(super) fn overlay(db: &Connection, id: &str, latest: bool, page: &mut Value)
          ORDER BY m.at DESC,m.rowid DESC")?;
     let mut rows = stmt.query(params![id, start, end])?;
     let mut extra = Vec::new();
+    let mut positioned = Vec::new();
     let mut bytes = 0;
     while let Some(r) = rows.next()? {
         let key: String = r.get(0)?;
@@ -408,7 +410,17 @@ pub(super) fn overlay(db: &Connection, id: &str, latest: bool, page: &mut Value)
         if bytes > 1024 * 1024 && !extra.is_empty() {
             break;
         }
-        extra.push((when, card));
+        if !incoming && let Some(pos) = anchors.as_ref().and_then(|map| map[&key].as_u64()) {
+            positioned.push((pos as usize, card));
+        } else if anchors.is_none() || latest {
+            extra.push((when, card));
+        }
+    }
+    // A Koji send receipt belongs between the surrounding history items.
+    // Insert backwards so the original page offsets remain valid.
+    positioned.sort_by_key(|(pos, _)| std::cmp::Reverse(*pos));
+    for (pos, card) in positioned {
+        messages.insert(pos.min(messages.len()), card);
     }
     for (when, card) in extra {
         let pos = messages
@@ -503,6 +515,20 @@ mod tests {
         assert_eq!(next["messages"][0]["delivery"], "recorded");
         Ok(())
     }
+    #[test]
+    fn koji_receipt_places_outgoing_before_next_prompt() -> Result<()> {
+        let (_temp, host) = create()?;
+        let db = host.db.lock().unwrap();
+        let key = "a".repeat(32);
+        db.execute("INSERT INTO mesh_mail VALUES(?,'source','target','Koji','Codex','question',1,'accepted',NULL)",[&key])?;
+        let mut page = json!({"messages":[{"mid":"koji:1"},{"mid":"koji:4","role":"You"}],"koji_mail":{(key.clone()):1}});
+        overlay(&db, "source", true, &mut page)?;
+        assert!(page.get("koji_mail").is_none());
+        assert_eq!(page["messages"][1]["mid"], format!("mail:{key}"));
+        assert_eq!(page["messages"][2]["role"], "You");
+        Ok(())
+    }
+
     #[test]
     fn old_handoffs_stay_attributed_without_relabeling_similar_user_text() -> Result<()> {
         let (_t, host) = create()?;

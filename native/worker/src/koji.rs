@@ -217,6 +217,7 @@ impl Pipe {
             return Ok(());
         };
         let (mut receipt, _) = self.steering.pending.remove(i).unwrap();
+        receipt.client_id.insert_str(0, "koji:");
         receipt.accepted = Some(crate::epoch() as u64);
         receipt.recorded = receipt.accepted;
         self.emit(Event::Steered(receipt))
@@ -338,6 +339,7 @@ async fn converse(
     let mut current = None;
     let mut model = req.model;
     let mut window = None;
+    let mut compact_at = None;
     let mut activity = false;
     while let Some(v) = pipe.next().await? {
         match v["type"].as_str() {
@@ -349,6 +351,7 @@ async fn converse(
                 pipe.steering.enabled = v["steering"] == true;
                 pipe.emit(Event::Session(id.into()))?;
                 window = v["context_window"].as_u64();
+                compact_at = v["compact_at"].as_u64();
                 if let Some(name) = v["model"].as_str() {
                     model = Some(name.to_owned());
                     pipe.emit(Event::AgentSettings(
@@ -383,7 +386,8 @@ async fn converse(
                     && input > 0
                     && !cfg!(test)
                 {
-                    let _ = crate::context::save_koji(sid, model.as_deref(), input, window);
+                    let _ =
+                        crate::context::save_koji(sid, model.as_deref(), input, window, compact_at);
                 }
                 pipe.emit(Event::KojiTiming { elapsed, api })?;
             }

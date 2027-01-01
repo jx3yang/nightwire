@@ -180,13 +180,21 @@ fn koji_path(sid: &str) -> Result<PathBuf> {
     let folder = nightwire_mesh::config::root()?.join("koji-context");
     Ok(folder.join(format!("{:x}.json", Sha256::digest(sid))))
 }
-pub fn save_koji(sid: &str, model: Option<&str>, input: u64, window: Option<u64>) -> Result<()> {
+pub fn save_koji(
+    sid: &str,
+    model: Option<&str>,
+    input: u64,
+    window: Option<u64>,
+    compact_at: Option<u64>,
+) -> Result<()> {
     let path = koji_path(sid)?;
     fs::create_dir_all(path.parent().unwrap())?;
     let model = model.filter(|m| commands::valid_model(m));
     runner::atomic(
         &path,
-        &serde_json::to_vec(&json!({"used":input,"model":model,"window":window}))?,
+        &serde_json::to_vec(
+            &json!({"used":input,"model":model,"window":window,"compact_at":compact_at}),
+        )?,
     )
 }
 pub fn load_koji(v: &mut Value, sid: &str) {
@@ -196,6 +204,9 @@ pub fn load_koji(v: &mut Value, sid: &str) {
     {
         if let Some(n) = count(&data["used"]) {
             v["used"] = n.into();
+        }
+        if let Some(n) = count(&data["compact_at"]) {
+            v["compact_at"] = n.into();
         }
         if let Some(n) = count(&data["window"]) {
             v["window"] = n.into();
@@ -445,6 +456,10 @@ mod tests {
         limits.enrich(&mut v, None);
         assert!(v["percent"].is_null() && v["compact_at"].is_null());
         assert_eq!(v["compact_source"], "replay");
+        v["compact_at"] = json!(250000);
+        limits.enrich(&mut v, None);
+        assert_eq!(v["compact_source"], "reported");
+        assert_eq!(v["compact_at"], 250000);
         v["used"] = 40000.into();
         limits.enrich(&mut v, None);
         assert_eq!(v["percent"], 20.);

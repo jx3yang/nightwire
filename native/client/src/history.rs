@@ -413,10 +413,14 @@ impl History {
                 new.height = old.height;
             }
         }
-        let old_last = self.messages.last().map(|m| m.key.as_str());
-        let mut first_new = old_last
-            .and_then(|key| page.iter().rposition(|m| m.key == key))
-            .map_or(0, |n| n + 1);
+        // Agent mail can move past a new prompt as the provider catches up.
+        // Only previously seen user rows can delimit new user input.
+        let prior: HashSet<_> = self.messages[cut..]
+            .iter()
+            .filter(|m| m.role == "You")
+            .map(|m| (m.key.as_str(), m.text.trim()))
+            .collect();
+        let mut first_new = 0;
         echoes.retain_mut(|m| {
             let key = m.key.trim_start_matches("sending:");
             let receipt = receipts.iter().find(|r| r["key"] == key);
@@ -435,6 +439,7 @@ impl History {
                 r["transcript"] == "pending" || r["state"] == "sending" && r["draft"].is_object()
             }) && let Some(pos) = page[first_new..].iter().position(|row| {
                 row.role == "You"
+                    && !prior.contains(&(row.key.as_str(), row.text.trim()))
                     && (row.text.trim() == m.text.trim()
                         || (!m.uploads.is_empty()
                             && row.pictures.len() == m.uploads.len()

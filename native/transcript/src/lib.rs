@@ -331,9 +331,15 @@ fn take_inputs(page: &mut Value) -> Vec<String> {
         .as_array_mut()
         .into_iter()
         .flatten()
-        .filter_map(|row| match row.as_object_mut()?.remove("_claude_input") {
-            Some(Value::String(id)) => Some(id),
-            _ => None,
+        .filter_map(|row| {
+            match row
+                .as_object_mut()?
+                .remove("_claude_input")
+                .or_else(|| row.as_object_mut()?.remove("_koji_input"))
+            {
+                Some(Value::String(id)) => Some(id),
+                _ => None,
+            }
         })
         .collect()
 }

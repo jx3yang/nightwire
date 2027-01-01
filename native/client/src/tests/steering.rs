@@ -333,3 +333,26 @@ fn async_buttons_keep_authored_text_support_multiple_questions_and_never_run_com
     assert_eq!(job.body["op"], "send");
     assert_eq!(job.body["prompt"], "My reply is /clear");
 }
+
+#[test]
+fn koji_echo_matches_before_a_trailing_agent_card_without_swallowing_repeats() {
+    let (mut s, _rx) = fixture();
+    let mut page = json!({"source":"provider","state":"Running","owned":true,"messages":[
+        {"role":"You","text":"repeat","mid":"koji:0"},
+        {"role":"Agent · Outgoing","text":"report","mid":"mail:one"}
+    ]});
+    s.history.update(&page, "Koji", false);
+    s.history.acknowledge("repeat", "abc", vec![], None, false);
+    s.history.update(&page, "Koji", false);
+    assert_eq!(s.history.messages.len(), 3);
+    page["messages"]
+        .as_array_mut()
+        .unwrap()
+        .insert(1, json!({"role":"You","text":"repeat","mid":"koji:2"}));
+    for _ in 0..2 {
+        s.history.update(&page, "Koji", false);
+        assert_eq!(s.history.messages.len(), 3);
+        assert_eq!(s.history.messages[1].key, "koji:2");
+        assert_eq!(s.history.messages[2].key, "mail:one");
+    }
+}
