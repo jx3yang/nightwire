@@ -14,6 +14,7 @@ internal class LiveHost(
     val api: Transport,
     private val changed: () -> Unit,
     private val message: (String) -> Unit,
+    private val storage: PhoneStore? = null,
 ) : AutoCloseable {
     private val main = Handler(Looper.getMainLooper())
     private val workers = ThreadPoolExecutor(4, 4, 12, TimeUnit.SECONDS, LinkedBlockingQueue(),
@@ -53,6 +54,58 @@ internal class LiveHost(
         private set
     private var history = Timeline()
     val page get() = history.page
+    // Display-only snapshots never populate the live timeline or authorize actions.
+    private val recent = LinkedHashMap<Location, JSONObject>(8, 0.75f, true)
+    var preview: JSONObject? = null
+        private set
+    private var previewEpoch = 0L
+
+    private fun remember(target: Location, snapshot: JSONObject) {
+        recent[target] = snapshot
+        if (recent.size > 6) recent.remove(recent.keys.first())
+    }
+
+    fun invalidatePreview(target: Location) {
+        recent.remove(target)
+        if (location == target) {
+            previewEpoch++
+            preview = null
+        }
+        storage?.let { PhoneStore.io.execute { runCatching { it.savePreview(machine, target, null) } } }
+    }
+
+    private fun loadPreview(target: Location?) {
+        val ticket = ++previewEpoch
+        preview = null
+        if (target == null || target.new) return
+        preview = recent[target]
+        val vault = storage ?: return
+        if (preview != null) return
+        PhoneStore.io.execute {
+            val saved = runCatching { vault.preview(machine, target) }.getOrNull() ?: return@execute
+            main.post {
+                if (!closed && ticket == previewEpoch && page.length() == 0) {
+                    preview = saved
+                    remember(target, saved)
+                    changed()
+                }
+            }
+        }
+    }
+
+    private fun cache(target: Location, result: JSONObject) {
+        previewEpoch++
+        preview = null
+        val snapshot = chatPreview(result)
+        if (snapshot == null) {
+            invalidatePreview(target)
+            return
+        }
+        val old = recent[target]
+        if (old != null && samePreview(old, snapshot)) return
+        remember(target, snapshot)
+        storage?.let { PhoneStore.io.execute { runCatching { it.savePreview(machine, target, snapshot) } } }
+    }
     private var fallbackRow: JSONObject? = null
     val row: JSONObject? get() {
         val target = location ?: return null
@@ -109,6 +162,8 @@ internal class LiveHost(
         if (closed) return
         pause()
         closed = true
+        recent.clear()
+        preview = null
         if (api is AutoCloseable) workers.execute { api.close() }
         workers.shutdown()
     }
@@ -119,6 +174,7 @@ internal class LiveHost(
         if (!dirtyList) main.removeCallbacks(flushChanges)
         location = next
         history = Timeline()
+        loadPreview(next)
         fallbackRow = fallback
         readFailures = 0
         olderFailures = 0
@@ -223,6 +279,7 @@ internal class LiveHost(
             } else {
                 if (older) olderFailures = 0 else readFailures = 0
                 history.update(result, older)
+                if (!older) cache(target, result)
             }
             if (retryBefore != null && retryBefore != history.before) {
                 retryBefore = null
@@ -277,6 +334,10 @@ internal class LiveHost(
             var library = reset
             var relevant = reset
             v.optJSONArray("events").eachObject { e ->
+                if (e.chatString("kind") == "cleared") {
+                    val id = e.chatString("id")
+                    if (id.isNotEmpty()) invalidatePreview(Location(id))
+                }
                 if (e.chatString("id") == location?.id) relevant = true
                 when (e.chatString("kind")) {
                     "library", "started", "finished", "inbox", "seen", "cleared" -> library = true

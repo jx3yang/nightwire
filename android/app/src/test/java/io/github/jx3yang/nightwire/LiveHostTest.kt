@@ -19,6 +19,40 @@ class LiveHostTest {
     private val main get() = shadowOf(Looper.getMainLooper())
     private val studio = Machine.create("Studio", "https://pc.test.ts.net", "1".repeat(64))
 
+    @Test fun cachedChatIsVisibleBeforeNetworkButNeverReadyUntilFresh() {
+        val gate = CountDownLatch(1)
+        val reads = AtomicInteger()
+        val live = LiveHost(studio, Transport { request ->
+            when (request.getString("op")) {
+                "list" -> JSONObject("""{"sessions":[{"id":"a"}]}""")
+                "read" -> {
+                    val n = reads.incrementAndGet()
+                    if (n > 1) gate.await(5, TimeUnit.SECONDS)
+                    JSONObject("""{"messages":[{"mid":"1","role":"You","text":"text$n"}],"owned":true,"steer":"secret"}""")
+                }
+                else -> JSONObject()
+            }
+        }, {}, { fail(it) })
+        try {
+            live.select(Location("a"))
+            live.resume()
+            waitFor { live.ready }
+            live.select(Location("a", discord = true))
+            assertNull(live.preview)
+            live.select(Location("a"))
+            assertEquals("text1", live.preview!!.getJSONArray("messages").getJSONObject(0).getString("text"))
+            assertFalse(live.ready)
+            assertNull(live.page.turnToken())
+            gate.countDown()
+            waitFor { live.ready }
+            assertNull(live.preview)
+            assertFalse(live.page.toString().contains("text1"))
+            live.invalidatePreview(Location("a"))
+            live.select(Location("a"))
+            assertNull(live.preview)
+        } finally { gate.countDown(); live.close() }
+    }
+
     private fun waitFor(predicate: () -> Boolean) {
         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
         while (System.nanoTime() < until) {

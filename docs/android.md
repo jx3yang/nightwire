@@ -46,6 +46,17 @@ Enter the key in the masked field. Nightwire verifies the connection before savi
 
 Nightwire uses Android's TLS verification and refuses redirects. Pairings and unsent drafts are encrypted locally with a key in [Android Keystore](https://developer.android.com/privacy-and-security/keystore). Forgetting a PC removes its local pairing and drafts. On Windows, **Settings → Pair phone → Revoke QR pairings** invalidates all QR-issued phone credentials for future requests. If a lost device ever held the manual key, rotate the host key and re-pair your trusted clients as described in [Machines](machines.md#connect-a-remote-client).
 
+## Opening recent conversations
+
+Android keeps six previews in memory and up to sixteen encrypted previews per
+paired PC in private, non-backed-up storage. A preview covers recent text from
+the last 32 rows. Disk previews older than 24 hours are ignored and removed
+when opened. Forgetting a PC removes its previews.
+
+While the header says **Saved messages**, Nightwire is fetching the current
+conversation. The live page supplies decisions, send controls and unread
+receipts. Opening an uncached conversation still requires the host.
+
 ## Develop from your phone
 
 Open **Settings → Build and install** on the signing PC's connection. The button appears after the first local publish on a supported, supervised full-access host. You can continue chatting while a separate Windows process tests, shrinks and signs the current checkout, including uncommitted Android changes. The request never restarts the Session API or interrupts other sessions. Return to the app for installation. A failed or superseded job leaves the existing client in place.

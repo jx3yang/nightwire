@@ -57,7 +57,7 @@ internal class Draft(val text: String = "", val images: JSONArray = JSONArray(),
     }
 }
 
-/** No plaintext preferences, key backups or disk transcript cache. All IO and
+/** No plaintext preferences, key backups or plaintext transcripts. All IO and
  * Android Keystore operations run serially off the main thread, even on rotation. */
 internal class PhoneStore(private val root: File, private val keySource: () -> SecretKey = ::deviceKey) {
     constructor(context: Context) : this(File(context.noBackupFilesDir, "nightwire"))
@@ -95,6 +95,32 @@ internal class PhoneStore(private val root: File, private val keySource: () -> S
     fun save(profile: Profile) = seal("profile", profile.encode().toString().toByteArray())
 
     private fun prefix(host: Machine) = host.id + "."
+    private fun previewFile(host: Machine, target: Location) =
+        prefix(host) + "preview-" + digestId(host.origin + "|" + target.key + "|" + target.discord)
+
+    fun preview(host: Machine, target: Location): JSONObject? {
+        val name = previewFile(host, target)
+        val saved = file(name)
+        if (!saved.isFile) return null
+        if (System.currentTimeMillis() - saved.lastModified() !in 0L..86_400_000L ||
+            saved.length() > 98_304 + 28) {
+            saved.delete()
+            return null
+        }
+        return JSONObject(String(open(name), Charsets.UTF_8))
+    }
+
+    fun savePreview(host: Machine, target: Location, data: JSONObject?) {
+        val name = previewFile(host, target)
+        val bytes = data?.toString()?.toByteArray()
+        if (bytes == null || bytes.size > 98_304) {
+            file(name).delete()
+            return
+        }
+        seal(name, bytes)
+        root.listFiles()?.filter { it.name.startsWith(prefix(host) + "preview-") && it.name != name }
+            ?.sortedByDescending { it.lastModified() }?.drop(15)?.forEach { it.delete() }
+    }
     private fun job(host: Machine) = prefix(host) + "job-" + digestId(host.origin)
 
     // The only persisted update state is a receipt. Reopening an app can

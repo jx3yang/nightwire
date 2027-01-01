@@ -30,6 +30,22 @@ class PhoneStoreTest {
     private val laptop = machine("laptop")
     private val target = Location("linked:1")
 
+    @Test fun encryptedChatPreviewsAreScopedBoundedAndForgettable() {
+        val s = store()
+        val page = JSONObject("""{"messages":[{"role":"You","text":"private example","questions":[1]}],"steer":"old","unread_version":9}""")
+        s.savePreview(pc, target, chatPreview(page))
+        assertFalse(folder.listFiles()!!.single().readText().contains("private example"))
+        val restored = store().preview(pc, target)!!
+        assertFalse(restored.has("steer") || restored.has("unread_version"))
+        assertFalse(restored.getJSONArray("messages").getJSONObject(0).has("questions"))
+        assertNull(s.preview(laptop, target))
+        assertNull(s.preview(pc, target.copy(discord = true)))
+        repeat(18) { s.savePreview(pc, Location("id$it"), restored) }
+        assertEquals(16, folder.listFiles()!!.size)
+        s.forget(pc)
+        assertNull(s.preview(pc, Location("id17")))
+    }
+
     private fun image(name: String, content: String = "c3ludGhldGljLXBob3Rv") =
         JSONObject().put("name", name).put("data", content)
 

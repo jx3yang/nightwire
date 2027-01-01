@@ -263,10 +263,14 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
                     enabled -> "Auto-resume on"
                     else -> ""
                 }
-                subtitle.text = if (hint.isEmpty()) "$detail  ·  $name" else "$hint  ·  $detail  ·  $name"
+                subtitle.text = when {
+                    host.preview != null -> "Saved messages · Refreshing…"
+                    hint.isEmpty() -> "$detail  ·  $name"
+                    else -> "$hint  ·  $detail  ·  $name"
+                }
             }
             mount(chat)
-            chat.render(list ?: JSONObject(), session, host.page, busy || !host.ready || row == null,
+            chat.render(list ?: JSONObject(), session, host.preview ?: host.page, busy || !host.ready || row == null,
                 name, host.machine.id + selected.key, selected.key)
         }
     }

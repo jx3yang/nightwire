@@ -195,7 +195,7 @@ internal class ChatView(val k: Kit, val actions: Actions) : LinearLayout(k.conte
         pendingVersion = if (child || archive) -1L else page.optLong("unread_version", -1L)
         if (pendingVersion < 0) acknowledged = -1
         loadingEarlier = false
-        val echoes = if (archive || child) null else outgoing[locationKey]
+        val echoes = if (archive || child || page.optBoolean("preview")) null else outgoing[locationKey]
         preservePosition { messages.update(page, id, agent, child || archive, echoes) }
         if (echoes?.isEmpty() == true) outgoing.remove(locationKey)
         welcome.visibility = if (messages.count == 0) VISIBLE else GONE

@@ -158,7 +158,7 @@ open class MainActivity : Activity(), LibraryView.Actions, ChatView.Actions {
         screen = surface
         setContentView(surface)
         val api = connect(machine)
-        val live = LiveHost(machine, api, ::render, ::message)
+        val live = LiveHost(machine, api, ::render, ::message, vault)
         host = live
         pictures = PhoneImages(this, api::request, ::message)
         updates = AppUpdates(this, object : AppUpdates.Host {
@@ -486,6 +486,7 @@ open class MainActivity : Activity(), LibraryView.Actions, ChatView.Actions {
         render()
         live.request(body) { result, _ ->
             writing.remove(target.key)
+            if (op == "clear" && result?.received() == true) live.invalidatePreview(target)
             if (target == live.location) {
                 if (typedClear && result?.received() == true) {
                     screen?.chat?.sent()
