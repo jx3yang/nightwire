@@ -28,7 +28,7 @@ $bin = 'C:\Projects\nightwire\native\target\release'
 .\desktop.cmd Start -Workspace C:\Projects
 ~~~
 
-The desktop supervisor runs in the background. Run `C:\Projects\nightwire\native\target\release\nightwire-client.exe`. Select **This PC**, then **New session** (Ctrl+N). Choose the agent, model and effort in the composer. Press Enter to send or Shift+Enter to insert a line break. Your machine supplies the catalog. Existing sessions keep their agent. Model and effort selections are saved when you send and apply to the next turn. Steering a running turn doesn't switch its model.
+The desktop supervisor runs in the background. Run `C:\Projects\nightwire\native\target\release\nightwire-client.exe`. Select **This PC**, then **New session** (Ctrl+N). Choose the agent, model and effort below the chat title. Press Enter to send or Shift+Enter to insert a line break. Your machine supplies the catalog. Existing sessions keep their agent. Model and effort selections are saved when you send and apply to the next turn. Steering a running turn doesn't switch its model.
 
 From the checkout, use `.\desktop.cmd Build` to build, test and replace the API while work continues. Use `.\desktop.cmd Update` for an already certified build. After signing into Windows again, start with the same mode and workspace. The legacy foreground command `nightwire.exe mesh serve` still needs its terminal to stay open. Wait until that host is idle before switching to supervised mode.
 

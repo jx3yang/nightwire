@@ -540,11 +540,6 @@ impl Desktop {
                 }
             });
         });
-        ui.painter().hline(
-            rect.x_range(),
-            rect.bottom(),
-            Stroke::new(1_f32, self.theme.accent.gamma_multiply(0.15)),
-        );
     }
     fn welcome(&mut self, ui: &mut Ui, s: &State) {
         let r = ui.max_rect();
@@ -712,7 +707,18 @@ impl Desktop {
                 }
                 let heading = Rect::from_min_size(area.min, vec2(area.width(), 66.));
                 self.header(ui, s, heading);
-                area.min.y = heading.bottom() + 5.;
+                area.min.y = heading.bottom();
+                if !s.home.open && !s.is_child() && !s.archive() && s.row().is_some() {
+                    let row = Rect::from_min_size(area.min, vec2(area.width(), 34.));
+                    composer::settings_bar(ui, row, s, &self.theme);
+                    area.min.y = row.bottom() + 9.;
+                }
+                ui.painter().hline(
+                    area.x_range(),
+                    area.top(),
+                    Stroke::new(1_f32, self.theme.accent.gamma_multiply(0.15)),
+                );
+                area.min.y += 5.;
                 if s.home.open {
                     home::show(&mut panel(ui, area, "home"), s, &self.theme);
                     return;

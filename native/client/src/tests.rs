@@ -353,19 +353,30 @@ fn paging_up_preserves_the_first_visible_message_on_prepend_and_refresh() {
     assert!(!ui.timeline.at_end);
     let older = rx.try_recv().unwrap();
     assert_eq!(older.body["before"], "line:20");
-    let (id, y) = ui.timeline.first_visible.clone().unwrap();
+    // Paging can land on the earlier-messages button. Its space can then
+    // reveal part of row 19 above row 20. Check the original message's
+    // screen position directly, including when that button disappears.
+    let size = vec2(1100., 780.);
+    let anchor = |ui: &mut view::Desktop, s: &mut State| {
+        let labels = painted(&ctx, ui, s, size, vec![]);
+        point(&labels, "Message 20\nAnother line")
+    };
+    assert_eq!(ui.timeline.first_visible.as_ref().unwrap().0, "line:20");
+    let before = anchor(&mut ui, &mut s);
     let mut earlier = page(0..20);
     earlier["before"] = Value::Null;
     s.reply((older, Some(earlier)));
     for _ in 0..3 {
         frame(&ctx, &mut ui, &mut s, vec![]);
     }
-    let (after, post_y) = ui.timeline.first_visible.clone().unwrap();
-    assert_eq!(after, id);
-    assert!((post_y - y).abs() < 2., "{post_y} vs {y}");
+    let after = anchor(&mut ui, &mut s);
+    assert!(before.distance(after) < 2., "{before:?} vs {after:?}");
     s.history.update(&page(21..41), "Codex", false);
-    frame(&ctx, &mut ui, &mut s, vec![]);
-    assert_eq!(ui.timeline.first_visible.as_ref().unwrap().0, id);
+    let refreshed = anchor(&mut ui, &mut s);
+    assert!(
+        before.distance(refreshed) < 2.,
+        "{before:?} vs {refreshed:?}"
+    );
     frame(&ctx, &mut ui, &mut s, stroke(Key::End, Modifiers::COMMAND));
     frame(&ctx, &mut ui, &mut s, vec![]);
     assert!(ui.timeline.at_end);
@@ -1101,11 +1112,46 @@ fn persistent_and_model_fit_at_minimum_width() {
         painted(&ctx, &mut desktop, &mut s, size, vec![]);
         let labels = painted(&ctx, &mut desktop, &mut s, size, vec![]);
         for label in ["persistent", "gpt-6.3-astra"] {
+            let matches: Vec<_> = labels.iter().filter(|(t, _, _)| t == label).collect();
+            assert_eq!(matches.len(), 1, "{label} at {size:?}");
+            let (_, at, elided) = matches[0];
             assert!(
-                labels.iter().any(|(t, _, elided)| t == label && !*elided),
-                "{label} clipped at {size:?}"
+                !elided && at.y < 115. && at.x < size.x,
+                "{label} clipped or outside the header at {size:?}"
             );
         }
+    }
+}
+
+#[test]
+fn top_selectors_open_above_the_transcript_and_preserve_the_draft() {
+    for size in [vec2(420., 460.), vec2(1060., 720.)] {
+        let (mut s, mut rx) = fixture();
+        s.catalog["codex"]["defaults"] = json!({"gpt-6.2": "low"});
+        s.sync_settings();
+        let ctx = Context::default();
+        let mut desktop = view::Desktop::new(&ctx);
+        s.draft().text = "Keep this draft".into();
+        let mut paint = |events| painted(&ctx, &mut desktop, &mut s, size, events);
+        paint(vec![]);
+        for (control, item) in [("gpt-6.3-astra", "gpt-6.2"), ("low", "medium")] {
+            let labels = paint(vec![]);
+            let at = point(&labels, control);
+            assert!(at.y < 115.);
+            paint(pointer(at, true));
+            paint(pointer(at, false));
+            let menu = paint(vec![]);
+            let option = point(&menu, item);
+            assert!(option.y > at.y && option.y < size.y - 90. && option.x < size.x);
+            paint(pointer(option, true));
+            paint(pointer(option, false));
+        }
+        let labels = paint(vec![]);
+        assert!(point(&labels, "Keep this draft").y > size.y - 90.);
+        assert!(point(&labels, "gpt-6.2").y < 115.);
+        assert!(point(&labels, "medium").y < 115.);
+        assert_eq!(s.draft().text, "Keep this draft");
+        assert!(rx.try_recv().is_err());
     }
 }
 

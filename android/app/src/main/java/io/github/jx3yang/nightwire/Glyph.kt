@@ -62,6 +62,14 @@ internal class Glyph(name: String, color: Int, private val size: Int) : Drawable
             "down" -> line(6, 9, 12, 15, 18, 9)
             "right" -> line(9, 6, 15, 12, 9, 18)
             "up" -> line(6, 15, 12, 9, 18, 15)
+            "tune" -> {
+                line(3, 7, 6, 7)
+                circle(9, 7, 3f)
+                line(12, 7, 21, 7)
+                line(3, 17, 12, 17)
+                circle(15, 17, 3f)
+                line(18, 17, 21, 17)
+            }
             "gear" -> {
                 for (i in 0..31) {
                     val radius = if (i % 4 == 0 || i % 4 == 3) 8 else 10

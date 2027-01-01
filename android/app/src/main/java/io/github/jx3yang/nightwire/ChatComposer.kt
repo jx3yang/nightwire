@@ -28,13 +28,17 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
         if (compactTray && hasImages()) reviewPhotos() else actions.pickImages()
     }
     private val imageCount = k.text("", 11, k.bg)
-    private val compactMenu = k.action("more", "Agent, model and effort") { showSettings() }
+    // Both views live above the transcript. Keep the same draft-scoped choices
+    // when the keyboard leaves only enough space for a toolbar shortcut.
+    val compactMenu = k.action("tune", "Agent, model and effort") { showSettings() }.apply {
+        visibility = GONE
+    }
     private val stop = k.action("stop", "Stop this turn") { if (stoppable && !busy) actions.stop() }
     private val send = k.action("send", "Send message") { submit() }
     private val agentIcon = k.agent("codex")
     private val agentArrow = k.icon("down", k.muted)
     private val provider = k.row()
-    private val controls = k.row()
+    val controls = k.row()
     private val model = selector(::chooseModel)
     private val effort = selector(::chooseEffort)
     private val tray = k.row()
@@ -70,7 +74,7 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
         setPadding(k.dp(9), k.dp(4), k.dp(9), k.dp(8))
         addView(lead, MATCH_PARENT, WRAP_CONTENT)
         card.background = k.glass(21)
-        card.setPadding(k.dp(5), k.dp(3), k.dp(5), k.dp(5))
+        card.setPadding(k.dp(5), k.dp(3), k.dp(5), k.dp(3))
         addView(card, MATCH_PARENT, WRAP_CONTENT)
         previews.apply {
             isHorizontalScrollBarEnabled = false
@@ -89,8 +93,6 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
             addView(imageCount, FrameLayout.LayoutParams(k.dp(18), k.dp(18), Gravity.END or Gravity.TOP))
         }
         box.addView(attachments, k.dp(42), k.dp(46))
-        compactMenu.visibility = GONE
-        box.addView(compactMenu, k.dp(38), k.dp(46))
         editor.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(value: Editable?) {
                 if (!silent) actions.draftChanged(value?.toString().orEmpty())
@@ -119,20 +121,20 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
             setOnClickListener { chooseAgent() }
         }
         controls.apply {
-            setPadding(k.dp(2), 0, k.dp(3), 0)
-            addView(provider, k.dp(41), k.dp(40))
-            addView(model, LayoutParams(0, k.dp(40), 1f).apply { marginEnd = k.dp(4) })
+            setPadding(k.dp(10), k.dp(7), k.dp(10), k.dp(2))
+            addView(provider, LayoutParams(k.dp(48), k.dp(40)).apply { marginEnd = k.dp(4) })
+            addView(model, LayoutParams(0, k.dp(40), 1f).apply { marginEnd = k.dp(6) })
             addView(effort, WRAP_CONTENT, k.dp(40))
         }
-        card.addView(controls, MATCH_PARENT, WRAP_CONTENT)
     }
 
     /** Keep the editor, send and stop reachable above a landscape keyboard. */
     fun fit(available: Int) {
         val compact = available < k.dp(182)
         val trayHidden = hasImages() && available < k.dp(260)
-        controls.visibility = if (compact) GONE else VISIBLE
-        compactMenu.visibility = if (compact) VISIBLE else GONE
+        val editable = visibility == VISIBLE && card.visibility == VISIBLE
+        controls.visibility = if (editable && !compact) VISIBLE else GONE
+        compactMenu.visibility = if (editable && compact) VISIBLE else GONE
         if (compactTray != trayHidden) {
             compactTray = trayHidden
             updateTrayVisibility()
@@ -182,7 +184,7 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
 
     private fun selector(clicked: () -> Unit) = k.text("", 13, k.text).apply {
         gravity = Gravity.CENTER
-        background = k.touch(k.alpha(k.accent, .07), 12)
+        background = k.touch(k.alpha(k.accent, .10), 12)
         setPadding(k.dp(11), 0, k.dp(11), 0)
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
@@ -209,7 +211,11 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
         visibility = if (archive && !child) GONE else VISIBLE
         lead.visibility = if (child) VISIBLE else GONE
         card.visibility = if (child) GONE else VISIBLE
-        if (child || archive) return
+        if (child || archive) {
+            controls.visibility = GONE
+            compactMenu.visibility = GONE
+            return
+        }
         val hint = when {
             steering -> "Steer this turn…"
             running && !writable -> "Draft for the next turn…"
@@ -226,10 +232,11 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
     private fun bindChoices() {
         val name = k.agentName(agent)
         k.bindAgent(agentIcon, agent)
-        provider.contentDescription = if (fresh) "Agent · $name" else name
+        // Existing sessions already identify the agent in the title bar.
+        provider.visibility = if (fresh) VISIBLE else GONE
+        provider.contentDescription = "Agent · $name"
         provider.tooltipText = provider.contentDescription
         provider.isEnabled = fresh && !busy
-        agentArrow.visibility = if (fresh) VISIBLE else GONE
         compactMenu.isEnabled = !busy
         val label = choices.modelName.ifEmpty { "Model" }
         val level = choices.effort.ifEmpty { choices.defaultEffort }.ifEmpty { "Effort" }

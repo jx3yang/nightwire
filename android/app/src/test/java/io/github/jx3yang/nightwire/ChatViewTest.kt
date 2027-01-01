@@ -387,6 +387,78 @@ class ChatViewTest {
         assertTrue(requests.sends.isEmpty())
     }
 
+    @Test fun headerChoicesSurviveKeyboardResizeAndOnlyApplyOnSend() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        try {
+            val requests = Ledger()
+            val chat = ChatView(Kit(controller.get(), false), requests)
+            controller.get().setContentView(chat)
+            val draft = session("new:codex")
+            chat.render(catalog, draft, JSONObject(), false, "PC")
+            chat.reset("Use this draft")
+            chat.layoutPhone()
+
+            fun choose(control: String, option: String) {
+                assertTrue(chat.control(control).performClick())
+                val sheet = ShadowDialog.getLatestDialog() as ChatSheet
+                assertTrue((sheet.body.label(option).parent as View).performClick())
+            }
+            choose("Agent · Codex", "Claude")
+            choose("Model · opus", "opus")
+            choose("Effort · medium", "low")
+            chat.layoutPhone(580, 120)
+            chat.render(catalog, draft, JSONObject(), false, "PC")
+            chat.layoutPhone(360, 720)
+            assertEquals("claude", chat.agent())
+            assertNotNull(chat.control("Effort · low"))
+            assertEquals("Use this draft", chat.draftText())
+            assertTrue(requests.sends.isEmpty())
+            chat.control("Send message").performClick()
+            assertEquals(Sent("Use this draft", "claude", "opus", "low", 0), requests.sends.single())
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun settingsRemainAboveTheConversationAndOutOfTheComposer() {
+        val chat = ChatView(k, Ledger())
+        val model = "gpt-6.3-astra"
+        catalog.getJSONObject("catalog").getJSONObject("codex").put("default_model", model)
+        val page = active().put("messages", JSONArray().apply {
+            repeat(35) { put(JSONObject().put("role", "Codex").put("mid", "r$it").put("text", "Line $it")) }
+        })
+        fun bounds(view: View) = android.graphics.Rect(0, 0, view.width, view.height).also {
+            chat.offsetDescendantRectToMyCoords(view, it)
+        }
+        for (id in listOf("new:codex", "linked:1")) {
+            chat.render(catalog, session(id), if (id.startsWith("new:")) JSONObject() else page, false, "PC")
+            chat.reset("An unsent message")
+            for ((width, height) in listOf(360 to 730, 342 to 315, 580 to 200)) {
+                chat.layoutPhone(width, height)
+                val timeline = chat.descendants().filterIsInstance<ListView>().single()
+                val history = bounds(timeline)
+                val editor = bounds(chat.descendants().filterIsInstance<ChatEditor>().single())
+                val fields = listOf("Model · $model", "Effort · persistent") +
+                    if (id.startsWith("new:")) listOf("Agent · Codex") else emptyList()
+                for (label in fields) {
+                    val view = chat.control(label)
+                    val r = bounds(view)
+                    assertTrue(label, r.top >= 0 && r.left >= 0 && r.right <= chat.width &&
+                        r.bottom <= history.top && r.height() > 0 && r.width() > 0)
+                    assertTrue(label, view.isEnabled && view.isClickable)
+                }
+                assertTrue(history.height() > 0 && history.bottom <= editor.top && editor.bottom <= chat.height)
+                assertEquals("An unsent message", chat.draftText())
+            }
+        }
+        for (row in listOf(session("child:1"), session("saved").put("archive", true))) {
+            chat.render(catalog, row, page, false, "PC")
+            chat.layoutPhone()
+            assertFalse(chat.descendants().any { it.contentDescription?.startsWith("Model ·") == true })
+            assertEquals(View.GONE, chat.compactSettings.visibility)
+        }
+    }
+
     @Test fun aLandscapeKeyboardKeepsTheImageDraftAndSendControlsReachable() {
         val records = Ledger()
         val chat = ChatView(k, records)
@@ -399,13 +471,15 @@ class ChatViewTest {
         assertEquals("claude", chat.agent())
         assertEquals("claude", changes.last())
         assertEquals(1, chat.descendants().filterIsInstance<ChatEditor>().single().maxLines)
-        for (label in listOf("Review 1 attached images", "Agent, model and effort", "Steer this turn", "Stop this turn")) {
+        assertEquals(View.VISIBLE, chat.compactSettings.visibility)
+        for (label in listOf("Review 1 attached images", "Steer this turn", "Stop this turn")) {
             val control = chat.control(label)
             val area = android.graphics.Rect(0, 0, control.width, control.height)
             chat.offsetDescendantRectToMyCoords(control, area)
             assertTrue(label, area.top >= 0 && area.bottom <= chat.height && area.height() > 0)
         }
         chat.layoutPhone(360, 750)
+        assertEquals(View.GONE, chat.compactSettings.visibility)
         assertTrue(chat.hasDraft())
         assertEquals(1, chat.draftImages().length())
         assertEquals("new instruction", chat.draftText())

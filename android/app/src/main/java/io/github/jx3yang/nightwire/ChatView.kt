@@ -70,12 +70,15 @@ internal class ChatView(val k: Kit, val actions: Actions) : LinearLayout(k.conte
     var onAgentChanged: ((String) -> Unit)? = null
 
     fun agent(): String = composer.agent
+    val compactSettings get() = composer.compactMenu
+    val showingAgentSelector get() = fresh && composer.controls.visibility == VISIBLE
 
     init {
         orientation = VERTICAL
         setBackgroundColor(k.bg)
         isSaveFromParentEnabled = false
         initSearch()
+        addView(composer.controls, MATCH_PARENT, WRAP_CONTENT)
         addView(searchBar, MATCH_PARENT, WRAP_CONTENT)
         addView(details, MATCH_PARENT, WRAP_CONTENT)
         val body = FrameLayout(context)

@@ -151,6 +151,53 @@ class MainActivityTest {
         }
     }
 
+    private fun PhoneShell.resize(width: Int, height: Int) {
+        measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+        layout(0, 0, width, height)
+    }
+
+    @Test fun aNewChatShowsItsChosenAgentOnceAtEitherHeight() = withClient { a, s ->
+        a.create("Labs")
+        waitFor { a.host?.ready == true && s.chat.walk().any { it.contentDescription == "Agent · Codex" && it.isEnabled } }
+        s.resize(780, 1688)
+        s.chat.click("Agent · Codex")
+        val sheet = ShadowDialog.getLatestDialog() as ChatSheet
+        val choice = sheet.body.walk().filterIsInstance<TextView>().first { it.text == "Claude" }
+        assertTrue((choice.parent as View).performClick())
+        val toolbar = s.chat.compactSettings.parent as View
+        for (height in listOf(1688, 360, 1688)) {
+            val compact = height == 360
+            s.resize(if (compact) 1240 else 780, height)
+            assertEquals(compact, toolbar.walk().any { it.tag == "claude" })
+            assertEquals(!compact, s.chat.walk().any { it.contentDescription == "Agent · Claude" })
+        }
+        assertFalse(a.log.any { it.chatString("op") in setOf("send", "steer") })
+    }
+
+    @Test fun shortKeyboardLayoutPutsSettingsInTheTopToolbar() = withClient { a, s ->
+        val shortcut = s.chat.compactSettings
+        assertEquals(View.GONE, shortcut.visibility)
+        s.chat.insertText("Keep this draft")
+        s.resize(1240, 360)
+        val bounds = android.graphics.Rect(0, 0, shortcut.width, shortcut.height)
+        s.offsetDescendantRectToMyCoords(shortcut, bounds)
+        val chatTop = android.graphics.Rect(0, 0, s.chat.width, s.chat.height)
+        s.offsetDescendantRectToMyCoords(s.chat, chatTop)
+        assertTrue("shortcut $bounds, chat $chatTop", bounds.width() > 0 && bounds.height() > 0 &&
+            bounds.top >= 0 && bounds.bottom <= chatTop.top && bounds.right <= s.width)
+        s.click("Agent, model and effort")
+        val sheet = ShadowDialog.getLatestDialog() as ChatSheet
+        val entries = sheet.body.walk().filterIsInstance<TextView>().map { it.text.toString() }.toList()
+        assertTrue(entries.contains("Model · claude-opus-4-6"))
+        assertTrue(entries.contains("Effort · high"))
+        sheet.dismiss()
+        s.resize(780, 1688)
+        assertEquals(View.GONE, shortcut.visibility)
+        assertEquals("Keep this draft", s.chat.draftText())
+        assertFalse(a.log.any { it.chatString("op") in setOf("send", "steer") })
+    }
+
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun changingChatsDuringASteerNeverDiscardsTheSecondDraft() = withClient { a, s ->

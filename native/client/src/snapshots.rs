@@ -285,10 +285,10 @@ fn render_synthetic_conversations() {
             "latest" => Some(pos2(120., 136.)),
             "images-zoom" => Some(pos2(370., 568.)),
             "source" => Some(pos2(915., 44.)),
-            "activity-open" => Some(pos2(450., 277.)),
+            "activity-open" => Some(pos2(450., 311.)),
             "shortcuts" => Some(pos2(260., 559.)),
             "browse" => Some(pos2(35., 43.)),
-            "picker" => Some(pos2(380., 683.)),
+            "picker" => Some(pos2(380., 92.)),
             "chat" | "blue" | "child" => Some(pos2(243., 232.)),
             _ => None,
         };
@@ -436,7 +436,7 @@ fn render_dpi_transitions_without_a_window_or_gpu() {
         let sidebar = sample(16., 120.);
         // Sample the blank strip above the text and plus icon at either sidebar width.
         let new_session = sample(145., 31.);
-        let composer = sample(width as f32 / scale - 48., height as f32 / scale - 113.);
+        let composer = sample(width as f32 / scale - 48., height as f32 / scale - 70.);
         assert_eq!(bg[3], 255);
         assert_ne!(sidebar, bg);
         assert_ne!(composer, bg);

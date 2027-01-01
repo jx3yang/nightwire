@@ -100,6 +100,58 @@ pub(super) fn submit_key(ui: &Ui, id: Id) -> bool {
     enter && !suppress && !Popup::is_any_open(ui.ctx())
 }
 
+// Agent selection only applies to a new session. On an existing chat the
+// provider mark lines up with the sidebar toggle and the model with the title.
+pub(super) fn settings_bar(ui: &mut Ui, bounds: Rect, s: &mut State, t: &Theme) {
+    let mut bar = ui.new_child(
+        UiBuilder::new()
+            .id_salt("chat settings")
+            .max_rect(bounds)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    bar.spacing_mut().item_spacing.x = 6.;
+    let compact = bounds.width() < 460.;
+    if s.is_new() {
+        selector(&mut bar, t, s, AGENT, if compact { 52. } else { 101. });
+    } else {
+        let (r, response) = bar.allocate_exact_size(vec2(31., 31.), Sense::hover());
+        let name = s.settings.label(AGENT);
+        agent_mark(bar.painter(), r.center(), &name);
+        response.on_hover_text(name);
+    }
+    let measure = |name: &str| {
+        ui.fonts_mut(|f| {
+            f.layout_no_wrap(name.to_owned(), FontId::proportional(14.), TEXT)
+                .size()
+                .x
+                .ceil()
+                + 40.
+        })
+    };
+    let name = s.settings.label(EFFORT);
+    let available = bar.available_width() - 6.;
+    let effort = measure(name.strip_suffix(" effort").unwrap_or(&name))
+        .clamp(86., 172.)
+        .min(available * 0.45);
+    let model = measure(&s.settings.label(MODEL))
+        .clamp(156., 310.)
+        .min(available - effort);
+    selector(&mut bar, t, s, MODEL, model);
+    selector(&mut bar, t, s, EFFORT, effort);
+}
+
+const MIN_HEIGHT: f32 = 90.;
+const TRAY: f32 = 75.;
+const FOOTER: f32 = 30.;
+
+fn action_space(s: &State) -> f32 {
+    if s.history.owned && !s.service_session() && s.history.steer.is_some() {
+        104.
+    } else {
+        60.
+    }
+}
+
 pub(super) fn height(ui: &Ui, s: &State, size: Vec2) -> f32 {
     if s.is_child() {
         return 58.;
@@ -109,18 +161,18 @@ pub(super) fn height(ui: &Ui, s: &State, size: Vec2) -> f32 {
         .get(&s.target)
         .filter(|d| !d.text.is_empty() || !d.images.is_empty())
     else {
-        return 148.;
+        return MIN_HEIGHT;
     };
-    let width = size.x.min(908.) - 39.;
-    let max_height = (size.y * 0.42).clamp(148., 320.);
+    let width = size.x.min(908.) - 27. - action_space(s);
+    let max_height = (size.y * 0.42).clamp(MIN_HEIGHT, 280.);
     // Match the editor's wrap width. A short draft keeps the composer compact.
     let text_height = ui.fonts_mut(|f| {
         f.layout(d.text.clone(), FontId::proportional(15.5), TEXT, width)
             .size()
             .y
     });
-    let pictures = if d.images.is_empty() { 0. } else { 75. };
-    (text_height + 105.).clamp(148., max_height.max(148.)) + pictures
+    let pictures = if d.images.is_empty() { 0. } else { TRAY };
+    (text_height + FOOTER + 28.).clamp(MIN_HEIGHT, max_height) + pictures
 }
 
 pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
@@ -156,7 +208,7 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
     let edit_id = Id::new(("edit", &s.target));
     let writing = s.draft().writing;
     let mut rect = full;
-    rect.max.y -= 30.;
+    rect.max.y -= FOOTER;
     t.paint(ui.painter(), rect, "composer", 19.);
     let has_images = !s.draft().images.is_empty();
     if has_images {
@@ -164,9 +216,15 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
         let mut tray = panel(ui, bounds, "attachment tray");
         crate::pictures::tray(&mut tray, &mut s.draft().images, t);
     }
+    let tray = if has_images { TRAY } else { 0. };
+    let inset = if rect.height() - tray <= MIN_HEIGHT - FOOTER {
+        19.
+    } else {
+        12.
+    };
     let field_rect = Rect::from_min_max(
-        rect.min + vec2(16., if has_images { 87. } else { 12. }),
-        rect.right_bottom() - vec2(12., 54.),
+        rect.min + vec2(16., tray + inset),
+        rect.right_bottom() - vec2(action_space(s), 12.),
     );
     let mut editor = ui.new_child(UiBuilder::new().max_rect(field_rect).id_salt("composer"));
     editor.set_clip_rect(ui.clip_rect().intersect(field_rect.expand(2.)));
@@ -190,7 +248,7 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
                     .id(edit_id)
                     .hint_text(hint)
                     .desired_width(width)
-                    .desired_rows(2)
+                    .desired_rows(1)
                     .font(FontId::proportional(15.5))
                     .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
                     .frame(false)
@@ -212,50 +270,12 @@ pub(super) fn show(ui: &mut Ui, s: &mut State, t: &Theme) {
         Stroke::new(1_f32, t.accent.gamma_multiply(0.17 + 0.35 * focus_alpha)),
         StrokeKind::Inside,
     );
-    let controls = Rect::from_min_max(
-        rect.left_bottom() + vec2(12., -46.),
-        rect.right_bottom() - vec2(12., 10.),
-    );
-    let mut bar = ui.new_child(
-        UiBuilder::new()
-            .max_rect(controls)
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    bar.spacing_mut().item_spacing.x = 6.;
     let running = s.history.owned && !s.service_session();
     let steering = s.history.steer.is_some() || (s.service_session() && s.active());
     let show_send = !running || steering;
-    let available = controls.width() - if running && show_send { 44. } else { 0. };
-    let compact = available < 490.;
-    let agent = if available < 395. {
-        if s.is_new() { 52. } else { 37. }
-    } else if compact && !s.is_new() {
-        78.
-    } else if compact {
-        89.
-    } else {
-        101.
-    };
-    // The app-server supplies the effort vocabulary. Reserve room for the
-    // value, both insets and the chevron before allocating the model label.
-    let name = s.settings.label(EFFORT);
-    let caption = name.strip_suffix(" effort").unwrap_or(&name);
-    let text = ui.fonts_mut(|f| {
-        f.layout_no_wrap(caption.into(), FontId::proportional(14.), TEXT)
-            .size()
-            .x
-    });
-    let minimum = if compact { 75. } else { 94. };
-    let effort = (text.ceil() + 38.)
-        .max(minimum)
-        .min((available - agent - 125.).clamp(75., 172.));
-    let model = (available - agent - effort - 58.).clamp(66., 225.);
-    for (id, w) in [(AGENT, agent), (MODEL, model), (EFFORT, effort)] {
-        selector(&mut bar, t, s, id, w);
-    }
     let action = |stop: bool, enabled: bool, offset: f32, title: &str| {
         let rect = Rect::from_center_size(
-            controls.right_center() - vec2(18. + offset, 0.),
+            rect.right_bottom() - vec2(30. + offset, 30.),
             Vec2::splat(36.),
         );
         let r = ui.interact(

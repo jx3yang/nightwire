@@ -84,6 +84,7 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
             }, chatWeight())
             addView(start)
             addView(settings)
+            addView(chat.compactSettings)
             addView(options)
         }
         content.addView(toolbar, MATCH_PARENT, WRAP_CONTENT)
@@ -122,7 +123,15 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
             menuSlot.visibility = if (wide) GONE else VISIBLE
             showLibrary(drawer && !wide, false)
         }
+        // Show the agent once, even when the keyboard collapses a new chat's
+        // selectors into the toolbar. Reflow the title in the same frame.
+        val previous = chat.compactSettings.visibility
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        val icon = if (shownView === chat && !chat.showingAgentSelector) VISIBLE else GONE
+        if (previous != chat.compactSettings.visibility || icon != avatar.visibility) {
+            avatar.visibility = icon
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        }
     }
 
     fun showLibrary(open: Boolean, animate: Boolean = true) {
@@ -222,9 +231,9 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
         options.visibility = if (isChat) VISIBLE else GONE
         settings.visibility = if (isChat) GONE else VISIBLE
         start.visibility = if (!isChat && host.online) VISIBLE else GONE
-        avatar.visibility = if (isChat) VISIBLE else GONE
         subtitle.text = status
         if (selected == null) {
+            chat.compactSettings.visibility = GONE
             mount(dashboard)
             mainTitle.text = "Home"
             if (homeRecord !== host.home || homeNotice != host.homeError || homeRecord == null) {
@@ -235,7 +244,7 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
         } else {
             val session = row ?: JSONObject().put("id", selected.id).put("agent", selected.id.substringAfter(':'))
             val agent = session.chatString("agent")
-            k.bindAgent(avatar, agent)
+            if (!selected.new) k.bindAgent(avatar, agent)
             mainTitle.text = if (selected.new) "New session" else if (row != null && list != null) list.titleFor(row) else "Conversation"
             if (host.online) {
                 val detail = when {
@@ -249,7 +258,6 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
             mount(chat)
             chat.render(list ?: JSONObject(), session, host.page, busy || !host.ready || row == null,
                 name, host.machine.id + selected.key)
-            if (selected.new) k.bindAgent(avatar, chat.agent())
         }
     }
 }
