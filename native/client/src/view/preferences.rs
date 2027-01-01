@@ -90,7 +90,9 @@ impl Desktop {
         }
     }
 
-    pub(super) fn preferences(&mut self, ctx: &Context, local: bool, access: Option<&str>) {
+    pub(super) fn preferences(&mut self, ctx: &Context, s: &mut State) {
+        let local = s.local == Some(s.target.0);
+        let access = s.desktop_access;
         let style = Frame::window(&ctx.style())
             .fill(self.theme.panel)
             .inner_margin(17)
@@ -102,6 +104,21 @@ impl Desktop {
             .frame(style)
             .show(ctx, |ui| {
                 ui.set_width((ctx.content_rect().width() - 62.).clamp(264., 376.));
+                if local && s.phone.is_some() {
+                    ui.horizontal(|ui| {
+                        if tool(ui, Icon::Back, "Back to settings", MUTED).clicked() {
+                            s.close_phone();
+                        }
+                        ui.heading("Pair phone");
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if tool(ui, Icon::Close, "Close", MUTED).clicked() {
+                                self.settings_open = false;
+                            }
+                        });
+                    });
+                    s.phone_panel(ui, self.theme.accent, MUTED);
+                    return;
+                }
                 ui.horizontal(|ui| {
                     ui.heading("Settings and shortcuts");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -171,11 +188,34 @@ impl Desktop {
                     ui.label(RichText::new(format!("Desktop default   ·   {access}")).size(13.).color(self.theme.accent))
                         .on_hover_text("Applies to the next turn in desktop and imported chats on this host. Discord threads keep their own permissions. Full host runs commands as the Windows user.");
                 }
+                if local {
+                    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::click());
+                    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Pair phone"));
+                    let hot = hover(ui, &response);
+                    let accent = self.theme.accent;
+                    ui.painter().rect_filled(rect, 9, self.theme.panel.lerp_to_gamma(accent, 0.1 + 0.09 * hot));
+                    let start = rect.left_center() + vec2(17., 0.);
+                    let stroke = Stroke::new(1.5_f32, accent);
+                    for (x,y) in [(-4.,-4.), (4.,-4.), (-4.,4.)] {
+                        let finder = Rect::from_center_size(start + vec2(x, y), vec2(5., 5.));
+                        ui.painter().rect_stroke(finder, 1, stroke, StrokeKind::Middle);
+                    }
+                    for (x,y) in [(2.,2.), (6.,6.), (2.,6.)] {
+                        ui.painter().rect_filled(Rect::from_center_size(start + vec2(x,y), vec2(2.,2.)), 0, accent);
+                    }
+                    label(ui.painter(), rect.shrink2(vec2(34., 0.)), "Pair phone", 14., TEXT);
+                    icon(ui.painter(), rect.right_center()-vec2(17., 0.), Icon::Right, accent);
+                    if response.on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text("Show a one-time QR code for Nightwire on Android").clicked() {
+                        s.open_phone();
+                    }
+                }
                 ui.separator();
                 ui.label(RichText::new("Keyboard shortcuts").color(MUTED).size(13.));
                 ScrollArea::vertical()
                     .max_height(
-                        (ctx.content_rect().height() - if access.is_some() { 22. } else { 0. }
+                        (ctx.content_rect().height() - if local { 40. } else { 0. }
+                            - if access.is_some() { 22. } else { 0. }
                             - if self.updates.error.is_some() {
                                 415.
                             } else {
@@ -199,6 +239,9 @@ impl Desktop {
                         ui.collapsing("KaTeX font license", |ui| {
                             ui.label(include_str!("../licenses/katex/FONT_NOTICE.txt"));
                             ui.label(include_str!("../licenses/katex/OFL.txt"));
+                        });
+                        ui.collapsing("QR generator license", |ui| {
+                            ui.label(include_str!("../licenses/qrcodegen.txt"));
                         });
                     });
             });

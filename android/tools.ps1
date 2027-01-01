@@ -22,6 +22,7 @@ function Get-VerifiedTool([string]$File, [string]$Url, [string]$Digest, [switch]
 }
 function Install-PhoneToolchain {
     $null = New-Item -ItemType Directory -Force -Path $tools
+    Get-VerifiedTool 'zxing-core-3.5.4.jar' 'https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.4/core-3.5.4.jar' '71DE5D89341B5FCF5DD89DA7F44E84D825D0E084CDF3EC77C9ABE26B0F0CEB13'
     Get-VerifiedTool 'temurin21.zip' 'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip' 'BBEBEA1469996B276683C9299C227B294F85C847039C82633218186A4AD4FBF2'
     Get-VerifiedTool 'kotlin-compiler-2.2.21.zip' 'https://github.com/JetBrains/kotlin/releases/download/v2.2.21/kotlin-compiler-2.2.21.zip' 'A623871F1CD9C938946948B70EF9170879F0758043885BBD30C32F024E511714'
     Get-VerifiedTool 'apache-maven-3.9.11-bin.zip' 'https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.11/apache-maven-3.9.11-bin.zip' '0D7125E8C91097B36EDB990EA5934E6C68B4440EEF4EA96510A0F6815E7EEADB'

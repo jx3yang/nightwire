@@ -39,6 +39,7 @@ try {
     $version = $now.ToString('yyyy.MM.dd.HHmmss', [Globalization.CultureInfo]::InvariantCulture)
     $code = [int]($now.ToUnixTimeSeconds() - 1704067200)
     $stdlib = "$tools\kotlinc\lib\kotlin-stdlib.jar"
+    $qr = "$tools\zxing-core-3.5.4.jar"
     $platform = "$tools\android.jar"
     $aapt = "$tools\aapt2.exe"
     $null = New-Item -ItemType Directory -Path "$out\generated","$out\classes","$out\dex" -Force
@@ -47,12 +48,12 @@ try {
     Invoke-Checked $aapt link -I $platform --manifest "$src\main\AndroidManifest.xml" --java "$out\generated" --version-code $code --version-name $version --min-sdk-version 28 --target-sdk-version 36 -o "$out\resources.apk" "$out\res.zip"
     Invoke-Checked "$tools\jdk\bin\javac.exe" --release 17 -d "$out\classes" "$out\generated\io\github\jx3yang\nightwire\R.java"
     Invoke-Checked "$tools\jdk\bin\jar.exe" cf "$out\resources.jar" -C "$out\classes" .
-    Convert-ToJar "$src\main\java" "$out\app.jar" "$platform;$stdlib;$out\resources.jar"
+    Convert-ToJar "$src\main\java" "$out\app.jar" "$platform;$stdlib;$out\resources.jar;$qr"
     Test-Phone
     if ((Get-PhoneFingerprint) -ne $source) { throw 'Android sources changed during tests. Build again.' }
     if ($Action -ne 'Test') {
         Write-Host 'Shrinking, signing and verifying APK'
-        Invoke-Jvm -cp "$tools\r8.jar" com.android.tools.r8.R8 --release --min-api 28 --lib $platform --pg-conf "$PSScriptRoot\rules.pro" --output "$out\dex" "$out\app.jar" "$out\resources.jar" $stdlib "$tools\kotlinc\lib\annotations-13.0.jar"
+        Invoke-Jvm -cp "$tools\r8.jar" com.android.tools.r8.R8 --release --min-api 28 --lib $platform --pg-conf "$PSScriptRoot\rules.pro" --output "$out\dex" "$out\app.jar" "$out\resources.jar" $stdlib $qr "$tools\kotlinc\lib\annotations-13.0.jar"
         Copy-Item -LiteralPath "$out\resources.apk" -Destination "$out\unsigned.apk" -Force
         $zip = [IO.Compression.ZipFile]::Open("$out\unsigned.apk", 'Update')
         try {

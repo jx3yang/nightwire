@@ -7,6 +7,7 @@ mod history;
 mod library;
 mod local_time;
 mod markdown;
+mod pairing;
 mod pictures;
 mod settings;
 mod transport;
@@ -81,6 +82,7 @@ struct Home {
 }
 struct State {
     home: Home,
+    phone: Option<pairing::Panel>,
     intake: pictures::Intake,
     native_images: bool,
     session_folders: bool,
@@ -116,6 +118,7 @@ impl State {
         let now = Instant::now();
         Self {
             home: Home::default(),
+            phone: None,
             intake: Default::default(),
             native_images: false,
             session_folders: false,
@@ -320,6 +323,7 @@ impl State {
         if index == self.target.0 || index >= self.machines.len() {
             return;
         }
+        self.close_phone();
         self.stash_settings();
         self.home = Home {
             open: self.home.open,
@@ -639,6 +643,10 @@ impl State {
 
     fn reply(&mut self, (job, result): Reply) {
         let op = field(&job.body, "op");
+        if matches!(op, "phone_address" | "phone_pair") {
+            self.phone_reply(job, result);
+            return;
+        }
         if op == "home" {
             if job.target.0 == self.target.0 && self.home.job == Some(job.serial) {
                 self.home.job = None;

@@ -27,15 +27,24 @@ tailscale serve status
 tailscale serve --bg --https=8443 http://127.0.0.1:8420
 ~~~
 
-5. In Nightwire on the phone, enter a PC name and the **HTTPS origin** printed by Serve, such as `https://studio.example.ts.net:8443`. Check the hostname against your own PC. Obtain the pairing key locally in a private interactive terminal.
+5. In the Windows client, select **This PC** and press **F1 → Pair phone**. Nightwire finds the private address automatically. Keep this screen private. Anyone with the code and network access can pair while the code is live.
+6. In Nightwire on Android, tap **Scan QR code**. Allow camera access, point at the code on your PC and verify the address matches. Tap **Pair PC**. For a second machine, open **Settings → Machines → Pair another PC**.
+
+Each code works once for up to two minutes. Closing the pairing panel cancels the code. Generating another replaces it. If a code expires, click **New code** and scan again. The scanner processes frames locally and stops when you leave it. The PC's permanent pairing key stays on the PC. The phone generates its own key, verifies access to the session list and saves the pairing in encrypted storage. Scanning the same PC again preserves the original name and drafts.
+
+If **Pair phone** is missing, select **This PC** and restart the Windows client into the verified build with **Ctrl+Shift+R**. If the Session API is older, use **Settings → Update component → Session API**. If Nightwire cannot find the private address, check that exactly one private HTTPS route points to `http://127.0.0.1:8420` at its root, with no override for `/v1`. Keep Funnel off.
+
+### Manual pairing
+
+If the camera is unavailable or the PC is on an older release, tap **Enter address and key instead**. Use the **HTTPS origin** from Serve, such as `https://studio.example.ts.net:8443`. Check the hostname against your PC. Obtain the pairing key in a private interactive terminal.
 
 ~~~powershell
 & .\native\target\nightwire-ready\nightwire.exe mesh key
 ~~~
 
-6. Enter the key in the masked field. Nightwire verifies the connection before saving it. Treat the key as control of the machine, including its full-host permissions. Keep it out of chats, screenshots, QR services and URLs. Restrict tailnet access to your own devices. Never use a public proxy or Funnel for this endpoint.
+Enter the key in the masked field. Nightwire verifies the connection before saving it. Treat a pairing as control of the machine, including its full-host permissions. Keep keys and codes out of chats, screenshots, QR services and URLs. Restrict tailnet access to your own devices. Never use a public proxy or Funnel for this endpoint.
 
-Nightwire uses Android's TLS verification and refuses redirects. Pairings and unsent drafts are encrypted locally with a key in [Android Keystore](https://developer.android.com/privacy-and-security/keystore). Forgetting a PC removes its local pairing and drafts. To revoke access from a lost device, rotate the host key and re-pair your trusted clients as described in [Machines](machines.md#connect-a-remote-client).
+Nightwire uses Android's TLS verification and refuses redirects. Pairings and unsent drafts are encrypted locally with a key in [Android Keystore](https://developer.android.com/privacy-and-security/keystore). Forgetting a PC removes its local pairing and drafts. On Windows, **Settings → Pair phone → Revoke QR pairings** invalidates all QR-issued phone credentials for future requests. If a lost device ever held the manual key, rotate the host key and re-pair your trusted clients as described in [Machines](machines.md#connect-a-remote-client).
 
 ## Develop from your phone
 
@@ -53,7 +62,7 @@ On Windows, use these commands from the checkout.
 | `.\android.cmd` | Run tests, sign and verify a local APK in `android\build` |
 | `.\android.cmd Publish -Notes "Updated session list"` | Run the full build and publish to this PC's private update feed |
 
-The first run downloads a pinned command-line toolchain into `.tools\nightwire-android` beside the checkout and caches test dependencies. Production uses framework Views and the Kotlin standard library. AndroidX test libraries, Robolectric and Maven stay on the PC. The APK targets Android 16 with Android 9 as the minimum.
+The first run downloads a pinned command-line toolchain into `.tools\nightwire-android` beside the checkout and caches test dependencies. Production uses framework Views, the Kotlin standard library and the QR decoder from [ZXing](https://github.com/zxing/zxing). AndroidX test libraries, Robolectric and Maven stay on the PC. The APK targets Android 16 with Android 9 as the minimum.
 
 During framework tests, Robolectric can print `Invalid ID 0x00000000.` even when starting a bare Android Activity. Look for the JUnit `OK` line and the final `Verified` line. A publish also prints the published version. A failing test stops publication.
 

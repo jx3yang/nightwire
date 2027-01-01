@@ -1,6 +1,8 @@
 package io.github.jx3yang.nightwire
 
+import android.Manifest
 import android.content.ClipboardManager
+import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Build
 import android.text.InputType
@@ -14,6 +16,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import org.json.JSONObject
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -22,10 +25,16 @@ import kotlin.concurrent.thread
 
 /** Pairing, navigation and app settings. Machine IDs also namespace local drafts. */
 internal class PhoneMenus(private val a: MainActivity) {
+    companion object { const val CAMERA_REQUEST = 508 }
     private val k = a.k
     private var active: ChatSheet? = null
+    private var scanner: PairScanner? = null
+    private var awaitingPermission = false
 
     fun dismiss() {
+        awaitingPermission = false
+        pauseScanner()
+        scanner = null
         val old = active
         active = null
         old?.dismiss()
@@ -108,19 +117,30 @@ internal class PhoneMenus(private val a: MainActivity) {
         addView(control, block(6))
     }
 
-    private fun addressForm() = k.column().apply {
+    private fun addressForm(expanded: Boolean = false) = k.column().apply {
         if (a.profile.current == null) {
             addView(k.text("Connect your PC", 19, k.text), block())
         }
-        addView(k.text("Connect both devices to Tailscale, then enter the private HTTPS address shown on your PC.",
+        addView(k.text("Connect both devices to Tailscale. On your PC, open Nightwire → Settings → Pair phone.",
             14, k.muted).apply { setLineSpacing(k.dp(2).toFloat(), 1f) }, block(8))
+        addView(primary("Scan QR code") { scan() }, block(18))
+        val manual = k.column().apply { if (!expanded) visibility = View.GONE }
+        addView(k.button("Enter address and key instead") {
+            it.visibility = View.GONE
+            manual.visibility = View.VISIBLE
+        }.apply {
+            if (expanded) visibility = View.GONE
+            background = k.touch(0, 12)
+            setTextColor(k.accent)
+        }, block(4))
+        addView(manual, block())
         val name = field("Studio PC", InputType.TYPE_TEXT_VARIATION_NORMAL)
         name.imeOptions = (name.imeOptions and EditorInfo.IME_MASK_ACTION.inv()) or EditorInfo.IME_ACTION_NEXT
         val address = field("https://pc.example.ts.net:8443", InputType.TYPE_TEXT_VARIATION_URI).apply {
             textDirection = View.TEXT_DIRECTION_LTR
         }
-        labeled("PC name · optional", name)
-        labeled("Tailscale HTTPS address", address)
+        manual.labeled("PC name · optional", name)
+        manual.labeled("Tailscale HTTPS address", address)
 
         fun verifyAddress() {
             val origin = try { Machine.normalize(address.text.toString()) } catch (_: Exception) {
@@ -143,8 +163,8 @@ internal class PhoneMenus(private val a: MainActivity) {
         address.setOnEditorActionListener { _, action, _ ->
             (action == EditorInfo.IME_ACTION_DONE).also { if (it) verifyAddress() }
         }
-        addView(primary("Continue") { verifyAddress() }, block(18))
-        addView(k.button("Find the address and key") { pairingHelp() }.apply {
+        manual.addView(primary("Continue") { verifyAddress() }, block(18))
+        manual.addView(k.button("Find the address and key") { pairingHelp() }.apply {
             background = k.touch(0, 12)
             setTextColor(k.accent)
         }, block(4))
@@ -161,12 +181,71 @@ internal class PhoneMenus(private val a: MainActivity) {
         text("The key grants access to this host. Keep it out of chat, links and shared clipboard history.")
     }
 
-    private fun keyForm(name: String, origin: String, existing: Machine?) = sheet(
+    private fun cameraAllowed() = a.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    private fun scan() {
+        if (cameraAllowed()) showScanner()
+        else if (!awaitingPermission) {
+            awaitingPermission = true
+            a.requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_REQUEST)
+        }
+    }
+
+    fun cameraPermissionResult() {
+        if (!awaitingPermission || a.isFinishing || a.isDestroyed) return
+        awaitingPermission = false
+        if (cameraAllowed()) showScanner()
+        else sheet("Camera access is off") {
+            text("Allow camera access in Android settings to scan a code, or enter the address and key manually.")
+            choice("Enter address and key") { sheet("Add a PC") { body.addView(addressForm(true)) } }
+        }
+    }
+
+    fun pauseScanner() = scanner?.pause()
+    fun resumeScanner() { scanner?.let { if (cameraAllowed()) it.resume() } }
+
+    private fun showScanner() = sheet("Scan QR code") {
+        val dialog = this
+        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        text("Point your camera at the code in Nightwire → Settings → Pair phone on your PC.")
+        val status = k.text("Keep the entire code in view.", 14, k.muted).apply {
+            gravity = Gravity.CENTER
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        val preview = PairScanner(a, { payload ->
+            if (active === dialog && dialog.isShowing && !scanned(payload)) {
+                status.text = "Use the pairing code shown by Nightwire."
+            }
+        }, {
+            status.text = "Camera unavailable. Close other camera apps or use manual pairing."
+        })
+        scanner = preview
+        body.addView(preview, block(4).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        body.addView(status, block(14))
+        choice("Enter address and key instead") { sheet("Add a PC") { body.addView(addressForm(true)) } }
+        setOnShowListener { if (active === dialog) resumeScanner() }
+        setOnDismissListener {
+            preview.pause()
+            if (scanner === preview) scanner = null
+            if (active === dialog) active = null
+        }
+    }
+
+    internal fun scanned(payload: String): Boolean {
+        val invite = PhoneInvite.parse(payload) ?: return false
+        val existing = a.profile.machines.find { it.origin == invite.origin }
+        val name = existing?.name ?: invite.origin.removePrefix("https://").substringBefore('.').take(48)
+        keyForm(name, invite.origin, existing, invite)
+        return true
+    }
+
+    private fun keyForm(name: String, origin: String, existing: Machine?, invite: PhoneInvite? = null) = sheet(
         if (existing == null) "Pair $name" else "Pair $name again"
     ) {
         val dialog = this
         window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        text("Match the full address below with Tailscale Serve on your PC before entering the key.")
+        text(if (invite != null) "Check that this address matches the one on your PC."
+            else "Match the full address below with Tailscale Serve on your PC before entering the key.")
         body.addView(k.text(origin, 16, k.text).apply {
             textDirection = View.TEXT_DIRECTION_LTR
             setPadding(k.dp(12), k.dp(12), k.dp(12), k.dp(12))
@@ -174,7 +253,7 @@ internal class PhoneMenus(private val a: MainActivity) {
         }, block())
         if (existing != null) text("Pairing again replaces the saved key and keeps your drafts.")
         val key = field("64 hexadecimal characters", InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        body.labeled("Pairing key", key)
+        if (invite == null) body.labeled("Pairing key", key)
         val notice = k.text("", 14, k.danger).apply {
             visibility = View.GONE
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -197,15 +276,24 @@ internal class PhoneMenus(private val a: MainActivity) {
         val connect = primary("Pair PC") {}
         val pending = AtomicReference<SessionTransport?>()
         var probe: Thread? = null
+        var registration: PhoneInvite.Registration? = null
         fun submit() {
             if (probe != null) return
             val machine = try {
                 val secret = key.text.toString()
-                if (existing == null) Machine.create(name, origin, secret)
+                if (invite != null) {
+                    val attempt = registration ?: invite.prepare(name, existing).also { registration = it }
+                    attempt.device
+                } else if (existing == null) Machine.create(name, origin, secret)
                 else Machine.create(name, origin, secret, existing.id)
             } catch (_: Exception) {
-                key.error = "Enter the 64-character pairing key from this PC."
-                key.requestFocus()
+                if (invite == null) {
+                    key.error = "Enter the 64-character pairing key from this PC."
+                    key.requestFocus()
+                } else {
+                    notice.text = "Couldn’t prepare pairing. Scan a new code."
+                    notice.visibility = View.VISIBLE
+                }
                 return
             }
             notice.visibility = View.GONE
@@ -214,18 +302,26 @@ internal class PhoneMenus(private val a: MainActivity) {
             key.isEnabled = false
             paste.isEnabled = false
             probe = thread(name = "Nightwire pairing") {
-                val failure = try {
-                    val api = a.connect(machine)
+                fun send(target: Machine, body: JSONObject): JSONObject {
+                    if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                    val api = a.connect(target)
                     pending.set(api as? SessionTransport)
                     try {
-                        if (Thread.currentThread().isInterrupted) return@thread
-                        val list = api.request(operation("list"))
-                        if (list.optJSONArray("sessions") == null) "That address did not return a Nightwire session list."
-                        else null
+                        if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                        return api.request(body)
                     } finally {
                         pending.set(null)
                         (api as? AutoCloseable)?.close()
                     }
+                }
+                var expired = false
+                val failure = try {
+                    val list = registration?.verify(::send) ?: send(machine, operation("list"))
+                    if (list.optJSONArray("sessions") == null) "That address did not return a Nightwire session list."
+                    else null
+                } catch (_: InvalidInvite) {
+                    expired = true
+                    "That code is no longer available. Show a new code on your PC."
                 } catch (e: Exception) {
                     LiveHost.friendlyFailure(e)
                 }
@@ -233,7 +329,8 @@ internal class PhoneMenus(private val a: MainActivity) {
                     if (active !== dialog || !dialog.isShowing || a.isFinishing || a.isDestroyed) return@runOnUiThread
                     probe = null
                     if (failure != null) {
-                        connect.text = "Try again"
+                        connect.text = if (expired) "Scan again" else "Try again"
+                        if (expired) connect.setOnClickListener { scan() }
                         connect.isEnabled = true
                         paste.isEnabled = true
                         key.isEnabled = true
@@ -255,8 +352,8 @@ internal class PhoneMenus(private val a: MainActivity) {
         connect.setOnClickListener { submit() }
         body.addView(notice, block(8))
         body.addView(k.row().apply {
-            addView(paste)
-            addView(connect, chatWeight().apply { marginStart = k.dp(8) })
+            if (invite == null) addView(paste)
+            addView(connect, chatWeight().apply { if (invite == null) marginStart = k.dp(8) })
         }, block(14))
         text("Pairing gives this phone access to your PC’s Nightwire sessions.")
         setOnDismissListener {
@@ -294,6 +391,7 @@ internal class PhoneMenus(private val a: MainActivity) {
 
     private fun manage(machine: Machine) = sheet(machine.name) {
         text(machine.origin, k.text)
+        choice("Scan a new QR code") { scan() }
         choice("Pair again") { keyForm(machine.name, machine.origin, machine) }
         choice("Forget on this phone") {
             sheet("Forget ${machine.name}?") {
@@ -320,6 +418,11 @@ internal class PhoneMenus(private val a: MainActivity) {
         }
         if (a.host?.list?.has("library") == true) choice("New folder") { a.screen?.library?.newFolder() }
         choice("Shortcuts") { shortcuts() }
+        choice("QR scanner license") {
+            sheet("ZXing") {
+                text(a.resources.openRawResource(R.raw.zxing_license).bufferedReader().use { it.readText() })
+            }
+        }
         @Suppress("DEPRECATION")
         val version = a.packageManager.getPackageInfo(a.packageName, 0).versionName.orEmpty()
         body.addView(k.divider(), block(15))

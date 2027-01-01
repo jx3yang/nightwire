@@ -210,6 +210,8 @@ Instead of starting `mesh serve`, run `mesh init` once and then `mesh enable` us
 
 ## Connect a remote client
 
+For an Android phone, use [QR pairing](android.md#first-installation). For a second Windows PC, use these steps.
+
 1. Sign in to the same private Tailscale network on both machines. Limit access to the intended devices and port in your tailnet policy. On the host inspect `tailscale serve status` first. Use an unused HTTPS port to preserve existing routes.
 2. On the host publish the loopback endpoint using [private Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve). Never use Funnel, public port forwarding or a LAN HTTP proxy.
 
@@ -231,7 +233,7 @@ Repeat for each remote host. No host initialization is needed on a client-only c
 ## Access and recovery
 
 - Remote requests require HTTPS to a ts.net machine. The server listens only on 127.0.0.1:8420. Local HTTP stays on that host. A random 256-bit bearer key is required even locally. Verify the device before pairing. A valid certificate alone does not establish that you selected your own device.
-- Pairing records use current-user [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). The host key is shared by its paired clients. Any holder who can reach the endpoint has the same access. A compromised Windows account can read local data. Standalone SQLite stores session names, desktop prompt and answer history, settings, state and request IDs under `%LOCALAPPDATA%\Nightwire\mesh` in plaintext. Agent CLIs keep their own history.
+- Pairing records use current-user [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata). Manually paired clients share the host key. QR-paired phones use individual keys. The PC keeps their fingerprints in `phones.sealed`. **Settings → Pair phone → Revoke QR pairings** invalidates all QR-issued credentials. Rotating the host key revokes both types after the API restarts. A compromised Windows account can read local data. Standalone SQLite stores session names, desktop prompt and answer history, settings, state and request IDs under `%LOCALAPPDATA%\Nightwire\mesh` in plaintext. Agent CLIs keep their own history.
 - `nightwire.exe forget Laptop` removes the local pairing only. To revoke access, take the endpoint offline, run `nightwire.exe mesh rotate`, restart the endpoint, and forget and re-pair trusted clients. To remove just the example Serve route, use `tailscale serve --https=8443 off`.
 - Standalone supports one turn per session at a time. Use Discord for approvals and queue management on linked threads. Desktop session history begins with the last saved turn when upgrading from a latest-answer-only version. The optional Discord service endpoint needs an updated build for transcript paging and subagent trees.
 - Switching computers selects a different host. It does not transfer files or provider sessions. Close the client any time. Keep the host running until its work finishes.

@@ -42,6 +42,7 @@ class MainActivityTest {
             check(Looper.myLooper() != Looper.getMainLooper())
             log.add(body)
             when (body.getString("op")) {
+                "phone_accept" -> JSONObject().put("paired", true)
                 "list" -> JSONObject("""{"home":1,"pictures":1,"desktop_access":"full","session_folders":1,"cursor":5,
                     "library":{"folders":{"Labs":false}},"revision":2,
                     "catalog":{"claude":{"models":["claude-opus-4-6"],"default_model":"claude-opus-4-6",
@@ -95,6 +96,37 @@ class MainActivityTest {
         assertTrue(control.isEnabled)
         assertTrue(control.performClick())
     }
+    @Test fun pairingSavesOnlyTheNewDeviceKeyAndOpensTheVerifiedPc() {
+        val controller = Robolectric.buildActivity(Demo::class.java)
+        val activity = controller.get()
+        try {
+            controller.setup()
+            waitFor { activity.window.decorView.walk().filterIsInstance<TextView>().any { it.text == "Scan QR code" } }
+            val ticket = "A".repeat(64)
+            val menus = PhoneMenus(activity)
+            assertTrue(menus.scanned("NW1 HTTPS://STUDIO.TEST.TS.NET:8443 $ticket"))
+            val dialog = ShadowDialog.getLatestDialog() as ChatSheet
+            dialog.body.walk().filterIsInstance<TextView>().first { it.text == "Pair PC" }.performClick()
+            // Pairing opens Home. Only an open chat has a ready transcript.
+            waitFor { activity.host?.online == true && activity.host?.list?.optJSONArray("sessions")?.length() == 3 }
+            assertNull(activity.host?.location)
+            PhoneStore.io.submit {}.get(5,TimeUnit.SECONDS)
+            val saved = requireNotNull(activity.storage().profile().current)
+            assertEquals("studio",saved.name)
+            assertEquals("https://studio.test.ts.net:8443",saved.origin)
+            assertNotEquals(ticket.lowercase(),saved.encode().getString("key"))
+            assertEquals(listOf("phone_accept","list"),activity.log.take(2).map { it.getString("op") })
+            assertEquals(1, activity.log.count { it.getString("op") == "phone_accept" })
+            assertFalse(activity.log.toString().contains(ticket,true))
+            menus.dismiss()
+        } finally {
+            activity.release.countDown()
+            activity.poll.countDown()
+            controller.pause().stop().destroy()
+            PhoneStore.io.submit {}.get(5,TimeUnit.SECONDS)
+        }
+    }
+
     private fun withClient(block: (Demo,PhoneShell) -> Unit) {
         val controller = Robolectric.buildActivity(Demo::class.java)
         val activity = controller.get()

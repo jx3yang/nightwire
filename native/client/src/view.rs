@@ -768,10 +768,13 @@ impl Desktop {
             question::dialog(ctx, s, &self.theme);
         }
         if self.settings_open && !self.closing {
-            self.preferences(ctx, s.local == Some(s.target.0), s.desktop_access);
+            self.preferences(ctx, s);
             if !self.settings_open {
                 self.updates.error = None;
             }
+        }
+        if !self.settings_open || self.closing || s.local != Some(s.target.0) {
+            s.close_phone();
         }
         if !self.closing && self.editor.show(ctx, s, &self.theme) {
             self.tree.show_lead();

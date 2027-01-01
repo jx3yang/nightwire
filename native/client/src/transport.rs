@@ -110,6 +110,14 @@ impl Transport {
                                 .unwrap_or(Err("image failed"))
                             };
                             let mut answer = match body {
+                                Ok(body) if body["op"] == "phone_address" => {
+                                    if m.url == LOCAL {
+                                        crate::pairing::discover().await
+                                    } else {
+                                        None
+                                    }
+                                }
+                                Ok(body) if body["op"] == "phone_pair" && m.url != LOCAL => None,
                                 Ok(body)
                                     if m.url == LOCAL
                                         && body["op"] == "read"

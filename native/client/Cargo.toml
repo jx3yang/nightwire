@@ -13,7 +13,7 @@ sha2 = "0.10"
 tempfile = "3"
 url = "2"
 ab_glyph = "0.2"
-tokio = { version = "1", features = ["rt", "time", "sync"] }
+tokio = { version = "1", features = ["rt", "time", "sync", "process"] }
 egui = { version = "0.33.3", features = ["accesskit"] }
 egui-winit = { version = "0.33.3", default-features = false, features = ["clipboard", "links", "accesskit"] }
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
@@ -27,6 +27,7 @@ ratex-layout = { version = "0.1.16", default-features = false }
 ratex-parser = { version = "0.1.16", default-features = false }
 ratex-types = { version = "0.1.16", default-features = false }
 pulldown-cmark = { version = "0.13.6", default-features = false }
+qrcodegen = "1.8"
 
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation", "Win32_System_Time", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",

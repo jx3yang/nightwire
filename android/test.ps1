@@ -39,7 +39,7 @@ function Test-Phone {
         "android_merged_resources=$src/main/res"
     ) -join [Environment]::NewLine
     [IO.File]::WriteAllText("$runner\com\android\tools\test_config.properties", $config.Replace('\','/'), $utf8)
-    $classpath = "$out\app.jar;$out\resources.jar;$stdlib;$($libraries -join ';');$platform"
+    $classpath = "$out\app.jar;$out\resources.jar;$stdlib;$qr;$($libraries -join ';');$platform"
     Convert-ToJar "$src\test\java" "$out\tests.jar" $classpath "$out\app.jar"
     $classes = @(Get-ChildItem -LiteralPath "$src\test\java" -Recurse -File -Filter '*Test.kt' | Sort-Object Name | ForEach-Object { "$package.$($_.BaseName)" })
     if (!$classes.Length) { throw 'No Android tests found' }

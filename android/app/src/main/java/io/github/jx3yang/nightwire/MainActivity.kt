@@ -82,16 +82,23 @@ open class MainActivity : Activity(), LibraryView.Actions, ChatView.Actions {
     override fun onResume() {
         super.onResume()
         foreground = true
+        menus?.resumeScanner()
         host?.resume()
         updates?.onResume()
         screen?.chat?.retrySeen()
     }
     override fun onPause() {
+        menus?.pauseScanner()
         saveDraft()
         foreground = false
         host?.pause()
         updates?.onPause()
         super.onPause()
+    }
+    @Deprecated("Platform permission callback")
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code == PhoneMenus.CAMERA_REQUEST) menus?.cameraPermissionResult()
     }
     override fun onDestroy() {
         generation++

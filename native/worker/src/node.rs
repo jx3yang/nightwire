@@ -36,7 +36,8 @@ pub fn attach(app: &Arc<App>) {
     let app = app.clone();
     tokio::spawn(async move {
         let result: Result<()> = async {
-            nightwire_mesh::serve(ADDR.parse()?, config::host()?, move |v| {
+            let listener = tokio::net::TcpListener::bind(ADDR).await?;
+            nightwire_mesh::listen_sessions(listener, config::host()?, move |v| {
                 machine::handle(app.clone(), v)
             })
             .await
@@ -223,7 +224,7 @@ pub async fn cli(args: &[&str]) -> Result<()> {
             } else {
                 limits::watch(&host);
             }
-            nightwire_mesh::listen(listener, secret, move |v| {
+            nightwire_mesh::listen_sessions(listener, secret, move |v| {
                 let host = host.clone();
                 async move { host.handle(v).await }
             })

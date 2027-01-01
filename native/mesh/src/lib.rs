@@ -1,6 +1,7 @@
 //! Authenticated loopback RPC. The remote TLS endpoint is Tailscale Serve.
 pub mod config;
 pub mod documents;
+pub mod phones;
 pub mod pictures;
 mod stream;
 
@@ -166,25 +167,47 @@ fn response(status: StatusCode, data: Vec<u8>) -> Reply {
     reply
 }
 
-async fn route<F, Fut>(req: Request<Incoming>, token: &str, handler: F) -> Reply
+async fn route<F, Fut>(
+    req: Request<Incoming>,
+    token: &str,
+    phones: Option<Arc<phones::Phones>>,
+    handler: F,
+) -> Reply
 where
     F: Fn(Value) -> Fut + Send + 'static,
     Fut: Future<Output = Result<Value>> + Send,
 {
     let reject = |code| response(code, Vec::new());
     let pictures = req.uri() == "/v1/pictures";
+    let redeem = req.uri() == "/v1/pair" && phones.is_some();
     let stream = req.method() == Method::GET && req.uri().path() == "/v1/events";
-    if (!stream && (req.method() != Method::POST || (req.uri() != "/v1" && !pictures)))
+    if (!stream && (req.method() != Method::POST || (req.uri() != "/v1" && !pictures && !redeem)))
         || req.headers().contains_key(ORIGIN)
     {
         return reject(StatusCode::NOT_FOUND);
     }
     let mut headers = req.headers().get_all(AUTHORIZATION).iter();
-    let verified = headers
-        .next()
-        .is_some_and(|value| bool::from(value.as_bytes().ct_eq(token.as_bytes())));
-    if !verified || headers.next().is_some() {
+    let Some(auth) = headers.next().filter(|_| headers.next().is_none()) else {
         return reject(StatusCode::UNAUTHORIZED);
+    };
+    let owner = bool::from(auth.as_bytes().ct_eq(token.as_bytes()));
+    let mut fingerprint = String::new();
+    if !owner || redeem {
+        let Some(key) = auth
+            .to_str()
+            .ok()
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .filter(|key| validate_secret(key).is_ok())
+        else {
+            return reject(StatusCode::UNAUTHORIZED);
+        };
+        fingerprint = phones::digest(key);
+        let Some(p) = phones.as_ref() else {
+            return reject(StatusCode::UNAUTHORIZED);
+        };
+        if !p.authorizes(&fingerprint, redeem).await {
+            return reject(StatusCode::UNAUTHORIZED);
+        }
     }
     if stream {
         return stream::upgrade(req, handler);
@@ -196,9 +219,20 @@ where
     {
         return reject(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
+    let local_owner = owner
+        && req
+            .headers()
+            .get("host")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<SocketAddr>().ok())
+            .is_some_and(|s| s.ip().is_loopback())
+        && !req.headers().contains_key("x-forwarded-for")
+        && !req.headers().contains_key("forwarded");
     let read = Limited::new(
         req.into_body(),
-        if pictures {
+        if redeem {
+            1024
+        } else if pictures {
             PICTURE_LIMIT
         } else {
             REQUEST_LIMIT
@@ -216,6 +250,25 @@ where
     drop(data);
     if pictures_op(&body) != pictures {
         return reject(StatusCode::BAD_REQUEST);
+    }
+    if redeem {
+        let Some(p) = phones else {
+            return reject(StatusCode::NOT_FOUND);
+        };
+        return match tokio::task::spawn_blocking(move || p.redeem(&fingerprint, &body)).await {
+            Ok(Ok(true)) => response(StatusCode::OK, br#"{"paired":true}"#.to_vec()),
+            Ok(Ok(false)) => reject(StatusCode::UNAUTHORIZED),
+            _ => reject(StatusCode::BAD_REQUEST),
+        };
+    }
+    if body["op"] == "phone_pair" {
+        let Some(p) = phones.filter(|_| local_owner) else {
+            return reject(StatusCode::FORBIDDEN);
+        };
+        return match tokio::task::spawn_blocking(move || p.control(&body)).await {
+            Ok(Ok(reply)) => response(StatusCode::OK, reply.to_string().into_bytes()),
+            _ => reject(StatusCode::BAD_REQUEST),
+        };
     }
     // Never serialize an internal error. It could contain command output or credentials.
     match handler(body)
@@ -254,6 +307,36 @@ where
     F: Fn(Value) -> Fut + Clone + Send + Sync + 'static,
     Fut: Future<Output = Result<Value>> + Send + 'static,
 {
+    listen_with(listener, secret, None, handler).await
+}
+
+/// Only the user-facing Session API accepts phones. Never share its device
+/// credentials with the private gateway, scheduler or other local listeners.
+pub async fn listen_sessions<F, Fut>(
+    listener: TcpListener,
+    secret: String,
+    handler: F,
+) -> Result<()>
+where
+    F: Fn(Value) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value>> + Send + 'static,
+{
+    let path = config::root()?.join("phones.sealed");
+    // A damaged phone file must not prevent the owner or service starting.
+    let phones = phones::Phones::load(path, &secret).ok().map(Arc::new);
+    listen_with(listener, secret, phones, handler).await
+}
+
+async fn listen_with<F, Fut>(
+    listener: TcpListener,
+    secret: String,
+    phones: Option<Arc<phones::Phones>>,
+    handler: F,
+) -> Result<()>
+where
+    F: Fn(Value) -> Fut + Clone + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value>> + Send + 'static,
+{
     ensure!(listener.local_addr()?.ip().is_loopback());
     validate_secret(&secret)?;
     let auth: Arc<str> = format!("Bearer {secret}").into();
@@ -262,13 +345,15 @@ where
         let permit = slots.clone().acquire_owned().await?;
         let (socket, _) = listener.accept().await?;
         let auth = auth.clone();
+        let phones = phones.clone();
         let handler = handler.clone();
         tokio::spawn(async move {
             let _permit = permit;
             let service = service_fn(move |req| {
                 let auth = auth.clone();
+                let phones = phones.clone();
                 let handler = handler.clone();
-                async move { Ok::<_, Infallible>(route(req, &auth, handler).await) }
+                async move { Ok::<_, Infallible>(route(req, &auth, phones, handler).await) }
             });
             let _ = http1::Builder::new()
                 .timer(TokioTimer::new())

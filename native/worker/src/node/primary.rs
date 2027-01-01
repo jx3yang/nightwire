@@ -62,7 +62,7 @@ pub(super) async fn serve(mut host: Node, root: &Path, secret: String) -> Result
         async move { receive(&a, &events, v).await }
     });
     let node = host.clone();
-    let public = nightwire_mesh::listen(listener, secret, move |v| {
+    let public = nightwire_mesh::listen_sessions(listener, secret, move |v| {
         let node = node.clone();
         async move {
             let app = node.service.as_ref().unwrap();

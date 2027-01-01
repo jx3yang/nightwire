@@ -76,6 +76,8 @@ class PhoneMenusTest {
                 bitmap.recycle()
             }
         }
+        assertTrue(view.label("Scan QR code").isEnabled)
+        view.label("Enter address and key instead").performClick()
         val fields = view.tree().filterIsInstance<EditText>().toList()
         assertEquals(2, fields.size)
         val address = fields.last()
@@ -94,6 +96,7 @@ class PhoneMenusTest {
         val fake = "c".repeat(64)
         clipboard.setPrimaryClip(ClipData.newPlainText("Fixture", fake))
         val view = menus.welcome()
+        view.label("Enter address and key instead").performClick()
         view.tree().filterIsInstance<EditText>().last().setText("https://PC.PRIVATE.TS.NET:8443/")
         view.label("Continue").performClick()
         val dialog = ShadowDialog.getLatestDialog() as ChatSheet
@@ -119,6 +122,46 @@ class PhoneMenusTest {
         menus.dismiss()
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(0, key.length())
+    }
+
+    @Test fun scannedCodeRequiresConfirmationAndAnExpiredTicketOffersAnotherScan() {
+        val activity = harness()
+        val menus = PhoneMenus(activity)
+        val ticket = "C".repeat(64)
+        assertFalse(menus.scanned("https://example.org/"))
+        assertTrue(menus.scanned("NW1 HTTPS://PC.EXAMPLE.TS.NET:8443 $ticket"))
+        val dialog = ShadowDialog.getLatestDialog() as ChatSheet
+        assertTrue(dialog.window!!.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
+        assertEquals(1L, activity.requested.count)
+        assertNotNull(dialog.body.label("https://pc.example.ts.net:8443"))
+        assertFalse(dialog.body.tree().any { it is EditText || it is TextView && it.text.contains(ticket, true) })
+        dialog.body.label("Pair PC").performClick()
+        assertTrue(activity.requested.await(5, TimeUnit.SECONDS))
+        activity.requestThread!!.join(5000)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("phone_accept",activity.operation)
+        assertTrue(activity.profile.machines.isEmpty())
+        assertNotNull(dialog.body.label("Scan again"))
+        menus.dismiss()
+    }
+
+    @Test fun cameraPermissionIsRequestedOnlyAfterTappingScanAndDenialKeepsManualPairing() {
+        val activity = harness()
+        val menus = PhoneMenus(activity)
+        val welcome = menus.welcome()
+        val shadow = shadowOf(activity)
+        assertEquals(null, shadow.lastRequestedPermission)
+        welcome.label("Scan QR code").performClick()
+        val req = shadow.lastRequestedPermission
+        assertEquals(PhoneMenus.CAMERA_REQUEST, req.requestCode)
+        assertEquals(listOf(android.Manifest.permission.CAMERA), req.requestedPermissions.toList())
+        menus.cameraPermissionResult()
+        val dialog = ShadowDialog.getLatestDialog() as ChatSheet
+        (dialog.body.label("Enter address and key").parent as View).performClick()
+        val manual = ShadowDialog.getLatestDialog() as ChatSheet
+        assertNotNull(manual.body.label("Tailscale HTTPS address"))
+        assertEquals(1L, activity.requested.count)
+        menus.dismiss()
     }
 
     @Test fun dismissingTheShareDestinationDoesNotAcceptAnything() {

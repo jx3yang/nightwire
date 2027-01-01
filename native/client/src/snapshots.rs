@@ -120,6 +120,10 @@ fn render_synthetic_conversations() {
         ("offline", vec2(935., 630.), 1.),
         ("source", vec2(1060., 730.), 1.),
         ("shortcuts", vec2(835., 610.), 1.),
+        ("pair-phone", vec2(910., 690.), 1.),
+        ("pair-compact", vec2(385., 550.), 1.5),
+        ("local-settings", vec2(860., 670.), 1.),
+        ("small-local-settings", vec2(420., 460.), 1.),
         ("narrow-settings", vec2(420., 460.), 1.),
         ("snap", vec2(420., 555.), 1.),
         ("browse", vec2(420., 555.), 1.),
@@ -266,6 +270,16 @@ fn render_synthetic_conversations() {
         if name.starts_with("context") {
             s.history.context = json!({"agent":"codex","used":144640,"window":258400,"total_window":272000,
                 "percent":55.975,"compact_at":244800,"compact_source":"estimated"});
+        }
+        if name.ends_with("local-settings") {
+            s.local = Some(0);
+            s.desktop_access = Some("Full host");
+            ui.settings_open = true;
+        }
+        if name.starts_with("pair-") {
+            ui.settings_open = true;
+            s.local = Some(0);
+            s.phone = Some(crate::pairing::fixture());
         }
         let click = match name {
             "context-popup" => Some(pos2(546., 58.)),

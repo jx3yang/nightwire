@@ -62,7 +62,7 @@ internal class SessionTransport(private val machine: Machine) : Transport, AutoC
         val op = body.getString("op")
         val image = isPicture(op)
         val payload = JsonBody(body, if (image) IMAGE else MIB)
-        val c = URL(machine.origin + if (image) "/v1/pictures" else "/v1")
+        val c = URL(machine.origin + path(op))
             .openConnection(Proxy.NO_PROXY) as HttpsURLConnection
         active.add(c)
         try {
@@ -80,7 +80,7 @@ internal class SessionTransport(private val machine: Machine) : Transport, AutoC
             machine.authorize(c)
             c.outputStream.buffered().use(payload::writeTo)
             if (c.responseCode != 200) throw Rejected(c.responseCode)
-            val limit = if (image) IMAGE else 8 * MIB
+            val limit = if (op == "phone_accept") 1024 else if (image) IMAGE else 8 * MIB
             if (c.contentLengthLong > limit) throw TooLarge()
             return c.inputStream.use { JSONObject(readBounded(it, limit)) }
         } finally {
@@ -100,6 +100,11 @@ internal class SessionTransport(private val machine: Machine) : Transport, AutoC
         private const val MIB = 1024 * 1024
         private const val IMAGE = 64 * MIB
         fun isPicture(op: String) = op == "picture" || op == "send_images" || op == "steer_images"
+        fun path(op: String) = when {
+            op == "phone_accept" -> "/v1/pair"
+            isPicture(op) -> "/v1/pictures"
+            else -> "/v1"
+        }
 
         fun readBounded(stream: InputStream, limit: Int): String {
             val out = ByteArrayOutputStream()

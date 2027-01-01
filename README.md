@@ -6,7 +6,7 @@ Use **Codex, Claude Code, and Koji** from [Windows](docs/machines.md), [Android]
 
 *Example conversation with illustrative numbers.* [Start the desktop client](docs/machines.md#try-it-locally) to continue a session. [Paste screenshots](docs/machines.md#send-and-view-images), drag chats and folders into order, [see unread replies in Latest](docs/machines.md#folders-latest-and-unread-messages) and [inspect tool calls and context summaries](docs/machines.md#read-the-activity-timeline). You can [update the window](docs/machines.md#update-the-client-while-agents-work) and [replace the session API](docs/session-api.md) during a turn.
 
-On [Android](docs/android.md), choose a PC, open the same folders and conversations, and steer a running turn with text or photos. The native Kotlin app can [build and install its next version](docs/android.md#develop-from-your-phone) from your PC. Your agents keep working when you close the app.
+On [Android](docs/android.md), scan a one-time QR code from **Settings → Pair phone** on Windows. Open the same folders and conversations, and steer a running turn with text or photos. The native Kotlin app can [build and install its next version](docs/android.md#develop-from-your-phone) from your PC. Your agents keep working when you close the app.
 
 From Discord, start a task, steer it while it runs and open the result in the same thread. Each thread has its own session.
 

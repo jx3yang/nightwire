@@ -95,6 +95,8 @@ The supervisor itself stays pinned. Changes to its executable or an incompatible
 
 Pair with the selected machine as in [Connect a remote client](machines.md#connect-a-remote-client). Send JSON by POST to `/v1` with `Content-Type: application/json` and the pairing key as a Bearer header. Keep the key in the native client or a trusted game backend. Browser origins are rejected. Use Tailscale HTTPS on another device. Treat each pairing as full control of that host. Never pass a pairing key in a URL. A Rust client can use `nightwire_mesh::request` with a machine from `nightwire_mesh::config::machines()`.
 
+[Phone pairing](android.md#first-installation) uses a separate, one-time credential. The local desktop registers a ticket digest with the Session API. The phone scans the ticket and origin, creates its own random key, and sends its key fingerprint to `POST /v1/pair` with the ticket as the bearer. The response only confirms registration. Tickets cannot submit session requests. The API accepts only one enrollment per ticket, keeps pending invites in memory for up to two minutes, and binds saved phone authorizations to the current host key. The private gateway and scheduler listener never accepts phones.
+
 | Request | Result |
 | --- | --- |
 | `{"op":"list"}` | Host-local sessions, parent links, provider catalog, health, independent runner flag, release, library, revision and cursor |

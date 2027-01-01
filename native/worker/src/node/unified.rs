@@ -86,7 +86,7 @@ impl Endpoint {
         let shutdown = app.clone();
         tokio::spawn(async move {
             let _locks = locks;
-            let _ = nightwire_mesh::listen(listener, secret, move |v| {
+            let _ = nightwire_mesh::listen_sessions(listener, secret, move |v| {
                 let host = node.clone();
                 async move {
                     let app = host.service.as_ref().unwrap();
