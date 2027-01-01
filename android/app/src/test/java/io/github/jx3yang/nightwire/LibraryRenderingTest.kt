@@ -255,6 +255,23 @@ class LibraryRenderingTest {
         assertTrue(list.getChildAt(2).contentDescription.contains("Current session"))
     }
 
+    @Test fun creditsShowCentsAndAgeAndDisappearWhenExpiredOrDisconnected() {
+        val k = Kit(RuntimeEnvironment.getApplication(), blue = true)
+        val home = HomeView(k)
+        val now = System.currentTimeMillis() / 1000
+        fun render(age: Long?): String {
+            home.render(age?.let { JSONObject().put("openai_credits",
+                JSONObject().put("cents", 105).put("at", now - it)) }, "Host")
+            home.layoutPhone(k)
+            return home.descendants().filterIsInstance<TextView>().joinToString { it.text.toString() }
+        }
+        assertTrue(render(60).contains("OpenAI API credits   \$1.05"))
+        assertTrue(render(7300).contains("Stale"))
+        assertFalse(render(86500).contains("OpenAI API credits"))
+        render(60)
+        assertFalse(render(null).contains("OpenAI API credits"))
+    }
+
     @Test fun homeFiltersExpiredReadingsAndKeepsTheCurrentLimitAtPhoneAndTabletWidths() {
         val k = Kit(RuntimeEnvironment.getApplication(), blue = true)
         val home = HomeView(k)

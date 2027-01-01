@@ -46,9 +46,21 @@ async fn spend(path: PathBuf, start: i64, end: i64) -> Result<f64> {
 
 pub async fn line(s: &Store, opts: &Value) -> Result<String> {
     let now = epoch();
+    let snapshot = !opts["api_balance"].is_null() || !opts["renews"].is_null();
+    if !snapshot
+        && opts["clear_api"] != true
+        && let Some(v) = crate::usage::openai::current(now)
+        && let (Some(cents), Some(at)) = (v["cents"].as_u64(), v["at"].as_i64())
+    {
+        let stale = if now - at > 7200 { " · stale" } else { "" };
+        return Ok(format!(
+            "**OpenAI API credits** · ${}.{:02} left · {GRANTS} <t:{at}:R>{stale}",
+            cents / 100,
+            cents % 100
+        ));
+    }
     let db = s.db()?;
     let key = [&s.owner, &s.guild, &s.parent];
-    let snapshot = !opts["api_balance"].is_null() || !opts["renews"].is_null();
     if opts["clear_api"] == true {
         if snapshot {
             return Ok("Use clear_api alone.".into());

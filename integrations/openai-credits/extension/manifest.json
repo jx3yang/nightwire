@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Nightwire API credits",
+  "description": "Send the remaining USD amount from the OpenAI credit grants page to Nightwire on this PC.",
+  "version": "1.0.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAjBXD6GqNSUYppGKrHvpvlAPbleOTgaRW0Jp+bNj2tXLnog8Eb5YHEVtMz697j7RIK4j9w2DWv4s3pR81tB4Y6jErE2PAya+cr6xqI3nxM9MDvV4OgRHl0ZF1RpBpUoSTwN8SuqBaMq+DZLIka/C9inp1ejN5AMDM1leqIphySmUQEwvP5x2qCNIekXQ+vEg5ew0iE00r1H0Xl8c6pPX4KvpyLlKSmu16TDoMpTHVaYsLe3/x0EsEjzIHuj4KtsTwp9eJxAKrQ1mXMDUg9rpJhyqhzi11qjo5e5QnksT/0rKtKjOvB1pLDUbQ5VvXJHAGac/6q2/qVeTx5P2f5aLoFQIDAQAB",
+  "permissions": ["nativeMessaging"],
+  "action": {"default_title": "Open OpenAI credit grants"},
+  "background": {"service_worker": "host.js"},
+  "content_scripts": [{
+    "matches": ["https://platform.openai.com/settings/organization/billing/credit-grants"],
+    "js": ["balance.js", "read.js"]
+  }]
+}

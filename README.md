@@ -93,6 +93,8 @@ Use the parent channel to start or find sessions. Use the task thread for follow
 
 Use `/usage hourly:True` in the private channel to get hourly usage and system health. The same `/usage` report shows live Codex limits and the latest local Claude Code quota snapshot. Claude Code controls when the snapshot refreshes. Nightwire shows its age, marks snapshots at least an hour old as stale, and omits expired windows. Weekly pace is calculated at the time of the snapshot. No Claude prompt or extra credentials are required.
 
+[Optional OpenAI API credit tracking](integrations/openai-credits/README.md) shows the remaining USD balance on Windows and Android Home and in the Discord usage report. It reads the signed-in credit grants page in a background Edge or Chrome tab. Nightwire saves the amount and reading time. The balance is marked stale after two hours and hidden after 24 hours.
+
 ### Share a backend with Discord
 
 [Switch to one supervisor](docs/session-api.md#one-supervisor-for-discord-and-the-session-api) to steer linked Codex and Claude turns from Discord or the Windows client. Linked responses go to the original Discord thread. Local-only chats stay separate.

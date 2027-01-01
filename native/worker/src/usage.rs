@@ -83,6 +83,7 @@ impl Snapshot {
 }
 
 pub(crate) mod home;
+pub(crate) mod openai;
 mod shared;
 
 pub(crate) fn exhausted_claude_window(now: i64) -> Option<i64> {

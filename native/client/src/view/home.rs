@@ -432,7 +432,47 @@ pub(super) fn show(ui: &mut Ui, s: &State, t: &Theme) {
                 &data["claude"],
                 clock,
             );
-            let bottom = start + vec2(0., 274. + next.y);
+            let mut bottom = start + vec2(0., 274. + next.y);
+            let credits = &data["openai_credits"];
+            if let (Some(cents), Some(at)) = (credits["cents"].as_u64(), credits["at"].as_u64())
+                && cents <= 100_000_000
+                && at > 0
+                && at <= now
+                && now - at <= 86400
+            {
+                let wide = w >= 392.;
+                let height = if wide { 52. } else { 76. };
+                let card = Rect::from_min_size(bottom, vec2(w, height));
+                t.paint(p, card, "home-openai-credits", 18.);
+                let timestamp = age(&credits["at"], now);
+                let when = if now - at > 7200 {
+                    format!("Stale · {timestamp}")
+                } else {
+                    timestamp
+                };
+                let amount = format!("${}.{:02} left", cents / 100, cents % 100);
+                let a = card.left_top() + vec2(18., 25.);
+                left(p, a, "OpenAI API credits", 15., TEXT);
+                right(
+                    p,
+                    card.right_top() + vec2(-18., 25.),
+                    &amount,
+                    15.,
+                    t.accent,
+                );
+                left(
+                    p,
+                    if wide {
+                        a + vec2(150., 0.)
+                    } else {
+                        a + vec2(0., 24.)
+                    },
+                    &when,
+                    12.,
+                    MUTED,
+                );
+                bottom.y += height + 14.;
+            }
             let h = if data["system"]["discord"].is_object() {
                 310.
             } else {

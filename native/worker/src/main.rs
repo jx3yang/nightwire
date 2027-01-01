@@ -1283,6 +1283,12 @@ async fn serve(config: PathBuf) -> Result<()> {
 async fn main() {
     std::hint::black_box("nightwire-runner-protocol-v1");
     let args: Vec<_> = env::args_os().collect();
+    if args.get(1).and_then(|v| v.to_str()) == Some(usage::openai::ORIGIN) {
+        if usage::openai::native_host().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     if args
         .get(1)
         .is_some_and(|arg| matches!(arg.to_str(), Some("mesh" | "pair" | "forget" | "agent")))

@@ -107,8 +107,9 @@ pub(crate) async fn report(file: Option<PathBuf>) -> anyhow::Result<Value> {
     let snapshot = tokio::task::spawn_blocking(super::shared::current).await?;
     #[cfg(test)]
     let snapshot = None::<Snapshot>;
+    let credits = tokio::task::spawn_blocking(|| super::openai::current(epoch())).await?;
     Ok(
-        json!({"system":system,"codex":account(),"claude":snapshot.map(|s|claude(s,epoch() as u64))}),
+        json!({"system":system,"openai_credits":credits,"codex":account(),"claude":snapshot.map(|s|claude(s,epoch() as u64))}),
     )
 }
 

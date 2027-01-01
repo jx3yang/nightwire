@@ -29,6 +29,11 @@ internal class HomeView(
     private val cards = k.column()
     private val codex = Quota("codex", "Codex")
     private val claude = Quota("claude", "Claude Code")
+    private val credits = k.text("", 14, k.text).apply {
+        val padding = k.dp(16)
+        setPadding(padding, padding, padding, padding)
+        background = k.glass(19)
+    }
     private val system = SystemCard()
     private var snapshot: JSONObject? = null
     private var visible = false
@@ -58,6 +63,7 @@ internal class HomeView(
         cards.addView(codex.card)
         cards.addView(claude.card)
         content.addView(cards, block(10))
+        content.addView(credits, block(14))
         content.addView(system.card, block(14))
         render(null, "")
     }
@@ -89,6 +95,7 @@ internal class HomeView(
         message.setPadding(k.dp(12), k.dp(if (response == null) 64 else 8), k.dp(12), k.dp(8))
         message.update(status ?: "Loading usage…")
         cards.show(response != null)
+        if (response == null) { credits.show(false); credits.update("") }
         if (changed || response == null) {
             system.update(response?.optJSONObject("system"))
             refreshClock()
@@ -116,6 +123,17 @@ internal class HomeView(
             codex.update(data.optJSONObject("codex"), now),
             claude.update(data.optJSONObject("claude"), now)
         )
+        val balance = data.optJSONObject("openai_credits")
+        val cents = balance?.optLong("cents", -1) ?: -1L
+        val at = balance?.optLong("at", 0) ?: 0L
+        val elapsed = now - at
+        val valid = cents >= 0 && at > 0 && elapsed in 0L..86400L
+        credits.show(valid)
+        credits.update(if (valid) {
+            val value = "\$${cents / 100}.${(cents % 100).toString().padStart(2, '0')}"
+            val age = if (elapsed > 7200) "Stale · " else ""
+            "OpenAI API credits   $value\n$age${QuotaTime.age(at, now)}"
+        } else "")
         system.refreshAge(now)
         if (visible) postDelayed(tick, next * 1000 - nowMs % 1000)
     }
