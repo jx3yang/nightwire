@@ -4,6 +4,7 @@ mod format;
 pub(crate) use format::png as render_png;
 mod preview;
 mod proxy;
+mod relay;
 
 // A client supplies a clicked destination. Re-resolve against a saved agent
 // response so the API cannot turn arbitrary paths into download capabilities.

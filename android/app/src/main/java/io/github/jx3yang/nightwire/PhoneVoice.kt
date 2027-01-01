@@ -12,7 +12,6 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.widget.EditText
-import android.widget.Toast
 
 /** Android repeats and revises the whole hypothesis. Never overwrite manual edits. */
 internal class SpeechDraft(private val editor: EditText) {
@@ -74,7 +73,7 @@ internal class PhoneVoice(private val k: Kit, private val editor: EditText) {
     private var current: SpeechRecognizer? = null
     private val activity get() = k.context as? Activity
     val button = k.action("mic", "Dictate message") { toggle() }
-    private fun notice(text: String) = Toast.makeText(k.context, text, Toast.LENGTH_LONG).show()
+    private fun notice(text: String) = (k.context as? MainActivity)?.message(text)
     private var listening = false
     private val timeout = Runnable { cancel() }
     private val resume = Runnable {

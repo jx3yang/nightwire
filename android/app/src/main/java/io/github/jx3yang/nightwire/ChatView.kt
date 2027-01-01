@@ -464,7 +464,6 @@ internal class ChatView(val k: Kit, val actions: Actions) : LinearLayout(k.conte
 
     internal fun clear() {
         if (!composer.hasImages()) actions.clear()
-        else android.widget.Toast.makeText(context, "Remove images before clearing context.",
-            android.widget.Toast.LENGTH_SHORT).show()
+        else (context as? MainActivity)?.message("Remove images before clearing context.")
     }
 }

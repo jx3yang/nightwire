@@ -10,7 +10,6 @@ import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import android.widget.ImageView
-import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -39,14 +38,34 @@ open class MainActivity : Activity(), LibraryView.Actions, ChatView.Actions {
     private var generation = 0L
     private var picker: Pair<String, Location>? = null
     private var shared: Share? = null
-    private var lastToast: Toast? = null
+    private var notice: android.widget.TextView? = null
+    private val dismissNotice = Runnable {
+        notice?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        notice = null
+    }
 
     internal open fun storage() = PhoneStore(this)
     internal open fun connect(machine: Machine): Transport = SessionTransport(machine)
     internal fun message(text: String) {
         if (isDestroyed || !foreground) return
-        lastToast?.cancel()
-        lastToast = Toast.makeText(this, text, Toast.LENGTH_LONG).also { it.show() }
+        main.removeCallbacks(dismissNotice)
+        dismissNotice.run()
+        val parent = screen ?: findViewById<android.widget.FrameLayout>(android.R.id.content)
+        val label = k.text(text, 14, k.text).apply {
+            background = k.round(k.panel, 14)
+            elevation = k.dp(8).toFloat()
+            setPadding(k.dp(14), k.dp(10), k.dp(14), k.dp(10))
+            accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
+            maxLines = 3
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setOnClickListener { dismissNotice.run() }
+        }
+        notice = label
+        parent.addView(label, android.widget.FrameLayout.LayoutParams(-2, -2,
+            android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL).apply {
+            setMargins(k.dp(12), k.dp(6), k.dp(12), 0)
+        })
+        main.postDelayed(dismissNotice, 3500)
     }
 
     override fun onCreate(state: Bundle?) {
@@ -88,6 +107,8 @@ open class MainActivity : Activity(), LibraryView.Actions, ChatView.Actions {
         screen?.chat?.retrySeen()
     }
     override fun onPause() {
+        main.removeCallbacks(dismissNotice)
+        dismissNotice.run()
         menus?.pauseScanner()
         screen?.chat?.pauseVoice()
         saveDraft()
@@ -485,10 +506,23 @@ open class MainActivity : Activity(), LibraryView.Actions, ChatView.Actions {
         val body = operation(op, target.id).requestId()
         if (!setup(body, live.page)) return message("This action is no longer available.")
         val typedClear = op == "clear" && screen?.chat?.draftText()?.trim() == "/clear"
+        val chat = screen?.chat
+        val answer = if (op == "answer" && chat != null) {
+            val rows = live.page.optJSONArray("messages")
+            val before = rows?.optJSONObject(rows.length() - 1)?.chatString("mid")
+            Outgoing(body.getString("request_id"), body.getString("prompt"), emptyList(), before).also {
+                chat.outgoing.getOrPut(target.key) { mutableListOf() }.add(it)
+            }
+        } else null
         writing.add(target.key)
         render()
+        if (answer != null) chat?.jumpToLatest()
         live.request(body) { result, _ ->
             writing.remove(target.key)
+            if (answer != null) {
+                if (result?.received() == true) answer.delivery = "Sent"
+                else chat?.outgoing?.get(target.key)?.remove(answer)
+            }
             if (op == "clear" && result?.received() == true) live.invalidatePreview(target)
             if (target == live.location) {
                 if (typedClear && result?.received() == true) {

@@ -65,6 +65,10 @@ class MainActivityTest {
                         {"mid":"a","role":"Claude","text":"The signed build is ready. I’m testing the **install** action and checking that it keeps your drafts."}]}""")
                         .put("autoresume", JSONObject().put("enabled", autoResume))
                     else JSONObject("""{"state":"Done","messages":[{"mid":"m","role":"Codex","text":"Ready."}]}""")
+                "answer" -> {
+                    if (block) release.await(6, TimeUnit.SECONDS)
+                    JSONObject().put("status", "answered")
+                }
                 "steer", "send" -> {
                     if (block) release.await(6, TimeUnit.SECONDS)
                     if (loseResponse) throw java.io.IOException()
@@ -155,6 +159,19 @@ class MainActivityTest {
         measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
         layout(0, 0, width, height)
+    }
+
+    @Test fun choiceAppearsBeforeAnswerResponseAndPreservesDraft() = withClient { a, s ->
+        s.chat.insertText("My draft")
+        a.block = true
+        a.answer("question", "Pick option two")
+        val echo = s.chat.outgoing.values.flatten().single()
+        assertEquals("Pick option two", echo.text)
+        assertTrue(echo.delivery.startsWith("Sending"))
+        assertEquals("My draft", s.chat.draftText())
+        a.release.countDown()
+        waitFor { echo.delivery == "Sent" }
+        assertEquals(1, a.log.count { it.chatString("op") == "answer" })
     }
 
     @Test fun aNewChatShowsItsChosenAgentOnceAtEitherHeight() = withClient { a, s ->

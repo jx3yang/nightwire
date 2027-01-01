@@ -22,7 +22,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
-import android.widget.Toast
 import org.json.JSONObject
 
 /** Drawer contents. Only visible rows own Android views, even on hosts with years of history. */
@@ -492,7 +491,7 @@ internal class LibraryView(private val k: Kit, private val actions: Actions) : L
     }
 
     private fun unavailable() {
-        Toast.makeText(context, "Connect to a host with shared folders to organize sessions.", Toast.LENGTH_SHORT).show()
+        (context as? MainActivity)?.message("Connect to a host with shared folders to organize sessions.")
     }
 
     fun edit(id: String) {

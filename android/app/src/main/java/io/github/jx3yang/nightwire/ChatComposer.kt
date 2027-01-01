@@ -12,7 +12,6 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -362,7 +361,7 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
         }
         if (original.trim().equals("/clear", true)) {
             if (!clearable) {
-                Toast.makeText(context, "Clear is available after the turn finishes.", Toast.LENGTH_SHORT).show()
+                (context as? MainActivity)?.message("Clear is available after the turn finishes.")
                 return
             }
             if (!hasImages()) pending = Submission(original, emptyList(), null)
@@ -455,9 +454,7 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
     fun addImage(image: JSONObject) {
         if (image.chatString("data").isEmpty()) return
         if (!ChatPictures.fits(images, image)) {
-            Toast.makeText(context,
-                "Photo skipped. The combined images exceed the host limit. Send this batch first.",
-                Toast.LENGTH_LONG).show()
+            (context as? MainActivity)?.message("Photo skipped. The combined images exceed the host limit. Send this batch first.")
             return
         }
         images += image

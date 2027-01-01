@@ -143,6 +143,7 @@ struct Site {
     key: String,
     cookie: String,
     port: u16,
+    upstream_host: String,
     start: String,
     page: Option<(String, PathBuf, reqwest::Url)>,
 }
@@ -164,8 +165,7 @@ pub async fn open(
     );
     ensure!(url.scheme() == "http");
     let port = url.port_or_known_default().context("port")?;
-    let listener = TcpListener::bind((ip, 0)).await?;
-    let host = listener.local_addr()?.to_string();
+    let (listener, host, relay) = relay::bind(ip).await?;
     let db = app.store.file.clone();
     let page = prepare_page(&db, tid, &root, &host, port, page).await?;
     let site = Site {
@@ -177,10 +177,11 @@ pub async fn open(
         cookie: format!("nw{}={}", listener.local_addr()?.port(), files::token()?),
         host,
         port,
+        upstream_host: url.host_str().context("host")?.to_owned(),
         start: url.as_str()[url.origin().ascii_serialization().len()..].to_string(),
         page,
     };
-    let link = serve(listener, vec![peer], site);
+    let link = serve(listener, vec![peer], site, relay);
     Ok(format!(
         "[Open on phone]({link}) · localhost:{port} · 1 hour"
     ))
@@ -200,8 +201,7 @@ pub(super) async fn remote(
     );
     let port = url.port().context("explicit port")?;
     ensure!(port != 0 && port != 8420);
-    let listener = TcpListener::bind((ip, 0)).await?;
-    let host = listener.local_addr()?.to_string();
+    let (listener, host, relay) = relay::bind(ip).await?;
     let page = prepare_page(Path::new(""), "", "", &host, port, page).await?;
     let site = Site {
         db: PathBuf::new(),
@@ -213,12 +213,18 @@ pub(super) async fn remote(
         page,
         key: files::token()?,
         cookie: format!("nw{}={}", listener.local_addr()?.port(), files::token()?),
+        upstream_host: url.host_str().context("host")?.to_owned(),
         start: url.as_str()[url.origin().ascii_serialization().len()..].to_string(),
     };
-    Ok(serve(listener, peers, site))
+    Ok(serve(listener, peers, site, relay))
 }
 
-fn serve(listener: TcpListener, peers: Vec<Ipv4Addr>, site: Site) -> String {
+fn serve(
+    listener: TcpListener,
+    peers: Vec<Ipv4Addr>,
+    site: Site,
+    relay: Option<relay::Relay>,
+) -> String {
     let link = format!("http://{}/_nightwire/{}", site.host, site.key);
     let site = Arc::new(site);
     tokio::spawn(async move {
@@ -232,10 +238,12 @@ fn serve(listener: TcpListener, peers: Vec<Ipv4Addr>, site: Site) -> String {
                 _=connections.join_next(),if !connections.is_empty()=>{},
                 _=check.tick()=>if !site.valid(){break},
                 accepted=listener.accept()=>{
-                    let Ok((socket,addr))=accepted else{break};
-                    if !peers.iter().any(|peer|addr.ip()==*peer){continue}
+                    let Ok((mut socket,_))=accepted else{break};
+                    let forwarded=relay.is_some();
+                    let peers=peers.clone();
                     let site=site.clone();
                     connections.spawn(async move{
+                        if !relay::allowed(&mut socket,&peers,forwarded).await{return}
                         let svc=service_fn(move|req|{
                             let site=site.clone();
                             async move{
@@ -322,7 +330,7 @@ impl Site {
             return Ok(simple(403, "Open the paired preview link again"));
         }
         let mut port = self.port;
-        let mut host = format!("localhost:{port}");
+        let mut host = format!("{}:{port}", self.upstream_host);
         if let Some((html, path, assets)) = &self.page
             && matches!(*req.method(), Method::GET | Method::HEAD)
         {
@@ -454,10 +462,14 @@ mod tests {
             key: files::token()?,
             cookie: "nw=ok".into(),
             port,
+            upstream_host: "127.0.0.1".into(),
             start: "/studio?test=1".into(),
             page,
         };
-        Ok((format!("http://{host}"), serve(listener, vec![ip], site)))
+        Ok((
+            format!("http://{host}"),
+            serve(listener, vec![ip], site, None),
+        ))
     }
 
     #[tokio::test]
@@ -533,6 +545,9 @@ mod tests {
                     TokioIo::new(s),
                     service_fn(|req: Request<Incoming>| async move {
                         assert_eq!(req.uri(), "/api/save?q=42");
+                        let host = req.headers()[HOST].to_str().unwrap();
+                        assert!(host.starts_with("127.0.0.1:"));
+                        assert_eq!(req.headers()[ORIGIN], format!("http://{host}"));
                         assert_eq!(req.method(), Method::POST);
                         assert_eq!(req.headers()[RANGE], "bytes=1-2");
                         assert!(!req.headers().contains_key(COOKIE));

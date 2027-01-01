@@ -12,7 +12,6 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.BaseAdapter
 import android.widget.LinearLayout
-import android.widget.Toast
 import org.json.JSONObject
 
 /** Only visible rows allocate Android views. A long run of tools is one collapsed line. */
@@ -42,7 +41,7 @@ internal class ChatAdapter(private val chat: ChatView) : BaseAdapter() {
                 it.kind != "tool" && it.text.isNotBlank()
         }
         if (item == null) {
-            android.widget.Toast.makeText(k.context, "No agent reply loaded yet.", android.widget.Toast.LENGTH_SHORT).show()
+            (k.context as? MainActivity)?.message("No agent reply loaded yet.")
             return
         }
         val body = k.column().apply { setPadding(k.dp(18), k.dp(12), k.dp(18), k.dp(16)); setBackgroundColor(k.bg) }
@@ -356,9 +355,9 @@ internal fun copyChatText(k: Kit, text: String) {
     try {
         val clipboard = requireNotNull(k.context.getSystemService(ClipboardManager::class.java))
         clipboard.setPrimaryClip(ClipData.newPlainText("Nightwire", text))
-        if (Build.VERSION.SDK_INT < 33) Toast.makeText(k.context, "Copied", Toast.LENGTH_SHORT).show()
+        if (Build.VERSION.SDK_INT < 33) (k.context as? MainActivity)?.message("Copied")
     } catch (_: RuntimeException) {
         // The clipboard service can reject an oversized tool result or restricted profile.
-        Toast.makeText(k.context, "Copy failed. Try selecting a shorter section.", Toast.LENGTH_SHORT).show()
+        (k.context as? MainActivity)?.message("Copy failed. Try selecting a shorter section.")
     }
 }

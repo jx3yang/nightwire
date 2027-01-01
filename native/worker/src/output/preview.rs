@@ -5,7 +5,7 @@ use std::{
     path::{Component, Path},
 };
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 
 pub(super) fn asset(dir: &Path, name: &str) -> Option<PathBuf> {
     let name = percent_encoding::percent_decode_str(name)
@@ -236,8 +236,7 @@ async fn launch(
     pin: Option<String>,
     remote: bool,
 ) -> Result<String> {
-    let server = TcpListener::bind((ip, 0)).await?;
-    let host = server.local_addr()?.to_string();
+    let (server, host, relay) = relay::bind(ip).await?;
     let key = format!("/{}/", files::token()?);
     let url = format!("http://{host}{key}");
     let page = Arc::new(Page {
@@ -251,15 +250,16 @@ async fn launch(
     });
     tokio::spawn(async move {
         let _ = tokio::time::timeout(Duration::from_secs(3600), async {
-            while let Ok((mut stream, peer)) = server.accept().await {
-                if peers
-                    .as_ref()
-                    .is_some_and(|list| !list.iter().any(|ip| peer.ip() == *ip))
-                {
-                    continue;
-                }
+            while let Ok((mut stream, _)) = server.accept().await {
                 let page = page.clone();
+                let forwarded = relay.is_some();
+                let peers = peers.clone();
                 tokio::spawn(async move {
+                    if let Some(peers) = peers
+                        && !relay::allowed(&mut stream, &peers, forwarded).await
+                    {
+                        return;
+                    }
                     if let Ok(Err(_)) =
                         tokio::time::timeout(Duration::from_secs(120), page.serve(&mut stream))
                             .await
