@@ -105,8 +105,13 @@ mod tests {
             hourly: true,
         };
         initialize(&s)?;
+        assert_eq!(s.desktop_access()?, Some(nightwire_agent::Access::FullHost));
         s.db()?.execute("DELETE FROM codex_network", [])?;
         initialize(&s)?;
+        assert_eq!(
+            s.desktop_access()?,
+            Some(nightwire_agent::Access::WorkspaceWrite)
+        );
         assert_eq!(s.check()?, 0);
         assert_eq!(
             s.db()?

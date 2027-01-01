@@ -14,6 +14,7 @@ pub(crate) fn fixture() -> (tempfile::TempDir, Store) {
  CREATE TABLE threads(id TEXT PRIMARY KEY, owner TEXT, agent TEXT, project TEXT, cwd TEXT, writable INTEGER, session TEXT);
  CREATE TABLE prefs(tid TEXT PRIMARY KEY,model TEXT,effort TEXT,notify INTEGER,strategy TEXT DEFAULT 'solo',persona TEXT DEFAULT 'default');
  CREATE TABLE codex_modes(tid TEXT PRIMARY KEY,mode TEXT,explicit INTEGER);
+ CREATE TABLE codex_defaults(owner TEXT,guild TEXT,channel TEXT,mode TEXT NOT NULL,PRIMARY KEY(owner,guild,channel));
  CREATE TABLE codex_network(owner TEXT,guild TEXT,channel TEXT);
  CREATE TABLE codex_full_host(owner TEXT,guild TEXT,channel TEXT,tid TEXT,enabled INTEGER);
  CREATE TABLE discord_cursor(tid TEXT PRIMARY KEY,guild TEXT,channel TEXT,last_id INTEGER);

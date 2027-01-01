@@ -222,6 +222,7 @@ fn render_synthetic_conversations() {
                 ],"progress":{"age":2,"text":"Checking the remaining samples"}}),"Codex",false);
         }
         if name == "new-in-folder" {
+            s.desktop_access = Some("Full host");
             s.organize(library::Edit::Folder {
                 old: None,
                 name: "Experiments",

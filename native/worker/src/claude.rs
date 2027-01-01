@@ -522,7 +522,21 @@ mod tests {
         assert!(read.contains(&"dontAsk".into()));
         assert!(!read.contains(&"bypassPermissions".into()));
         r.access = Access::FullHost;
-        assert!(args(&r).unwrap().contains(&"bypassPermissions".into()));
+        for session in [
+            None,
+            Some("10000000-0000-4000-8000-000000000001".to_owned()),
+        ] {
+            r.session = session;
+            let full = args(&r).unwrap();
+            assert!(
+                full.windows(2)
+                    .any(|p| p == ["--permission-mode", "bypassPermissions"])
+            );
+            assert!(!full.iter().any(|s| matches!(
+                s.as_str(),
+                "--restricted" | "--disable-slash-commands" | "--tools" | "--disallowedTools"
+            )));
+        }
         r.model = Some("--other-flag".into());
         assert!(args(&r).is_err());
     }

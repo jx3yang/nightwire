@@ -575,10 +575,15 @@ impl Desktop {
             );
             let agent = s.settings.label(AGENT);
             let machine = s.machines.get(s.target.0).map_or("", String::as_str);
+            let mut detail = format!("{agent}   ·   {machine}");
+            if let Some(access) = s.desktop_access {
+                detail.push_str("   ·   ");
+                detail.push_str(access);
+            }
             ui.painter().text(
                 c + vec2(0., 71.),
                 Align2::CENTER_CENTER,
-                format!("{agent}   ·   {machine}"),
+                detail,
                 FontId::proportional(14.),
                 MUTED,
             );
@@ -763,7 +768,7 @@ impl Desktop {
             question::dialog(ctx, s, &self.theme);
         }
         if self.settings_open && !self.closing {
-            self.preferences(ctx, s.local == Some(s.target.0));
+            self.preferences(ctx, s.local == Some(s.target.0), s.desktop_access);
             if !self.settings_open {
                 self.updates.error = None;
             }

@@ -36,16 +36,25 @@ try {
     $digest = (Get-FileHash -LiteralPath $stubFile).Hash.ToLowerInvariant()
     $manifest = @{state='ready';binaries=@{'nightwire-supervisor.exe'=$digest}}
     [IO.File]::WriteAllText((Join-Path $bin 'status.json'), ($manifest | ConvertTo-Json))
-    foreach ($choice in 'linked','full-host','workspace','Linked') {
+    foreach ($choice in 'linked','full-host','workspace','Linked','default','primary') {
         $capture = @{}
+        if ($choice -eq 'primary') {
+            [IO.File]::WriteAllText((Join-Path $mesh 'primary.json'), '{}')
+        }
         try {
-            & $launcher Start -Mode $choice -Workspace $temp
+            if ($choice -in 'default','primary') { & $launcher Start -Workspace $temp }
+            else { & $launcher Start -Mode $choice -Workspace $temp }
             throw 'Expected a captured launch'
         } catch {
             if ($_.Exception.GetBaseException().Message -ne 'Captured test launch') {throw}
         }
         $call = $capture.Shell.Launch
-        $flag = if ($choice -eq 'workspace') {'workspace'} else {'--' + $choice.ToLowerInvariant()}
+        $flag = switch ($choice) {
+            'workspace' { 'workspace' }
+            'default' { '--full-host' }
+            'primary' { '--linked' }
+            default { '--' + $choice.ToLowerInvariant() }
+        }
         $expected = '--desktop "' + $checkout + '" ' + $flag + ' 127.0.0.1:8420 '
         if ($call[0] -ne (Join-Path $mesh "runtime\$digest\nightwire-supervisor.exe") -or
             $call[1] -cnotmatch ('^' + [regex]::Escape($expected) + '[a-f0-9]{32}$') -or
@@ -53,7 +62,7 @@ try {
             throw "Incorrect arguments for $choice"
         }
     }
-    Write-Host 'PASS. Desktop launcher generated the expected arguments for linked, full-host and workspace modes.'
+    Write-Host 'PASS. Desktop launcher kept the primary host linked, defaulted to full host and respected explicit workspace mode.'
 } finally {
     $env:LOCALAPPDATA = $savedProfile
     $path = [IO.Path]::GetFullPath($temp)

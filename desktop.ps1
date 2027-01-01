@@ -5,7 +5,7 @@ param(
     [ValidateSet('Start','Update','Rollback','Status','Unify','Restart','GitHub')]
     [string]$Action='Status',
     [ValidateSet('workspace','linked','full-host')]
-    [string]$Mode='workspace',
+    [string]$Mode='full-host',
     [string]$Workspace
 )
 $ErrorActionPreference='Stop'
@@ -30,6 +30,7 @@ $owner=Get-DesktopSupervisor $state
 $selected=Join-Path $profileDir 'unified.json'
 $cli=Join-Path $ready 'nightwire.exe'
 $primary = Test-Path -LiteralPath (Join-Path $profileDir 'primary.json')
+if ($primary -and !$PSBoundParameters.ContainsKey('Mode')) { $Mode='linked' }
 if ($primary -and $Action -eq 'Unify') {throw 'Desktop already owns Discord. No migration required.'}
 if ($primary -and $Action -eq 'Status'){
     & $cli mesh status

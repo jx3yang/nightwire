@@ -20,6 +20,12 @@ mod steering;
 pub(crate) mod unified;
 const ADDR: &str = "127.0.0.1:8420";
 
+fn standalone_full(mode: Option<&str>, supervised: bool) -> bool {
+    // Older supervisors omit the flag for an explicit workspace launch.
+    // The desktop launcher sends --full-host for its default from now on.
+    mode == Some("--full-host") || (mode.is_none() && !supervised)
+}
+
 pub fn attach(app: &Arc<App>) {
     let Ok(root) = config::root() else { return };
     if !root.join("discord.enabled").is_file() {
@@ -87,6 +93,9 @@ pub async fn cli(args: &[&str]) -> Result<()> {
                 view["linked"],
                 view["local"]
             );
+            if let Some(mode) = view["desktop_access"].as_str() {
+                println!("Default access for desktop chats · {mode}");
+            }
         }
         ["mesh", "check-unify"] => {
             config::host()?;
@@ -151,7 +160,7 @@ pub async fn cli(args: &[&str]) -> Result<()> {
             println!("Machine saved. Reopen Nightwire Client.");
         }
         ["forget", name] => config::forget(name)?,
-        ["mesh", "serve"] | ["mesh", "serve", "--full-host" | "--linked"] => {
+        ["mesh", "serve"] | ["mesh", "serve", "--full-host" | "--linked" | "--workspace"] => {
             ensure!(
                 !root.join("unified.json").try_exists()?,
                 "Unified mode selected. Use mesh disable before returning to standalone."
@@ -180,7 +189,7 @@ pub async fn cli(args: &[&str]) -> Result<()> {
             } else {
                 None
             };
-            let full = args.contains(&"--full-host");
+            let full = standalone_full(args.get(2).copied(), runtime.is_some());
             let mut host = Node::open(
                 Connection::open(root.join("node.sqlite"))?,
                 env::current_dir()?,
@@ -199,7 +208,7 @@ pub async fn cli(args: &[&str]) -> Result<()> {
             println!(
                 "Nightwire standalone on {ADDR} in {} ({})",
                 host.cwd.display(),
-                if full { "full host" } else { "workspace write" }
+                host.desktop_access_label()?
             );
             let addr = match &host.runtime {
                 Some(r) => r.address()?,
@@ -216,7 +225,7 @@ pub async fn cli(args: &[&str]) -> Result<()> {
             .await?;
         }
         _ => anyhow::bail!(
-            "Use mesh init|key|rotate|enable|unify WORKSPACE|status|disable|serve [--full-host|--linked], pair NAME URL or forget NAME"
+            "Use mesh init|key|rotate|enable|unify WORKSPACE|status|disable|serve [--full-host|--workspace|--linked], pair NAME URL or forget NAME"
         ),
     }
     Ok(())
@@ -258,6 +267,26 @@ fn health(active: usize) -> String {
 }
 
 impl Node {
+    fn desktop_access(&self) -> Result<Option<nightwire_agent::Access>> {
+        if let Some(l) = &self.linked {
+            return l.store.desktop_access();
+        }
+        Ok(Some(if self.full {
+            nightwire_agent::Access::FullHost
+        } else {
+            nightwire_agent::Access::WorkspaceWrite
+        }))
+    }
+    fn desktop_access_label(&self) -> Result<&'static str> {
+        use nightwire_agent::Access::*;
+        Ok(match self.desktop_access()? {
+            Some(FullHost) => "full",
+            Some(WorkspaceOnline) => "workspace-online",
+            Some(WorkspaceWrite) => "workspace",
+            Some(ReadOnly) => "read",
+            None => "ask",
+        })
+    }
     fn picture_dir(&self) -> Result<PathBuf> {
         #[cfg(test)]
         {
@@ -335,7 +364,7 @@ impl Node {
             let (local,inherited):(usize,usize)=self.db.lock().unwrap().query_row("SELECT count(*) FILTER(WHERE public NOT LIKE 'linked:%'),count(*) FILTER(WHERE public LIKE 'linked:%') FROM mesh_runs",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
             let linked = linked + inherited;
             return Ok(
-                json!({"unified":self.service.is_some(),"independent":self.runtime.is_some(),"release":env::var("NIGHTWIRE_RELEASE").ok(),"linked":linked,"local":local}),
+                json!({"unified":self.service.is_some(),"independent":self.runtime.is_some(),"release":env::var("NIGHTWIRE_RELEASE").ok(),"linked":linked,"local":local,"desktop_access":self.desktop_access_label()?}),
             );
         }
         if op == "home" {
@@ -634,7 +663,7 @@ impl Node {
             })
             .count();
         Ok(
-            json!({"sessions":sessions,"health":health(active),"catalog":menu,"session_folders":1,"pictures":1,"discovery":1,"home":1}),
+            json!({"sessions":sessions,"health":health(active),"catalog":menu,"session_folders":1,"pictures":1,"discovery":1,"home":1,"desktop_access":self.desktop_access_label()?}),
         )
     }
     fn mutate(
@@ -648,6 +677,13 @@ impl Node {
         let op = field(v, "op")?;
         let binding = link.map(|(s, id)| dispatch::binding(s, id)).transpose()?;
         let target = binding.as_ref().map_or(external, |b| b.key.as_str());
+        // Read host settings before locking the local database or live turns.
+        // A bound Discord thread gets its own saved permissions from Store::turn.
+        let default_access = if binding.is_none() && op == "send" {
+            self.desktop_access()?
+        } else {
+            None
+        };
         // Resolve independently of the request body. A client cannot choose
         // another cwd, provider, saved ID or access mode by editing its row.
         let outside = if op == "send" && external.starts_with(PREFIX) {
@@ -712,6 +748,9 @@ impl Node {
             return self.steer(tx, v, target, images);
         }
         ensure!(v.get("steer").is_none());
+        if binding.is_none() && default_access.is_none() {
+            return Ok(json!({"status":"approval required"}));
+        }
         let mut resumed = None;
         let (id, agent, sid) = if let (Some(b), Some((s, tid))) = (&binding, link) {
             if b.busy || s.pending(tid)? > 0 {
@@ -819,19 +858,19 @@ impl Node {
             "UPDATE sessions SET state='Running',prompt=?,answer='',updated=unixepoch() WHERE id=?",
             params![prompt, id],
         )?;
-        let mut req = resumed.unwrap_or_else(|| nightwire_agent::Request {
-            cwd: outside.map_or_else(|| self.cwd.clone(), |(lead, _)| lead.cwd),
-            session: sid,
-            prompt: prompt.into(),
-            images: vec![],
-            model: None,
-            effort: None,
-            access: if self.full {
-                nightwire_agent::Access::FullHost
-            } else {
-                nightwire_agent::Access::WorkspaceWrite
-            },
-        });
+        let mut req = if let Some(req) = resumed {
+            req
+        } else {
+            nightwire_agent::Request {
+                cwd: outside.map_or_else(|| self.cwd.clone(), |(lead, _)| lead.cwd),
+                session: sid,
+                prompt: prompt.into(),
+                images: vec![],
+                model: None,
+                effort: None,
+                access: default_access.context("Missing desktop access")?,
+            }
+        };
         req.images = images;
         req.model = model;
         req.effort = effort;

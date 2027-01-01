@@ -1,5 +1,6 @@
 # Test only. Launch certified binaries on a disposable profile and loopback port.
 # Fake Codex and Claude processes never contact an account. No desktop/Discord installation.
+param([ValidateSet('full-host','workspace')][string]$Mode='full-host')
 $ErrorActionPreference='Stop'
 & (Join-Path $PSScriptRoot 'test-desktop-launch.ps1')
 & (Join-Path $PSScriptRoot 'test-retire-desktop.ps1')
@@ -38,12 +39,26 @@ class Fake {
     }
     static void Claude(string sid) {
         var tmp=Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        var args=Environment.GetCommandLineArgs();
+        var permissions=Array.IndexOf(args,"--permission-mode");
+        bool full=File.Exists(Path.Combine(tmp,"expect-full-host"));
+        if(permissions<0 || args[permissions+1]!=(full?"bypassPermissions":"acceptEdits"))return;
+        foreach(string flag in new[]{"--restricted","--disable-slash-commands","--disallowedTools","--tools"}){
+            if((Array.IndexOf(args,flag)>=0)==full)return;
+        }
+        int resume=Array.IndexOf(args,"--resume");
+        if(resume>=0)sid=args[resume+1];
         var file=Path.Combine(tmp,@".claude\projects\sample",sid+".jsonl");
         var cwd=Directory.GetCurrentDirectory();
         var start=Read();
-        File.WriteAllText(file,json.Serialize(new{type="user",sessionId=sid,cwd=cwd,isSidechain=false,
+        if(File.Exists(file)!=(resume>=0))return;
+        File.AppendAllText(file,json.Serialize(new{type="user",sessionId=sid,cwd=cwd,isSidechain=false,
             timestamp=DateTime.UtcNow.ToString("o"),message=(object)start["message"]})+"\n");
         Send(new{type="system",subtype="init",session_id=sid});
+        if(resume>=0){
+            Send(new{type="result",subtype="success",session_id=sid,result="resumed-claude"});
+            return;
+        }
         string[] inputs=new string[3];
         string[] ids=new string[3];
         for(int i=0;i<inputs.Length;i++){
@@ -89,9 +104,12 @@ class Fake {
             return;
         }
         if(thread["method"]=="thread/resume") sid=thread["params"]["threadId"];
-        Send(new{id=2,result=new{thread=new{id=sid},cwd=Directory.GetCurrentDirectory(),approvalPolicy="never",sandbox=new{type="workspaceWrite",networkAccess=false}}});
+        bool full=File.Exists(Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"),"expect-full-host"));
+        string access=full?"dangerFullAccess":"workspaceWrite";
+        if(thread["params"]["sandbox"]!=(full?"danger-full-access":"workspace-write"))return;
+        Send(new{id=2,result=new{thread=new{id=sid},cwd=Directory.GetCurrentDirectory(),approvalPolicy="never",sandbox=new{type=access,networkAccess=full}}});
         var start=Read();
-        if(start["method"]!="turn/start") return;
+        if(start["method"]!="turn/start" || start["params"]["sandboxPolicy"]["type"]!=access) return;
         Send(new{id=3,result=new{turn=new{id="turn"}}});
         int pid=System.Diagnostics.Process.GetCurrentProcess().Id;
         Send(new{method="item/completed",@params=new{threadId=sid,turnId="turn",item=new{type="agentMessage",text="working-"+pid,phase="commentary"}}});
@@ -194,7 +212,12 @@ function Add-TestMessage($role,$content){
 Add-TestMessage 'user' 'from the terminal'
 Add-TestMessage 'assistant' 'before startup'
 $first=New-RequestId
-$start=[Diagnostics.ProcessStartInfo]::new((Join-Path $bin 'nightwire-supervisor.exe'),('--desktop "'+$source+'" workspace '+$address+' '+$first))
+$flag='workspace'
+if($Mode -eq 'full-host'){
+    $flag='--full-host'
+    [IO.File]::WriteAllText((Join-Path $tmp 'expect-full-host'),'yes')
+}
+$start=[Diagnostics.ProcessStartInfo]::new((Join-Path $bin 'nightwire-supervisor.exe'),('--desktop "'+$source+'" '+$flag+' '+$address+' '+$first))
 $start.WorkingDirectory=$tmp
 $start.UseShellExecute=$false
 $start.CreateNoWindow=$true
@@ -205,6 +228,8 @@ try{
     $old=Wait-Online $first
     Copy-Item -LiteralPath (Join-Path $bin 'nightwire.exe') -Destination (Join-Path $tmp 'nightwire.exe')
     $catalog=Invoke-DesktopApi @{op='list'}
+    $expectedAccess=if($Mode -eq 'full-host'){'full'}else{'workspace'}
+    if($catalog.desktop_access -ne $expectedAccess){throw 'Incorrect desktop access on the host'}
     if(!$catalog.independent -or $catalog.release -ne $old){throw 'Wrong host'}
     if($catalog.home -ne 1){throw 'Missing Home support'}
     $snapDir=New-Item -ItemType Directory -Path (Join-Path $tmp 'RealityMarble') -Force
@@ -314,7 +339,7 @@ try{
     if($seen.unread){throw 'New reply still unread'}
     if ((Switch-Api 'rollback') -ne $old){throw 'Rollback failed'}
     # Simulate an abrupt API crash. Only the disposable profile's exact API child can be stopped.
-    $owner=Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id)"|Where-Object { $_.ExecutablePath -eq (Join-Path $runtime "releases\$old\nightwire.exe") -and $_.CommandLine -match ' mesh serve$' }
+    $owner=Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id)"|Where-Object { $_.ExecutablePath -eq (Join-Path $runtime "releases\$old\nightwire.exe") -and $_.CommandLine -match ' mesh serve( --full-host)?$' }
     if(@($owner).Count -ne 1){throw 'Expected one isolated API'}
     $api=Get-Process -Id $owner.ProcessId
     if($api.Path -ne $owner.ExecutablePath){throw 'Isolated API identity changed'}
@@ -404,6 +429,15 @@ try{
         throw 'Claude transcript failed to replace the pending bubbles exactly once'
     }
     Write-Host 'PASS. Three Claude follow-ups survived an API swap and resolved to the right transcript rows without replay.'
+    for($i=0;$i -lt 75 -and $drained.state -eq 'Running';$i++){
+        Start-Sleep -Milliseconds 100
+        $drained=Invoke-DesktopApi $readClaude
+    }
+    $again=Invoke-DesktopApi @{op='send';id=$testClaude.id;prompt='continue';request_id=(New-RequestId)}
+    if($again.status -ne 'accepted' -or (Wait-Answer $testClaude.id 'resumed').answer -ne 'resumed-claude'){
+        throw 'Could not resume the original Claude session with the expected permissions'
+    }
+    Write-Host "PASS. Host, Codex sandbox and Claude launch flags for new and resumed chats agreed on $Mode."
     Write-Host 'PASS. Home quotas, caching, filtering and Windows resource samples verified. Original provider PIDs survived API replacement, rollback and crash recovery. WebSocket, questions, ordered folders, terminal messages, unread state, activity order, cross-client steering, recorded receipt, deduplication and catch-up verified.'
 }finally{
     if(!$process.HasExited){$process.Kill();$null=$process.WaitForExit(5000)}

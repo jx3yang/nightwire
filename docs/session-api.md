@@ -36,7 +36,7 @@ On **This PC**, open the gear and choose **Update all** for the local checkout. 
 
 Discord’s `/update source:local` runs the same backend update as `.\scripts\update-components.ps1 All`. An open window can reload separately. `.\desktop.cmd Update` switches the API. The launcher already in memory during migration may only support local updates and rollback. The new launcher adds restart and GitHub updates on next sign-in.
 
-Linked threads keep their permissions, queue, approvals, model settings and delivery. Steering a linked Codex or Claude turn works from either client. The initial workspace approval still requires Discord. Local-only chats have no Discord thread. Keep the host pairing key private.
+Linked threads keep their permissions, queue, approvals, model settings and delivery. Steering a linked Codex or Claude turn works from either client. An explicit request for approval still requires Discord. For desktop-only and imported sessions the API reads the owner’s saved defaults at the start of each turn. Check **Settings → Desktop default** or `.\desktop.cmd Status` on the unified host. A running turn keeps its original policy through an update. Keep the host pairing key private.
 
 ### Older service-owned installation
 
@@ -68,7 +68,9 @@ Run `.\build.cmd` from the checkout. For a new host, run `.\native\target\nightw
 .\desktop.cmd Status
 ~~~
 
-Choose `linked` to include existing Discord threads with their saved permissions. Omit `-Mode linked` for an independent workspace without Discord. Both use workspace write for new sessions. The separate `full-host` mode gives new turns host access. A linked desktop turn uses this API. A Discord-initiated turn still belongs to the Discord service. The service's own `mesh enable` endpoint and the standalone API cannot share port 8420. Terminal-owned processes keep their own input.
+Choose `linked` to include existing Discord threads with their saved permissions and apply the owner’s host defaults to desktop chats. Once the desktop supervisor owns Discord, the launcher selects `linked` automatically. On a standalone machine without Discord, omitting `-Mode` gives new turns full host access. Use `-Mode workspace` to scope them. Each paired client can start turns with the host’s permissions.
+
+In standalone linked mode, a desktop turn uses this API and a Discord turn belongs to the Discord service. The service's own `mesh enable` endpoint and the standalone API cannot share port 8420. Terminal-owned processes keep their own input.
 
 If a handoff reports **No linked desktop listener**, check `.\desktop.cmd Status`. When the desktop host is offline, run the **Start** command above with your usual mode and workspace. An existing pairing still works. If the supervisor is online, use **Update** for a newer READY build. If port 8420 is occupied without a supervisor, check which host is running before making changes. Leave the Discord service running.
 
@@ -108,6 +110,8 @@ Pair with the selected machine as in [Connect a remote client](machines.md#conne
 | `{"op":"events","after":42,"wait_ms":15000}` | Changes after the cursor, up to 128 per response. Wait is optional |
 
 Use a fresh 32-digit hexadecimal request ID per input. Retry the same input with the same ID. A duplicate returns the saved session ID. A steering acknowledgement means the input is pending. Read the follow-up receipt to distinguish provider acceptance from transcript recording. Neither proves the model acted on the message. Use the same lead session ID across clients. Child sessions are read-only. Koji accepts the next turn after completion.
+
+`list` and `backend` expose `desktop_access` for the selected host. The possible values are `full`, `workspace-online`, `workspace`, `read` and `ask`. Omit the label when an older host leaves the field out. This reports the default for the next desktop turn. A client cannot override it in `send`. Linked threads can have their own policy.
 
 For each chat, use `activity_ms` (Unix milliseconds), `unread` and `version` from the session list. Missing values mean unknown activity and no unread indicator. Refresh the list on `inbox` and `seen` events. Only send `seen` when the latest page is actually in view. Reading history alone has no side effects. The read position is shared by all clients of this host.
 
@@ -175,4 +179,4 @@ On the latest provider page (`source: "provider"`, `timeline: true`), use `follo
 
 ## Reproduce the handoff test
 
-After READY, run `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\test-desktop-handoff.ps1`. It checks all three launch modes through the PowerShell launcher with a simulated Explorer, then runs the real supervisor with a disposable profile, fake Codex executable and ephemeral loopback port. Two release directories use the same certified binaries. The test checks process identity, delivery, folder state, questions, event replay, rollback and API crash recovery without an agent account.
+After READY, run `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\test-desktop-handoff.ps1`. It checks the PowerShell launcher with a simulated Explorer, then runs the real supervisor with a disposable profile, fake Codex and Claude executables and an ephemeral loopback port. It verifies the advertised full host default against the sandbox sent to Codex and the flags passed to Claude. Repeat with `-Mode workspace` to exercise the scoped path. Two release directories use the same certified binaries. The test checks process identity, delivery, folder state, questions, event replay, rollback and API crash recovery without an agent account.

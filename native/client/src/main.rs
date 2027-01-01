@@ -92,6 +92,7 @@ struct State {
     drafts: HashMap<Target, Draft>,
     history: history::History,
     health: String,
+    desktop_access: Option<&'static str>,
     online: bool,
     list_job: Option<u64>,
     read_job: Option<u64>,
@@ -126,6 +127,7 @@ impl State {
             drafts: HashMap::new(),
             history: Default::default(),
             health: String::new(),
+            desktop_access: None,
             online: false,
             list_job: None,
             read_job: None,
@@ -330,6 +332,7 @@ impl State {
         self.recent = true;
         self.reopen = None;
         self.health.clear();
+        self.desktop_access = None;
         self.online = false;
         self.list_job = None;
         self.sessions.clear();
@@ -690,6 +693,7 @@ impl State {
             }
             self.list_job = None;
             self.online = result.is_some();
+            self.desktop_access = None;
             self.next_list = Instant::now() + Duration::from_secs(if self.online { 18 } else { 6 });
             let Some(mut v) = result else {
                 return;
@@ -704,6 +708,14 @@ impl State {
                 self.home.supported = true;
             }
             self.health = field(&v, "health").replace('\n', "   ·   ");
+            self.desktop_access = match field(&v, "desktop_access") {
+                "full" => Some("Full host"),
+                "workspace" => Some("Workspace write"),
+                "workspace-online" => Some("Workspace + network"),
+                "read" => Some("Read-only"),
+                "ask" => Some("Approval required"),
+                _ => None,
+            };
             self.native_images = v["pictures"] == 1;
             self.session_folders = v["session_folders"] == 1;
             self.catalog = v["catalog"].take();

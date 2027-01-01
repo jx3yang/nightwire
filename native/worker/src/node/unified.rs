@@ -551,6 +551,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn linked_host_uses_terminal_defaults_for_local_and_resumed_turns() -> Result<()> {
+        use nightwire_agent::Access::*;
+        let (dir, app, node) = fixture()?;
+        let store = &app.store;
+        let db = store.db()?;
+        db.execute(
+            "INSERT INTO codex_network VALUES(?,?,?)",
+            [&store.owner, &store.guild, &store.parent],
+        )?;
+        assert_eq!(
+            node.handle(json!({"op":"backend"})).await?["desktop_access"],
+            "full"
+        );
+        assert_eq!(
+            node.handle(json!({"op":"list"})).await?["desktop_access"],
+            "full"
+        );
+        assert_eq!(store.request("100", "fixture".into())?.0.access, ReadOnly);
+        // Inspect the job as the independent runner receives it. Testing only
+        // the defaults or provider argument builders missed this regression.
+        let prepared = |id: &str| -> Result<nightwire_agent::Request> {
+            let run: String = node.db.lock().unwrap().query_row(
+                "SELECT run FROM mesh_runs WHERE public=?",
+                [id],
+                |r| r.get(0),
+            )?;
+            runner::request(&dir.path().join("runtime/runners").join(run))
+        };
+        let mut claude = String::new();
+        for (n, agent) in ["codex", "claude", "koji"].iter().enumerate() {
+            let start=node.handle(json!({"op":"send","id":format!("new:{agent}"),"prompt":"test","request_id": format!("{:032x}",n+1)})).await?;
+            assert_eq!(start["status"], "accepted");
+            let id = field(&start, "id")?;
+            assert_eq!(prepared(id)?.access, FullHost);
+            if *agent == "claude" {
+                claude = id.into();
+            }
+        }
+        let sid = "10000000-0000-4000-8000-000000000001";
+        {
+            let local = node.db.lock().unwrap();
+            local.execute("UPDATE sessions SET sid=? WHERE id=?", params![sid, claude])?;
+            durable::finish(&local, &claude, "Done", Some("saved"))?;
+        }
+        let send = |n: u32| json!({"op":"send","id":claude,"prompt":"continue","request_id":format!("{n:032x}")});
+        assert_eq!(node.handle(send(4)).await?["status"], "accepted");
+        let resumed = prepared(&claude)?;
+        assert_eq!(resumed.session.as_deref(), Some(sid));
+        assert_eq!(resumed.access, FullHost);
+        // An intentional policy change applies to the next request only.
+        db.execute(
+            "INSERT INTO codex_full_host VALUES(?,?,?,'',0)",
+            [&store.owner, &store.guild, &store.parent],
+        )?;
+        assert_eq!(prepared(&claude)?.access, FullHost);
+        durable::finish(&node.db.lock().unwrap(), &claude, "Done", Some("saved"))?;
+        let mut next = send(5);
+        next["access"] = "full".into();
+        assert_eq!(node.handle(next).await?["status"], "accepted");
+        assert_eq!(prepared(&claude)?.access, WorkspaceOnline);
+        durable::finish(&node.db.lock().unwrap(), &claude, "Done", Some("saved"))?;
+        db.execute(
+            "INSERT INTO codex_defaults VALUES(?,?,?,'read')",
+            [&store.owner, &store.guild, &store.parent],
+        )?;
+        assert_eq!(node.handle(send(6)).await?["status"], "accepted");
+        assert_eq!(prepared(&claude)?.access, ReadOnly);
+        durable::finish(&node.db.lock().unwrap(), &claude, "Done", Some("saved"))?;
+        db.execute_batch("UPDATE codex_defaults SET mode='ask'")?;
+        assert_eq!(node.handle(send(7)).await?["status"], "approval required");
+        assert!(prepared(&claude).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_workspace_and_older_workspace_supervisors_stay_scoped() {
+        assert!(standalone_full(None, false));
+        assert!(!standalone_full(Some("--workspace"), false));
+        assert!(!standalone_full(None, true));
+        assert!(standalone_full(Some("--full-host"), true));
+    }
+
+    #[tokio::test]
     async fn clear_is_shared_across_clients_and_only_resets_an_idle_provider() -> Result<()> {
         let (_dir, app, node) = fixture()?;
         let db = app.store.db()?;

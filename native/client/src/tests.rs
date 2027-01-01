@@ -136,6 +136,27 @@ fn home_keeps_chat_unread_draft_and_scopes_results_to_the_selected_machine() {
 }
 
 #[test]
+fn access_label_comes_from_the_selected_host_and_never_carries_over() {
+    let (mut client, mut jobs) = fixture();
+    assert_eq!(client.desktop_access, None);
+    for (mode, expected) in [
+        ("full", Some("Full host")),
+        ("workspace", Some("Workspace write")),
+        ("ask", Some("Approval required")),
+        ("other", None),
+        ("full", Some("Full host")),
+    ] {
+        client.refresh();
+        let job = jobs.try_recv().unwrap();
+        let response = json!({"sessions":client.sessions,"desktop_access":mode});
+        client.reply((job, Some(response)));
+        assert_eq!(client.desktop_access, expected);
+    }
+    client.switch(1);
+    assert_eq!(client.desktop_access, None);
+}
+
+#[test]
 fn only_visible_latest_page_is_acknowledged() {
     let (mut client, mut jobs) = fixture();
     client.history.unread_version = Some(7);

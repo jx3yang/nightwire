@@ -53,8 +53,10 @@ impl Store {
         )?)
     }
     pub fn default_mode(&self) -> Result<String> {
-        Ok(self
-            .db()?
+        self.default_mode_in(&self.db()?)
+    }
+    fn default_mode_in(&self, db: &Connection) -> Result<String> {
+        Ok(db
             .query_row(
                 "SELECT mode FROM codex_defaults WHERE owner=? AND guild=? AND channel=?",
                 params![self.owner, self.guild, self.parent],
@@ -62,6 +64,17 @@ impl Store {
             )
             .optional()?
             .unwrap_or_else(|| "write".into()))
+    }
+    /// Local chats on a linked host share the owner's defaults. No thread
+    /// override applies. An explicit "ask" still needs an approval surface.
+    pub fn desktop_access(&self) -> Result<Option<Access>> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        let mode = self.default_mode_in(&tx)?;
+        if mode == "ask" {
+            return Ok(None);
+        }
+        Ok(Some(self.access(&tx, "", &mode)?))
     }
     pub fn bound(&self, sid: &str) -> Result<Option<String>> {
         Ok(self

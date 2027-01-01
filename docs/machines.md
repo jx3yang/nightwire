@@ -32,11 +32,15 @@ The desktop supervisor runs in the background. Run `C:\Projects\nightwire\native
 
 From the checkout, use `.\desktop.cmd Build` to build, test and replace the API while work continues. Use `.\desktop.cmd Update` for an already certified build. After signing into Windows again, start with the same mode and workspace. The legacy foreground command `nightwire.exe mesh serve` still needs its terminal to stay open. Wait until that host is idle before switching to supervised mode.
 
-Standalone uses workspace write mode by default, subject to the provider's actual enforcement. To explicitly allow full host operations, use `.\desktop.cmd Start -Mode full-host`. Treat every paired machine as trusted to run commands as the host user.
+**New standalone hosts default to Full host.** A paired client can start agents that run commands as your Windows user without routine approvals. `-Workspace` sets the starting directory. Use `.\desktop.cmd Start -Mode workspace` to limit access, or `nightwire.exe mesh serve --workspace` in a foreground terminal. Updating an existing workspace supervisor keeps its scope.
+
+**New session** and **Settings → Desktop default** show the selected host’s policy. In Full host, Claude Code gets its normal tools, including the shell. Nightwire passes `bypassPermissions` and leaves out the file-only tool list.
 
 ### Continue linked chats without restarting Discord
 
 Use `.\desktop.cmd Start -Mode linked` on the Discord machine. This adds the owner’s existing threads alongside new desktop sessions. It reads the local Nightwire configuration and verifies the Discord channel using the existing bot credentials. The Discord service keeps running and owns its gateway.
+
+On a linked or unified host, new, resumed and imported desktop chats use the owner’s saved defaults at the start of each turn. A fresh installation uses Full host. Explicit read-only, approval, workspace and network settings still apply. You can keep the same chat after an update. A turn already in progress keeps its original permissions.
 
 Sending in an idle linked chat resumes its original provider session with the saved working directory and permissions. Desktop turns run on the standalone host. Explicit approval settings still apply. If the thread needs approval, has pending work or is busy elsewhere, Nightwire keeps the draft in the open window. Stop only controls a turn on this host. A service with transcript sync enabled may mirror external messages to Discord.
 

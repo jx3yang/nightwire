@@ -90,7 +90,7 @@ impl Desktop {
         }
     }
 
-    pub(super) fn preferences(&mut self, ctx: &Context, local: bool) {
+    pub(super) fn preferences(&mut self, ctx: &Context, local: bool, access: Option<&str>) {
         let style = Frame::window(&ctx.style())
             .fill(self.theme.panel)
             .inner_margin(17)
@@ -167,11 +167,15 @@ impl Desktop {
                 ui.add_space(5.);
                 ui.separator();
                 self.update_controls(ctx, ui, local);
+                if let Some(access)=access {
+                    ui.label(RichText::new(format!("Desktop default   ·   {access}")).size(13.).color(self.theme.accent))
+                        .on_hover_text("Applies to the next turn in desktop and imported chats on this host. Discord threads keep their own permissions. Full host runs commands as the Windows user.");
+                }
                 ui.separator();
                 ui.label(RichText::new("Keyboard shortcuts").color(MUTED).size(13.));
                 ScrollArea::vertical()
                     .max_height(
-                        (ctx.content_rect().height()
+                        (ctx.content_rect().height() - if access.is_some() { 22. } else { 0. }
                             - if self.updates.error.is_some() {
                                 415.
                             } else {

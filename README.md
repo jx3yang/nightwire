@@ -16,7 +16,7 @@ Ask one session to [message another on the same PC](docs/session-api.md#agent-me
 
 Nightwire runs in Rust and uses the agent CLIs already signed in on your PC. Codex is the default. You only need the agents you use. The PC must stay awake and connected for live replies.
 
-> **Access matters.** Writable sessions can run commands as your Windows account. Only the configured owner can control Nightwire, but anyone who can see the parent channel may see the conversations and files. Keep the channel private. Use `write:False` for a read-only Codex session.
+> **Full host is the default.** Paired clients can start agents that run commands as your Windows user without routine approvals. Only pair trusted devices. Check **Settings → Desktop default** on the selected machine. For a scoped standalone host, use `.\desktop.cmd Start -Mode workspace`. Linked Discord threads keep their own permissions. Keep the channel private and use `write:False` for a read-only Codex session.
 
 ## Install on Windows
 
