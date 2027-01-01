@@ -95,7 +95,7 @@ internal fun JSONObject.received() = when (chatString("status")) {
 }
 internal fun JSONObject.notice(): String? = when (chatString("status")) {
     "accepted", "started" -> null
-    "steering" -> "Sent to the active turn. Watch the receipt for confirmation."
+    "steering" -> null // The bubble carries the live receipt.
     "answered" -> "Answer sent"
     "queued" -> "Queued for the next turn"
     "held" -> "Saved for review in the Discord queue"

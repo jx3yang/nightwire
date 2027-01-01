@@ -31,7 +31,14 @@ internal class LiveHost(
         private set
     private var epoch = 0L
     private var networkFailures = 0
-    private var readFailed = false
+    private var readFailures = 0
+    private var olderFailures = 0
+    private var olderScheduled = false
+    private var retryBefore: String? = null
+    private val retryOlder = Runnable {
+        olderScheduled = false
+        if (retryBefore != null && retryBefore == history.before) read(older = true)
+    }
     var list: JSONObject? = null
         private set
     var online = false
@@ -51,7 +58,8 @@ internal class LiveHost(
         val target = location ?: return null
         return list?.findSession(target.id) ?: fallbackRow
     }
-    val ready get() = online && !readFailed && (location?.new == true || page.length() != 0)
+    val ready get() = online && readFailures == 0 && (location?.new == true || page.length() != 0)
+    val reconnecting get() = readFailures > 0 || olderFailures > 0
 
     private val refreshList = Runnable { refresh() }
     private val refreshPage = Runnable { read() }
@@ -91,7 +99,8 @@ internal class LiveHost(
     fun pause() {
         if (!foreground) return
         foreground = false
-        for (task in listOf(refreshList, refreshPage, refreshHome, pollEvents, flushChanges)) main.removeCallbacks(task)
+        olderScheduled = false
+        for (task in listOf(refreshList, refreshPage, refreshHome, pollEvents, flushChanges, retryOlder)) main.removeCallbacks(task)
         dirtyList = false
         dirtyPage = false
         if (polling && api is SessionTransport) workers.execute { api.cancelPoll() }
@@ -111,7 +120,11 @@ internal class LiveHost(
         location = next
         history = Timeline()
         fallbackRow = fallback
-        readFailed = false
+        readFailures = 0
+        olderFailures = 0
+        retryBefore = null
+        olderScheduled = false
+        main.removeCallbacks(retryOlder)
         reading = false
         readAgain = false
         main.removeCallbacks(refreshPage)
@@ -151,10 +164,11 @@ internal class LiveHost(
                 else if (first || home == null) report()
             } else {
                 networkFailures++
-                error = friendlyFailure(failure)
+                error = if (networkFailures < 3 && failure !is Rejected && failure !is TooLarge)
+                    "Reconnecting…" else friendlyFailure(failure)
             }
             changed()
-            val wait = if (online) 18_000L else minOf(30_000L, 2000L shl networkFailures.coerceAtMost(4))
+            val wait = if (online) 18_000L else retryDelay(networkFailures)
             schedule(refreshList, if (listAgain) 150 else wait)
             listAgain = false
         }
@@ -183,8 +197,17 @@ internal class LiveHost(
     fun read(older: Boolean = false) {
         val target = location ?: return
         if (!online || !foreground || target.new || closed) return
-        if (reading) { if (!older) readAgain = true; return }
+        if (reading) {
+            if (!older) readAgain = true
+            else retryBefore = history.before
+            return
+        }
         val before = if (older) history.before ?: return else null
+        if (older) {
+            main.removeCallbacks(retryOlder)
+            olderScheduled = false
+            retryBefore = null
+        }
         val key = epoch
         val archive = row?.optBoolean("archive") == true
         reading = true
@@ -193,18 +216,27 @@ internal class LiveHost(
             if (key != epoch) return@request
             reading = false
             if (result == null) {
-                if (older) message("Couldn’t load older messages. Scroll up to retry.")
-                else if (!readFailed) message("Chat could not refresh. Reconnecting…")
-                if (!older) readFailed = true
+                if (older) {
+                    retryBefore = before
+                    olderFailures++
+                } else readFailures++
             } else {
-                if (!older) readFailed = false
+                if (older) olderFailures = 0 else readFailures = 0
                 history.update(result, older)
+            }
+            if (retryBefore != null && retryBefore != history.before) {
+                retryBefore = null
+                olderFailures = 0
+            }
+            if (retryBefore != null && !olderScheduled && foreground) {
+                olderScheduled = true
+                schedule(retryOlder, retryDelay(olderFailures))
             }
             changed()
             val active = row?.let { page.working(it) } == true
             val delay = when {
                 readAgain -> 100L
-                result == null -> 3500L
+                readFailures > 0 -> retryDelay(readFailures)
                 active -> 2500L
                 else -> 0L // The list heartbeat also checks externally owned chats.
             }
@@ -256,6 +288,8 @@ internal class LiveHost(
     }
 
     companion object {
+        private fun retryDelay(failures: Int) = 500L shl (failures - 1).coerceIn(0, 4)
+
         fun friendlyFailure(error: Exception?): String = when {
             error is Rejected && error.code in setOf(401, 403) -> "Pairing key rejected. Pair this PC again."
             error is Rejected && error.code in 300..399 -> "Redirect blocked. Use the PC’s direct HTTPS address."

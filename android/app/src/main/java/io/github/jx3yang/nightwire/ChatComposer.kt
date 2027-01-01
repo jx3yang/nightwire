@@ -330,10 +330,45 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
         actions.send(original, agent, settings?.model, settings?.effort, draftImages())
     }
 
+    private var lifted = false
+
+    fun showOutgoing() {
+        if (pending == null) return
+        lifted = true
+        silent = true
+        editor.text?.clear()
+        silent = false
+        images.clear()
+        rebuildTray()
+        updateAction()
+    }
+
+    // Keep the retry copy in encrypted draft storage even though its
+    // contents have already moved from the editor to a bubble.
+    fun savedDraft(retry: Pending?): Draft {
+        val sent = pending?.takeIf { lifted } ?: return Draft(text(), draftImages(), retry)
+        return Draft(sent.text + text(), JSONArray().apply {
+            sent.images.forEach { put(it) }
+            images.forEach { put(it) }
+        }, retry)
+    }
+
+    fun failed() {
+        if (!lifted) return
+        val saved = savedDraft(null)
+        reset(saved.text)
+        restoreImages(saved.images)
+        updateAction()
+    }
+
     fun sent() {
         val sent = pending ?: return
         pending = null
         sent.settings?.let(choices::sent)
+        if (lifted) {
+            lifted = false
+            return
+        }
         // Users often type the next instruction while the first one is in flight.
         val current = text()
         if (sent.text.isNotEmpty() && current.startsWith(sent.text)) {
@@ -349,6 +384,7 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
     }
 
     fun reset(draft: String) {
+        lifted = false
         pending = null
         silent = true
         editor.setText(draft)

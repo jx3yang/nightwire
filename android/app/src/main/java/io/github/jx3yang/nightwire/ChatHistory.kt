@@ -12,7 +12,8 @@ internal data class ChatMessage(
     val unix: Long = -1, val delivery: String = "", val kind: String = "",
     val shell: Boolean = false, val status: String = "", val duration: Long = -1,
     val exit: Int? = null, val images: List<String> = emptyList(),
-    val questions: List<Suggestion> = emptyList()
+    val questions: List<Suggestion> = emptyList(),
+    val previews: List<JSONObject> = emptyList()
 ) {
     private companion object {
         val format = DateTimeFormatter.ofPattern("MMM d, HH:mm")
@@ -39,6 +40,23 @@ internal data class ChatMessage(
     }.joinToString(" · ")
 }
 
+/** In-memory only. A request can finish before or after its transcript row arrives. */
+internal class Outgoing(val request: String, val text: String, val photos: List<JSONObject>,
+                        private var before: String?) {
+    var delivery = "Sending…"
+    fun bubble() = ChatMessage("sending:$request", "You", text, delivery = delivery, previews = photos)
+
+    fun match(rows: List<ChatMessage>, start: Int): Int {
+        val anchor = if (before == null) -1 else rows.indexOfLast { it.key == before }
+        if (start > anchor + 1) before = rows[start - 1].key
+        for (i in maxOf(start, anchor + 1) until rows.size) {
+            val row = rows[i]
+            if (row.role == "You" && row.text.trim() == text.trim() && row.images.size == photos.size) return i
+        }
+        return -1
+    }
+}
+
 /** The activity keeps earlier pages. This adapter only adds typed rows and named follow-up echoes. */
 internal class ChatHistory {
     var messages: List<ChatMessage> = emptyList()
@@ -51,7 +69,7 @@ internal class ChatHistory {
         earlier = false
     }
 
-    fun update(page: JSONObject, id: String, agent: String): Boolean {
+    fun update(page: JSONObject, id: String, agent: String, outgoing: MutableList<Outgoing>? = null): Boolean {
         val before = page.chatString("before").isNotEmpty()
         val entries = page.optJSONArray("messages")
         val next = ArrayList<ChatMessage>(entries?.length() ?: 2)
@@ -87,6 +105,18 @@ internal class ChatHistory {
         }
         // Repeated identical steers have different IDs. One receipt must never retire another.
         val receipts = page.optJSONArray("followups")
+        var start = 0
+        outgoing?.removeAll { item ->
+            var named = false
+            receipts.eachObject { receipt ->
+                if (receipt.chatString("key") == item.request &&
+                    (receipt.optJSONObject("draft") != null ||
+                        receipt.chatString("transcript") in listOf("visible", "earlier"))) named = true
+            }
+            val index = item.match(next, start)
+            if (index >= 0) start = index + 1
+            named || index >= 0
+        }
         for (i in (receipts?.length() ?: 0) - 1 downTo 0) {
             val receipt = receipts?.optJSONObject(i) ?: continue
             val draft = receipt.optJSONObject("draft") ?: continue
@@ -103,6 +133,7 @@ internal class ChatHistory {
             }
             append(draft, delivery)
         }
+        outgoing?.forEach { item -> next += item.bubble() }
         if (next == messages && before == earlier) return false
         messages = next
         earlier = before

@@ -61,7 +61,8 @@ internal class ChatView(val k: Kit, val actions: Actions) : LinearLayout(k.conte
     private var dragging = false
     private var raw = false
     private var pin = true
-    private var aligningTail = false
+    private var tailPasses = 0
+    val outgoing = mutableMapOf<String, MutableList<Outgoing>>()
     private var restoring = false
     private var pendingVersion = -1L
     private var acknowledged = -1L
@@ -119,7 +120,7 @@ internal class ChatView(val k: Kit, val actions: Actions) : LinearLayout(k.conte
                 dragging = state != AbsListView.OnScrollListener.SCROLL_STATE_IDLE
                 if (dragging) {
                     pin = false
-                    aligningTail = false
+                    tailPasses = 0
                 }
                 checkScroll()
             }
@@ -129,7 +130,11 @@ internal class ChatView(val k: Kit, val actions: Actions) : LinearLayout(k.conte
             }
         })
         timeline.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
-            if (bottom - top != oldBottom - oldTop && pin && !dragging) scrollToEnd()
+            if (bottom - top != oldBottom - oldTop && pin && !dragging) {
+                // ListView can discard selection requests made during layout.
+                // Realign after the IME and composer have taken their final space.
+                tailPasses = 3
+            }
             scheduleCheck()
         }
     }
@@ -149,7 +154,7 @@ internal class ChatView(val k: Kit, val actions: Actions) : LinearLayout(k.conte
     }
 
     fun render(listResponse: JSONObject, session: JSONObject, page: JSONObject, busy: Boolean,
-               machineName: String, machineKey: String = machineName) {
+               machineName: String, machineKey: String = machineName, locationKey: String = session.chatString("id")) {
         val id = session.chatString("id")
         machine = machineName.ifEmpty { "Nightwire" }
         val next = "$machineKey\n$id"
@@ -187,8 +192,10 @@ internal class ChatView(val k: Kit, val actions: Actions) : LinearLayout(k.conte
         pendingVersion = if (child || archive) -1L else page.optLong("unread_version", -1L)
         if (pendingVersion < 0) acknowledged = -1
         loadingEarlier = false
-        preservePosition { messages.update(page, id, agent, child || archive) }
-        welcome.visibility = if (fresh || messages.count == 0) VISIBLE else GONE
+        val echoes = if (archive || child) null else outgoing[locationKey]
+        preservePosition { messages.update(page, id, agent, child || archive, echoes) }
+        if (echoes?.isEmpty() == true) outgoing.remove(locationKey)
+        welcome.visibility = if (messages.count == 0) VISIBLE else GONE
         if (welcome.visibility == VISIBLE) {
             welcomeTitle.text = when {
                 fresh -> "What are we building?"
@@ -260,22 +267,28 @@ internal class ChatView(val k: Kit, val actions: Actions) : LinearLayout(k.conte
     private fun checkScroll() {
         restoring = false
         if (!isShown || !isAttachedToWindow || timeline.height <= 0) return
-        if (aligningTail && pin && !dragging && messages.count > 0) {
+        if (tailPasses > 0 && pin && !dragging && messages.count > 0) {
             if (timeline.isLayoutRequested) {
                 scheduleCheck()
                 return
             }
-            aligningTail = false
+            tailPasses--
             val index = messages.count - 1
             val row = timeline.getChildAt(timeline.childCount - 1)
             val bottom = timeline.height - timeline.paddingBottom
             // ListView.scrollListBy clamps its delta to a single viewport. Align
             // the measured row directly, including replies many screens tall.
-            if (row != null && timeline.lastVisiblePosition == index && row.bottom > bottom) {
+            if (row == null || timeline.lastVisiblePosition != index) {
+                timeline.setSelectionFromTop(index, 0)
+                scheduleCheck()
+                return
+            }
+            if (row.bottom > bottom) {
                 timeline.setSelectionFromTop(index, bottom - row.height - timeline.paddingTop)
                 scheduleCheck()
                 return
             }
+            tailPasses = 0
         }
         val bottom = atEnd()
         if (!dragging) pin = bottom
@@ -304,7 +317,7 @@ internal class ChatView(val k: Kit, val actions: Actions) : LinearLayout(k.conte
 
     private fun scrollToEnd() {
         if (messages.count == 0) return
-        aligningTail = true
+        tailPasses = 3
         timeline.setSelection(messages.count - 1)
         scheduleCheck()
     }
@@ -317,7 +330,7 @@ internal class ChatView(val k: Kit, val actions: Actions) : LinearLayout(k.conte
 
     private fun clearView() {
         pin = true
-        aligningTail = false
+        tailPasses = 0
         dragging = false
         pendingVersion = -1
         acknowledged = -1
@@ -419,6 +432,9 @@ internal class ChatView(val k: Kit, val actions: Actions) : LinearLayout(k.conte
     fun isRaw() = raw
     fun showContext() = details.showContext()
     fun sent() { composer.sent(); jumpToLatest() }
+    fun showOutgoing() { composer.showOutgoing(); jumpToLatest() }
+    fun failed() = composer.failed()
+    fun savedDraft(retry: Pending?) = composer.savedDraft(retry)
     fun addImage(image: JSONObject) = composer.addImage(image)
     fun draftImages(): JSONArray = composer.draftImages()
     fun restoreImages(images: JSONArray) = composer.restoreImages(images)

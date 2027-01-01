@@ -29,6 +29,73 @@ class LiveHostTest {
         fail("Host did not settle")
     }
 
+    @Test fun retriesListAndChatWithoutTapsAndStopsInBackground() {
+        val lists = AtomicInteger()
+        val reads = AtomicInteger()
+        val live = LiveHost(studio, Transport { req ->
+            when (req.getString("op")) {
+                "list" -> {
+                    if (lists.incrementAndGet() == 1) throw java.io.IOException()
+                    JSONObject("""{"sessions":[{"id":"a"}]}""")
+                }
+                "read" -> {
+                    if (reads.incrementAndGet() != 2) throw java.io.IOException()
+                    JSONObject().put("answer", "recovered")
+                }
+                else -> throw AssertionError()
+            }
+        }, {}, { fail(it) })
+        try {
+            live.select(Location("a"))
+            live.resume()
+            waitFor { live.error == "Reconnecting…" }
+            main.idleFor(Duration.ofMillis(500))
+            waitFor { live.reconnecting }
+            main.idleFor(Duration.ofMillis(500))
+            waitFor { live.ready }
+            assertEquals("recovered", live.page.chatString("answer"))
+            live.read()
+            waitFor { live.reconnecting }
+            assertEquals("recovered", live.page.chatString("answer"))
+            live.pause()
+            main.idleFor(Duration.ofMinutes(1))
+            assertEquals(3, reads.get())
+            assertEquals(2, lists.get())
+        } finally {
+            live.close()
+        }
+    }
+
+    @Test fun retriesTheSameOlderPageInsteadOfReloadingTheNewestOne() {
+        val earlier = AtomicInteger()
+        val live = LiveHost(studio, Transport { req ->
+            when (req.getString("op")) {
+                "list" -> JSONObject("""{"sessions":[{"id":"a"}]}""")
+                "read" -> if (!req.has("before")) {
+                    JSONObject("""{"before":"prev","messages":[{"mid":"b","text":"new"}]}""")
+                } else {
+                    assertEquals("prev", req.getString("before"))
+                    if (earlier.incrementAndGet() == 1) throw java.io.IOException()
+                    JSONObject("""{"messages":[{"mid":"a","text":"old"}]}""")
+                }
+                else -> throw AssertionError()
+            }
+        }, {}, { fail(it) })
+        try {
+            live.select(Location("a"))
+            live.resume()
+            waitFor { live.ready }
+            live.read(older = true)
+            waitFor { live.reconnecting }
+            main.idleFor(Duration.ofMillis(500))
+            waitFor { !live.reconnecting }
+            assertEquals(2, earlier.get())
+            assertEquals(2, live.page.getJSONArray("messages").length())
+        } finally {
+            live.close()
+        }
+    }
+
     @Test fun longPollDoesNotHoldUpAnInputOrMixChatsAfterRapidNavigation() {
         val release = CountDownLatch(1)
         val early = CountDownLatch(1)

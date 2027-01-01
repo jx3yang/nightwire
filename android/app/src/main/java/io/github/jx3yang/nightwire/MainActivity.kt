@@ -293,7 +293,7 @@ open class MainActivity : Activity(), LibraryView.Actions, ChatView.Actions {
     }
     private fun draft(): Draft {
         val chat = screen?.chat ?: return Draft()
-        return Draft(chat.draftText(), chat.draftImages(), pending)
+        return chat.savedDraft(pending)
     }
     private fun saveDraft(done: ((Boolean) -> Unit)? = null) {
         main.removeCallbacks(saveLater)
@@ -383,7 +383,29 @@ open class MainActivity : Activity(), LibraryView.Actions, ChatView.Actions {
         val stamp = generation
         writing.add(target.key)
         pending = input
+        val chat = screen!!.chat
+        val rows = live.page.optJSONArray("messages")
+        val before = rows?.optJSONObject(rows.length() - 1)?.chatString("mid")
+        val echo = Outgoing(input.id, text, buildList { images.eachObject { add(it) } }, before)
+        chat.outgoing.getOrPut(target.key) { mutableListOf() }.add(echo)
+        fun finishEcho(reply: JSONObject?) {
+            val list = chat.outgoing[target.key] ?: return
+            if (echo !in list) return // Already present in a live read.
+            echo.delivery = when (reply.chatString("status")) {
+                "started", "accepted", "steering" -> "Sent"
+                else -> {
+                    list.remove(echo)
+                    return
+                }
+            }
+            val newId = reply.chatString("id")
+            if (target.new && newId.isNotBlank()) {
+                list.remove(echo)
+                chat.outgoing.getOrPut(Location(newId).key) { mutableListOf() }.add(echo)
+            }
+        }
         render()
+        chat.showOutgoing()
         main.removeCallbacks(saveLater)
         // Preserve the original request ID before the first byte is sent. An
         // interrupted install or lost response must not cause a second turn.
@@ -392,12 +414,15 @@ open class MainActivity : Activity(), LibraryView.Actions, ChatView.Actions {
             main.post {
                 if (host !== live || isDestroyed) return@post
                 if (!persisted) {
+                    finishEcho(null)
+                    if (generation == stamp) chat.failed()
                     writing.remove(target.key)
                     message("Couldn’t save this message on your phone. Free up storage and retry.")
                     render()
                     return@post
                 }
                 live.request(input.body) { reply, problem ->
+                    finishEcho(reply)
                     writing.remove(target.key)
                     val here = live.location?.key == target.key
                     val ok = reply?.received() == true
@@ -405,8 +430,8 @@ open class MainActivity : Activity(), LibraryView.Actions, ChatView.Actions {
                     fun settle(visible: Boolean) {
                         if (visible) {
                             if (certain) pending = null
+                            if (!ok && generation == stamp) chat.failed()
                             if (ok) {
-                                val chat = screen!!.chat
                                 if (generation == stamp) chat.sent()
                                 else {
                                     val next = draft().without(input)

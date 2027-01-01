@@ -207,7 +207,7 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
     fun updateAvailable(version: String) { update = version; banner() }
     private fun banner() {
         banner.visibility = if (offline != null || update != null) VISIBLE else GONE
-        banner.text = offline?.let { "$it  Tap to retry." } ?: update?.let { "Update Nightwire  ·  $it" }
+        banner.text = offline ?: update?.let { "Update Nightwire  ·  $it" }
         banner.setTextColor(if (offline != null) k.claude else k.accent)
     }
 
@@ -218,7 +218,7 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
         val name = host.machine.name
         val isChat = selected != null
         val status = if (host.online) name else if (host.error == null) "Connecting to $name…" else "$name · Offline"
-        offline = host.error
+        offline = host.error ?: if (host.reconnecting) "Reconnecting…" else null
         banner()
         library.render(list, selected?.id, name, host.online)
         var unread = false
@@ -253,7 +253,7 @@ internal class PhoneShell(val k: Kit, private val actions: MainActivity) : Frame
             }
             mount(chat)
             chat.render(list ?: JSONObject(), session, host.page, busy || !host.ready || row == null,
-                name, host.machine.id + selected.key)
+                name, host.machine.id + selected.key, selected.key)
         }
     }
 }

@@ -279,7 +279,12 @@ class MainActivityTest {
         a.block = true
         s.chat.insertText("Apply changes")
         s.chat.click("Steer this turn")
+        assertEquals("", s.chat.draftText())
+        assertEquals("Apply changes", s.chat.savedDraft(null).text)
+        assertNull(JSONObject().put("status", "steering").notice())
         waitFor { a.log.any { it.chatString("op") == "steer" } }
+        waitFor { s.chat.walk().filterIsInstance<TextView>().any { it.text.toString() == "Sending…" } }
+        assertTrue(s.chat.walk().any { it is android.widget.ProgressBar })
         a.open("b")
         waitFor { a.host?.ready == true }
         PhoneStore.io.submit {}.get(5, TimeUnit.SECONDS)

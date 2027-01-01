@@ -488,6 +488,50 @@ class ChatViewTest {
         assertNotNull(chat.control("Remove one.png"))
     }
 
+    @Test fun keyboardResizeAndOutgoingMessagesKeepTheTailVisible() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup()
+        val chat = ChatView(Kit(activity.get(), blue = true), Ledger())
+        val root = android.widget.FrameLayout(activity.get())
+        root.addView(chat)
+        activity.get().setContentView(root)
+        activity.windowFocusChanged(true)
+        val rows = JSONArray()
+        repeat(42) { rows.put(JSONObject().put("mid", "m$it").put("role", "You").put("text", "again")) }
+        val page = JSONObject().put("messages", rows)
+        fun render() = chat.render(catalog, session(), page, false, "PC")
+        fun settle() = ShadowLooper.idleMainLooper(180, TimeUnit.MILLISECONDS)
+        render()
+        settle()
+        val list = chat.descendants().filterIsInstance<ListView>().single()
+        fun checkTail() {
+            settle()
+            assertEquals(list.count - 1, list.lastVisiblePosition)
+            assertTrue(list.getChildAt(list.childCount - 1).bottom <= list.height - list.paddingBottom)
+        }
+        chat.focusDraft()
+        root.setPadding(0, 0, 0, root.height / 3)
+        checkTail()
+        list.setSelectionFromTop(4, 0)
+        settle()
+        val echo = Outgoing("one", "again", emptyList(), "m41")
+        chat.outgoing["linked:1"] = mutableListOf(echo)
+        render()
+        chat.showOutgoing()
+        checkTail()
+        assertEquals(43, list.count)
+        assertNotNull(chat.label("Sending…"))
+        echo.delivery = "Sent"
+        render()
+        checkTail()
+        assertNotNull(chat.label("Sent"))
+        rows.put(JSONObject().put("mid", "m42").put("role", "You").put("text", "again"))
+        render()
+        checkTail()
+        assertEquals(43, list.count)
+        assertTrue(chat.outgoing.isEmpty())
+        activity.pause().stop().destroy()
+    }
+
     @Test fun longHistoryUsesVisibleViewsAndReadReceiptsRequireTheLatestPage() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup()
         val requests = Ledger()

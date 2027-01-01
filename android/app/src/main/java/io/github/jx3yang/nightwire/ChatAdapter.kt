@@ -39,8 +39,8 @@ internal class ChatAdapter(private val chat: ChatView) : BaseAdapter() {
     val messageCount get() = history.messages.size
     val hasEarlier get() = history.earlier
 
-    fun update(page: JSONObject, id: String, agent: String, readOnly: Boolean): Boolean {
-        if (!history.update(page, id, k.agentName(agent)) && readOnly == this.readOnly) return false
+    fun update(page: JSONObject, id: String, agent: String, readOnly: Boolean, outgoing: MutableList<Outgoing>?): Boolean {
+        if (!history.update(page, id, k.agentName(agent), outgoing) && readOnly == this.readOnly) return false
         this.readOnly = readOnly
         rebuild()
         return true
@@ -247,6 +247,12 @@ internal class ChatAdapter(private val chat: ChatView) : BaseAdapter() {
             maxWidth = (root.resources.displayMetrics.widthPixels * .38f).toInt()
         })
         val failed = entry.delivery == "Not delivered"
+        if (entry.delivery == "Sending…") {
+            header.addView(android.widget.ProgressBar(chat.context, null, android.R.attr.progressBarStyleSmall).apply {
+                indeterminateTintList = android.content.res.ColorStateList.valueOf(color)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LinearLayout.LayoutParams(k.dp(15), k.dp(15)).apply { marginStart = k.dp(7) })
+        }
         header.addView(k.text(stamp, 11, if (failed) k.danger else k.muted).apply {
             setPadding(k.dp(7), 0, 0, 0)
             setSingleLine()
@@ -260,6 +266,12 @@ internal class ChatAdapter(private val chat: ChatView) : BaseAdapter() {
             header.addView(copyButton(entry.text), k.dp(35), k.dp(38))
         }
         bubble.addView(header, MATCH_PARENT, WRAP_CONTENT)
+        if (entry.previews.isNotEmpty()) {
+            val strip = k.row()
+            entry.previews.take(3).forEach { strip.addView(ChatPictures.draft(chat, it), k.dp(66), k.dp(66)) }
+            bubble.addView(strip)
+            if (entry.previews.size > 3) bubble.addView(k.text("${entry.previews.size} photos", 12, k.muted))
+        }
         if (!source && !readOnly && entry.questions.isNotEmpty()) questions(bubble, entry)
         else if (entry.text.isNotBlank())
             rich.append(bubble, entry.text, raw = source, plain = user || entry.role == "Lead")
