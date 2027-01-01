@@ -29,7 +29,11 @@ $state=Read-DesktopState
 $owner=Get-DesktopSupervisor $state
 if ($Action -eq 'Status') {
     if ($owner) { $state | Select-Object phase,current,previous,supervisor }
-    else { Write-Host 'No supervised desktop API detected. Legacy hosts run separately.' }
+    elseif (Get-NetTCPConnection -State Listen -LocalPort 8420 -ErrorAction SilentlyContinue) {
+        Write-Host 'No desktop supervisor detected. Port 8420 already has a listener. Check the existing host before starting another.'
+    } else {
+        Write-Host 'Desktop host offline. Use .\desktop.cmd Start with your usual mode and workspace.'
+    }
     return
 }
 if ($Action -eq 'Start') {
@@ -47,7 +51,8 @@ if ($Action -eq 'Start') {
     if (!(Test-Path -LiteralPath $exe)) {Copy-Item -LiteralPath (Join-Path $ready 'nightwire-supervisor.exe') -Destination $exe}
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $hash) {throw 'Supervisor hash mismatch.'}
     $cwd=(Get-Item -LiteralPath $Workspace -ErrorAction Stop).FullName
-    if ($Mode -ne 'workspace') {$Mode="--$Mode"}
+    # ValidateSet also checks reassignment. Keep the CLI spelling separate.
+    $modeArgument = if ($Mode -eq 'workspace') {'workspace'} else {'--' + $Mode.ToLowerInvariant()}
     $windows=(New-Object -ComObject Shell.Application).Windows()
     $location=[object]0
     $root=[object]0
@@ -55,7 +60,7 @@ if ($Action -eq 'Start') {
     $desktop=$windows.FindWindowSW([ref]$location,[ref]$root,8,[ref]$desktopHwnd,1)
     $explorerApp=$desktop.Document.Application
     if (!$explorerApp) {throw 'Interactive Explorer desktop unavailable.'}
-    $arguments='--desktop "'+$PSScriptRoot+'" '+$Mode+' 127.0.0.1:8420 '+$nonce
+    $arguments='--desktop "'+$PSScriptRoot+'" '+$modeArgument+' 127.0.0.1:8420 '+$nonce
     $explorerApp.ShellExecute($exe,$arguments,$cwd,'open',0)
 } else {
     if (!$owner) {throw 'Start the desktop supervisor first.'}

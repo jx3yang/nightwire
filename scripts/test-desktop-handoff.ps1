@@ -1,6 +1,7 @@
 # Test only. Launch certified binaries on a disposable profile and loopback port.
 # A fake Codex process never contacts an account. No desktop/Discord installation.
 $ErrorActionPreference='Stop'
+& (Join-Path $PSScriptRoot 'test-desktop-launch.ps1')
 Add-Type -AssemblyName System.Security
 $source=Split-Path -Parent $PSScriptRoot
 $bin=Join-Path $source 'native\target\nightwire-ready'

@@ -26,6 +26,8 @@ Run `.\build.cmd` from the checkout. For a new host, run `.\native\target\nightw
 
 Choose `linked` to include existing Discord threads with their saved permissions. Omit `-Mode linked` for an independent workspace without Discord. Both use workspace write for new sessions. The separate `full-host` mode gives new turns host access. A linked desktop turn uses this API. A Discord-initiated turn still belongs to the Discord service. The service's own `mesh enable` endpoint and the standalone API cannot share port 8420. Terminal-owned processes keep their own input.
 
+If a handoff reports **No linked desktop listener**, check `.\desktop.cmd Status`. When the desktop host is offline, run the **Start** command above with your usual mode and workspace. An existing pairing still works. If the supervisor is online, use **Update** for a newer READY build. If port 8420 is occupied without a supervisor, check which host is running before making changes. Leave the Discord service running.
+
 ## Change code while a turn runs
 
 Run **one** of these in the checkout, including from an agent that is currently working on this host.
@@ -91,4 +93,4 @@ Generate the request ID once, before calling the helper. Keep the pairing key, p
 
 ## Reproduce the handoff test
 
-After READY, run `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\test-desktop-handoff.ps1`. It uses a disposable profile, fake Codex executable and ephemeral loopback port. Two release directories use the same certified binaries. The test checks process identity, delivery, folder state, questions, event replay, rollback and API crash recovery without an agent account.
+After READY, run `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\test-desktop-handoff.ps1`. It checks all three launch modes through the PowerShell launcher with a simulated Explorer, then runs the real supervisor with a disposable profile, fake Codex executable and ephemeral loopback port. Two release directories use the same certified binaries. The test checks process identity, delivery, folder state, questions, event replay, rollback and API crash recovery without an agent account.
