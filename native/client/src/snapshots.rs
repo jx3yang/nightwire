@@ -86,6 +86,8 @@ fn render_synthetic_conversations() {
     let path = std::path::PathBuf::from(path);
     for (name, size, dpi) in [
         ("chat", vec2(1170., 800.), 1.),
+        ("home", vec2(1140., 800.), 1.),
+        ("home-compact", vec2(390., 630.), 1.5),
         ("images", vec2(1140., 866.), 1.),
         ("images-narrow", vec2(420., 555.), 1.5),
         ("images-zoom", vec2(1050., 760.), 1.),
@@ -127,6 +129,25 @@ fn render_synthetic_conversations() {
             theme.choose(&ctx, glass::Palette::MidnightBlue);
         }
         let mut ui = view::Desktop::with_theme(&ctx, theme);
+        if name.starts_with("home") {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            s.home.open = true;
+            s.home.supported = true;
+            s.home.data = json!({
+                "codex":{"at":now-82,"windows":[
+                    {"label":"5h","remaining":76,"reset":now+7200,"minutes":300},
+                    {"label":"Weekly","remaining":64,"reset":now+322000,"minutes":10080}
+                ]},
+                "claude":{"at":now-350,"windows":[
+                    {"label":"5h","remaining":38,"reset":now+3400,"minutes":300},
+                    {"label":"Weekly","remaining":81,"reset":now+518400,"minutes":10080}
+                ]},
+                "system":{"at":now,"client_rss":36.2,"client_cpu":0.12,"rust_rss":19.5,"rust_cpu":0.04,"child_rss":735.8,"child_cpu":2.14,"host_total":15704,"host_used":9830,"gpu":1.2,"vram":18.4,"discord":{"rss":25.6,"cpu":0.02}}
+            });
+        }
         if name.starts_with("images") {
             pictures::image_fixture(&mut s);
         }
@@ -310,7 +331,8 @@ fn render_dpi_transitions_without_a_window_or_gpu() {
         let sample = |x: f32, y: f32| pixels[(y * scale) as usize * width + (x * scale) as usize];
         let bg = sample(4., 4.);
         let sidebar = sample(16., 120.);
-        let new_session = sample(145., 44.);
+        // Sample the blank strip above the text and plus icon at either sidebar width.
+        let new_session = sample(145., 31.);
         let composer = sample(width as f32 / scale - 48., height as f32 / scale - 113.);
         assert_eq!(bg[3], 255);
         assert_ne!(sidebar, bg);

@@ -62,11 +62,26 @@ The footer distinguishes sending to the host, acceptance by Codex or a write to 
 
 The window and host update separately. A newer window can show local history on **This PC** while an older standalone host finishes its work. Restart that host with the same folder and flags when idle to enable steering and continuing newly discovered sessions. An outside terminal owns its own active turn.
 
+### Home
+
+The desktop client opens on **Home**. Choose **Home** or press **Ctrl+1** to return from a chat. Press Esc to return to the selected chat. Switching to Home keeps drafts and leaves new replies unread. The machine selector changes which computer reports usage.
+
+![Home showing example account limits, weekly targets and process memory](desktop-home.png)
+
+*Illustrative data from the native renderer.*
+
+- **Codex and Claude Code** show the percentage left and the reset time in your local time zone for each available window. The white tick marks how much weekly quota would remain at an even pace when the reading was taken. Remaining usage to the right of the tick means you're under pace.
+- **Nightwire** shows CPU as a share of the selected computer's logical processors and memory as working set in MiB. The client row covers Nightwire windows running on that computer. Host includes the desktop API, supervisor and runners. The agent row covers the CLI processes and their tools. A linked host also shows the Discord service when it has a recent sample. Memory can include shared pages.
+- **System RAM** is the entire computer. **Desktop GPU** shows the busiest GPU engine and dedicated memory for the desktop client, host and agent processes. A dash means a reading is unavailable or warming up.
+
+Home requests fresh readings about every 15 seconds while visible. F5 refreshes the view. The desktop host shares a five-minute Codex account cache across clients and reads Claude's existing status line snapshot. Neither starts a model turn. Missing or expired windows are omitted. Older hosts and the Discord-only endpoint don't provide Home. Use the [desktop host](session-api.md) for this screen.
+
 ### Using the desktop client
 
 | Action | Control |
 | --- | --- |
 | Start a conversation | **New session** or Ctrl+N |
+| View usage on the selected host | **Home** or Ctrl+1 |
 | Send or insert a line break | Enter or Shift+Enter |
 | Steer a running Codex or Claude turn | Enter or the send arrow |
 | Open a linked file or show it in Explorer | Click the link or right-click for both actions |
@@ -97,6 +112,8 @@ The window and host update separately. A newer window can show local history on 
 **Folders** keeps your custom order. Drag a heading to move a folder. The list temporarily collapses so you can drop it between other folders. **Latest** shows leads sorted by the newest activity anywhere in their branch. Expand a lead to open its subagents. Switching views preserves the current conversation, draft and folder order.
 
 A **blue dot** means a chat has a new reply. It also appears on the parent and folder, even when collapsed. Bring the conversation into focus and scroll to the latest message to clear it on all paired clients of that host. Opening a parent leaves unread children marked. Background refreshes, searching history and tool calls alone do not mark chats read. Existing history starts read. Terminal changes appear on the next inventory refresh. Reading a transcript directly in a terminal or in Discord does not send a read receipt.
+
+If Latest looks unsorted and no unread dots appear, check the host with `.\desktop.cmd Status`. A client-only update can display Latest while an old host still omits timestamps. Those sessions keep their original list order. Update the [desktop host](session-api.md) as well as the window.
 
 <details>
 <summary>Compare Folders and Latest with the same sample conversations</summary>

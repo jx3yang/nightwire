@@ -168,6 +168,8 @@ struct Resume {
     version: u8,
     endpoint: String,
     selected: String,
+    #[serde(default)]
+    home: bool,
     discord: bool,
     layout: Layout,
     drafts: Vec<(String, String, Draft)>,
@@ -205,6 +207,7 @@ impl Resume {
             version: 1,
             endpoint,
             selected: s.target.1.clone(),
+            home: s.home.open,
             discord: s.discord,
             layout,
             drafts,
@@ -222,6 +225,7 @@ impl Resume {
             s.target = (find(&self.endpoint)?, String::new());
             s.library = library::Library::load(&self.endpoint);
             s.reopen = Some((self.selected.clone(), self.discord));
+            s.home.open = self.home;
         }
         for (endpoint, id, draft) in &self.drafts {
             let i = find(endpoint)?;

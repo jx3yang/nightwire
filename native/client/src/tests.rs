@@ -74,6 +74,68 @@ fn press(key: Key, modifiers: Modifiers) -> Event {
 }
 
 #[test]
+fn home_button_and_chat_navigation_preserve_the_editor() {
+    let (mut s, mut rx) = fixture();
+    let ctx = Context::default();
+    let mut desktop = view::Desktop::new(&ctx);
+    s.draft().text = "Unsent".into();
+    let mut paint =
+        |s: &mut State, events| painted(&ctx, &mut desktop, s, vec2(1140., 800.), events);
+    paint(&mut s, vec![]);
+    let labels = paint(&mut s, vec![]);
+    let home = point(&labels, "Home");
+    paint(&mut s, pointer(home, true));
+    paint(&mut s, pointer(home, false));
+    let labels = paint(&mut s, vec![]);
+    assert!(s.home.open);
+    assert!(
+        labels
+            .iter()
+            .any(|(name, _, _)| name == "Host update needed")
+    );
+    assert!(rx.try_recv().is_err());
+    let chat = point(&labels, "Nightwire");
+    paint(&mut s, pointer(chat, true));
+    paint(&mut s, pointer(chat, false));
+    assert!(!s.home.open);
+    assert_eq!(s.draft().text, "Unsent");
+}
+
+#[test]
+fn home_keeps_chat_unread_draft_and_scopes_results_to_the_selected_machine() {
+    let (mut s, mut rx) = fixture();
+    let ctx = Context::default();
+    let mut desktop = view::Desktop::new(&ctx);
+    s.home.supported = true;
+    s.draft().text = "keep my draft".into();
+    s.history.unread_version = Some(10);
+    frame(
+        &ctx,
+        &mut desktop,
+        &mut s,
+        vec![press(Key::Num1, Modifiers::COMMAND)],
+    );
+    assert!(s.home.open);
+    assert!(rx.try_recv().is_err());
+    let _ = ctx.run(Default::default(), |ctx| s.tick(ctx));
+    let job = rx.try_recv().unwrap();
+    assert_eq!(job.body, json!({"op":"home"}));
+    assert_eq!(s.history.unread_version, Some(10));
+    assert_eq!(s.draft().text, "keep my draft");
+    s.switch(1);
+    s.reply((job, Some(json!({"system":{"host_total":100}}))));
+    assert!(s.home.data.is_null());
+    assert!(s.home.open);
+    frame(
+        &ctx,
+        &mut desktop,
+        &mut s,
+        vec![press(Key::Escape, Modifiers::NONE)],
+    );
+    assert!(!s.home.open);
+}
+
+#[test]
 fn only_visible_latest_page_is_acknowledged() {
     let (mut client, mut jobs) = fixture();
     client.history.unread_version = Some(7);

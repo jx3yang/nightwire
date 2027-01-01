@@ -50,6 +50,7 @@ Pair with the selected machine as in [Connect a remote client](machines.md#conne
 | Request | Result |
 | --- | --- |
 | `{"op":"list"}` | Host-local sessions, parent links, provider catalog, health, independent runner flag, release, library, revision and cursor |
+| `{"op":"home"}` | Available when `list.home` is 1. Returns `codex`, `claude` and `system` for the selected desktop host |
 | `{"op":"read","id":"…","source":"provider","timeline":true}` | Messages, state, progress, follow-ups, question and current steering token when available. Pass the returned `before` value to fetch older history |
 | `{"op":"send","id":"new:codex","prompt":"…","request_id":"…"}` | Starts a new session. Use a saved ID to resume an idle session. Optional model and effort apply to the next turn |
 | `{"op":"steer","id":"…","steer":"…","prompt":"…","request_id":"…"}` | Directs input to the exact turn returned by read. Never convert a stale steer into a new send |
@@ -62,6 +63,8 @@ Pair with the selected machine as in [Connect a remote client](machines.md#conne
 Use a fresh 32-digit hexadecimal request ID per input. Retry the same input with the same ID. A duplicate returns the saved session ID. A steering acknowledgement means the input is pending. Read the follow-up receipt to distinguish provider acceptance from transcript recording. Neither proves the model acted on the message. Use the same lead session ID across clients. Child sessions are read-only. Koji accepts the next turn after completion.
 
 For each chat, use `activity_ms` (Unix milliseconds), `unread` and `version` from the session list. Missing values mean unknown activity and no unread indicator. Refresh the list on `inbox` and `seen` events. Only send `seen` when the latest page is actually in view. Reading history alone has no side effects. The read position is shared by all clients of this host.
+
+On Home, provider `windows` contain `label`, `remaining` (percent), `minutes` and optional `reset`. Both `reset` and sample `at` are Unix **seconds**. Hide expired readings. Codex can return `loading: true` during an account refresh. Retry after two seconds, then poll about every 15 seconds while visible. The first CPU sample needs a second observation. Resource keys ending in `_cpu` are percentages and `_rss` values are MiB. `rust` includes `runner`, so don't add them together. See [Home](machines.md#home) for the scope of each reading.
 
 The layout contains four maps and an optional `folder_order` array. Include each custom folder and the empty string for Default exactly once when sending that array. `folders` maps each named folder to false, `members` maps lead IDs to folder names, `titles` maps IDs to custom titles and `order` maps each folder to an ordered array of lead IDs. Strip the `linked:` prefix only for layout keys. Missing membership means Default. Its order key is the empty string. Render child rows under their parent. Keep the full layout when editing, including sessions outside the current view.
 

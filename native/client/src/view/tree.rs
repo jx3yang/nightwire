@@ -445,6 +445,7 @@ impl Tree {
             current.map_or(0, |i| (i + 1) % n)
         };
         let id = field(&state.sessions[visible[i].item], "id").to_owned();
+        state.home.open = false;
         state.select(&id);
         self.reveal = true;
     }
@@ -671,7 +672,7 @@ impl Tree {
                 let id = field(item, "id");
                 let agent = field(item, "agent");
                 let title = s.library.title(item);
-                let active = id == s.target.1;
+                let active = !s.home.open && id == s.target.1;
                 let state = short_state(if active {
                     s.status()
                 } else {
@@ -910,6 +911,7 @@ impl Tree {
         }
         let picked = pick.is_some();
         if let Some(id) = pick {
+            s.home.open = false;
             s.select(&id);
             s.focus_editor = !s.is_child();
             if !self.query.is_empty() {

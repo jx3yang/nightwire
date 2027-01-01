@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
+    Home,
     New,
     Search,
     Refresh,
@@ -43,6 +44,19 @@ pub(super) fn icon(p: &Painter, c: Pos2, symbol: Icon, color: Color32) {
         );
     };
     match symbol {
+        Icon::Home => {
+            line(&[[-8., -1.], [0., -8.], [8., -1.]]);
+            line(&[
+                [-6., -2.],
+                [-6., 7.],
+                [-1.8, 7.],
+                [-1.8, 1.],
+                [1.8, 1.],
+                [1.8, 7.],
+                [6., 7.],
+                [6., -2.],
+            ]);
+        }
         Icon::Terminal => {
             outline(-8., -6., 16., 12., 2);
             line(&[[-4., -2.], [-2., 0.], [-4., 2.]]);

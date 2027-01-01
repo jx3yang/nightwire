@@ -60,7 +60,17 @@ impl Draft {
     }
 }
 
+#[derive(Default)]
+struct Home {
+    open: bool,
+    supported: bool,
+    job: Option<u64>,
+    next: Option<Instant>,
+    failed: bool,
+    data: Value,
+}
 struct State {
+    home: Home,
     intake: pictures::Intake,
     native_images: bool,
     transport: Transport,
@@ -93,6 +103,7 @@ impl State {
     fn new(machines: Vec<String>, transport: Transport, recent: bool) -> Self {
         let now = Instant::now();
         Self {
+            home: Home::default(),
             intake: Default::default(),
             native_images: false,
             transport,
@@ -223,7 +234,7 @@ impl State {
         }
     }
     fn read(&mut self, older: bool) {
-        if self.reading() || self.target.1.is_empty() || self.is_new() {
+        if self.home.open || self.reading() || self.target.1.is_empty() || self.is_new() {
             return;
         }
         let mut body = json!({"op":"read","id":self.target.1});
@@ -285,6 +296,10 @@ impl State {
             return;
         }
         self.stash_settings();
+        self.home = Home {
+            open: self.home.open,
+            ..Default::default()
+        };
         self.target = (index, String::new());
         self.native_images = false;
         self.shared = Default::default();
@@ -496,7 +511,8 @@ impl State {
     }
 
     fn mark_visible(&mut self, focused: bool) {
-        if !focused
+        if self.home.open
+            || !focused
             || self.history.reading_back
             || self.history.deferred_tail
             || self.history.error
@@ -511,6 +527,21 @@ impl State {
 
     fn reply(&mut self, (job, result): Reply) {
         let op = field(&job.body, "op");
+        if op == "home" {
+            if job.target.0 == self.target.0 && self.home.job == Some(job.serial) {
+                self.home.job = None;
+                self.home.failed = result.is_none();
+                let mut delay = 15;
+                if let Some(v) = result {
+                    if v["codex"]["loading"] == true || v["system"]["rust_cpu"].is_null() {
+                        delay = 2;
+                    }
+                    self.home.data = v;
+                }
+                self.home.next = Some(Instant::now() + Duration::from_secs(delay));
+            }
+            return;
+        }
         if op == "seen" {
             if job.target.0 == self.target.0
                 && result.as_ref().is_some_and(|v| v["unread"] == false)
@@ -563,6 +594,14 @@ impl State {
                 return;
             };
             self.synchronize(&v);
+            if v["home"] != 1 {
+                self.home = Home {
+                    open: self.home.open,
+                    ..Default::default()
+                };
+            } else {
+                self.home.supported = true;
+            }
             self.health = field(&v, "health").replace('\n', "   ·   ");
             self.native_images = v["pictures"] == 1;
             self.catalog = v["catalog"].take();
@@ -680,13 +719,27 @@ impl State {
         if self.next_list <= now {
             self.refresh();
         }
-        let poll = !self.is_new()
+        let poll = !self.home.open
+            && !self.is_new()
             && !self.target.1.is_empty()
             && !self.drafts.get(&self.target).is_some_and(Draft::sending);
         if poll && self.next_read <= now {
             self.read(false);
         }
         let mut next = Duration::from_secs(30);
+        if self.home.open
+            && self.home.supported
+            && self.online
+            && self.home.job.is_none()
+            && ctx.input(|i| i.viewport().minimized != Some(true))
+        {
+            let due = self.home.next.unwrap_or(now);
+            if due <= now {
+                self.home.job = Some(self.request(json!({"op":"home"})));
+            } else {
+                next = next.min(due.saturating_duration_since(now));
+            }
+        }
         if self.list_job.is_none() {
             next = next.min(self.next_list.saturating_duration_since(now));
         }
@@ -716,6 +769,7 @@ fn main() -> anyhow::Result<()> {
     let endpoints = machines.iter().map(|m| m.url.clone()).collect();
     let transport = Transport::connect(machines, ctx.clone())?;
     let mut state = State::new(names, transport, recent);
+    state.home.open = !recent && incoming.is_none();
     state.endpoints = endpoints;
     if let Some(e) = state.endpoints.first() {
         state.library = library::Library::load(e);

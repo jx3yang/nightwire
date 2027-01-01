@@ -169,6 +169,7 @@ impl ApplicationHandler<Wake> for App {
             return;
         }
         if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && !self.client.state.home.open
             && self.client.desktop.accepts_images(&self.ctx)
             && crate::pictures::paste(
                 &self.ctx,

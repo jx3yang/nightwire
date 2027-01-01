@@ -3,6 +3,7 @@ use super::*;
 use crate::glass::Palette;
 
 const SHORTCUTS: &[(&str, &str)] = &[
+    ("Ctrl+1", "Home"),
     ("Ctrl+N", "New session"),
     ("Ctrl+K", "Find a session"),
     ("Ctrl+Tab", "Next visible session"),

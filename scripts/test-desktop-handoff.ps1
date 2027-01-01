@@ -23,6 +23,11 @@ class Fake {
         Send(new{id=1,result=new{}});
         Read();
         var thread=Read();
+        if(thread["method"]=="account/rateLimits/read"){
+            File.AppendAllText(Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA"),"lookups.txt"),"1");
+            Send(new{id=2,result=new{rateLimits=new{limitId="codex",primary=new{windowDurationMins=300,usedPercent=24}},testPrivateField="excluded"}});
+            return;
+        }
         if(thread["method"]=="thread/resume") sid=thread["params"]["threadId"];
         Send(new{id=2,result=new{thread=new{id=sid},cwd=Directory.GetCurrentDirectory(),approvalPolicy="never",sandbox=new{type="workspaceWrite",networkAccess=false}}});
         var start=Read();
@@ -107,6 +112,20 @@ try{
     $old=Wait-Online $first
     $catalog=Invoke-DesktopApi @{op='list'}
     if(!$catalog.independent -or $catalog.release -ne $old){throw 'Wrong host'}
+    if($catalog.home -ne 1){throw 'Missing Home support'}
+    $snapDir=New-Item -ItemType Directory -Path (Join-Path $tmp 'RealityMarble') -Force
+    $reset=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()+7200
+    $snap=@{rate_limits=@{five_hour=@{used_percentage=31;resets_at=$reset}};private='excluded'}
+    [IO.File]::WriteAllText((Join-Path $snapDir.FullName 'claude-limits.json'),($snap | ConvertTo-Json -Compress -Depth 6))
+    $overview=Invoke-DesktopApi @{op='home'}
+    for($i=0;$i -lt 30 -and ($overview.codex.loading -or $null -eq $overview.system.rust_cpu);$i++){
+        Start-Sleep -Milliseconds 150
+        $overview=Invoke-DesktopApi @{op='home'}
+    }
+    if ($overview.codex.windows[0].remaining -ne 76 -or $overview.claude.windows[0].remaining -ne 69 -or
+        $overview.system.rust_rss -le 0 -or $null -eq $overview.system.rust_cpu -or
+        $overview.system.host_total -le 0 -or ($overview | ConvertTo-Json -Depth 8) -match 'excluded' -or
+        [IO.File]::ReadAllText((Join-Path $tmp 'lookups.txt')) -ne '1') {throw 'Home quota, resource, filtering or caching check failed'}
     $external=$catalog.sessions | Where-Object agent -eq 'claude' | Where-Object external
     if (!$external.id -or $external.unread){throw 'Missing or unexpectedly unread terminal history'}
     Add-TestMessage 'assistant' @(@{type='tool_use';name='Read'})
@@ -209,7 +228,7 @@ try{
     $changes=Invoke-DesktopApi @{op='events';after=$evt.cursor}
     if (@($changes.events | Where-Object kind -eq 'seen').Count -ne 1) {throw 'Wrong read receipt count'}
     if (@($changes.events | Where-Object kind -eq 'finished').Count -ne 2) {throw 'Lost event'}
-    Write-Host 'PASS. Original provider PIDs survived API replacement, rollback and crash recovery. WebSocket, questions, ordered folders, terminal messages, unread state, activity order, cross-client steering, recorded receipt, deduplication and catch-up verified.'
+    Write-Host 'PASS. Home quotas, caching, filtering and Windows resource samples verified. Original provider PIDs survived API replacement, rollback and crash recovery. WebSocket, questions, ordered folders, terminal messages, unread state, activity order, cross-client steering, recorded receipt, deduplication and catch-up verified.'
 }finally{
     if(!$process.HasExited){$process.Kill();$null=$process.WaitForExit(5000)}
     $process.Dispose()

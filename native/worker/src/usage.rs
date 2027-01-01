@@ -82,6 +82,7 @@ impl Snapshot {
     }
 }
 
+pub(crate) mod home;
 mod shared;
 pub fn watch_claude() {
     shared::start();
@@ -146,7 +147,7 @@ fn window_line(label: &str, used: f64, reset: Option<u64>) -> String {
     format!("**{label}** · `{bar}` **{remaining}% left**{when}")
 }
 
-fn format_limits(result: &Value, now: u64) -> Option<String> {
+fn codex_windows(result: &Value, now: u64) -> Vec<(String, f64, Option<u64>, u64)> {
     let indexed = &result["rateLimitsByLimitId"]["codex"];
     let limits = if indexed.as_object().is_some_and(|map| !map.is_empty()) {
         indexed
@@ -154,7 +155,7 @@ fn format_limits(result: &Value, now: u64) -> Option<String> {
         &result["rateLimits"]
     };
     if !limits["limitId"].is_null() && limits["limitId"] != "codex" {
-        return None;
+        return vec![];
     }
     let mut lines = Vec::new();
     for (key, fallback) in [("primary", "Primary"), ("secondary", "Secondary")] {
@@ -177,6 +178,14 @@ fn format_limits(result: &Value, now: u64) -> Option<String> {
             n if n % 60 == 0 => format!("{}h", n / 60),
             n => format!("{n}m"),
         };
+        lines.push((label, used, reset, mins));
+    }
+    lines
+}
+
+fn format_limits(result: &Value, now: u64) -> Option<String> {
+    let mut lines = Vec::new();
+    for (label, used, reset, mins) in codex_windows(result, now) {
         lines.push(window_line(&label, used, reset));
         if mins == 10080
             && let Some(t) = reset

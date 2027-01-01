@@ -230,6 +230,9 @@ impl Node {
     }
     async fn handle(self: &Arc<Self>, v: Value) -> Result<Value> {
         let op = field(&v, "op")?;
+        if op == "home" {
+            return usage::home::report(self.linked.as_ref().map(|l| l.store.file.clone())).await;
+        }
         if op == "seen" {
             return inbox::seen(&self.db.lock().unwrap(), &v);
         }
@@ -439,7 +442,7 @@ impl Node {
             })
             .count();
         Ok(
-            json!({"sessions":sessions,"health":health(active),"catalog":menu,"pictures":1,"discovery":1}),
+            json!({"sessions":sessions,"health":health(active),"catalog":menu,"pictures":1,"discovery":1,"home":1}),
         )
     }
     fn mutate(

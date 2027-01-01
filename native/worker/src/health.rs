@@ -39,8 +39,9 @@ const MIB: f64 = 1048576.0;
 
 // Classify runner processes as service memory and their CLI trees as agent
 // memory. Only include siblings directly owned by this app's supervisor.
-fn tree(root: u32) -> HashMap<u32, usize> {
+fn tree(root: u32, desktop: bool) -> HashMap<u32, usize> {
     let mut entries = HashMap::new();
+    let mut clients = Vec::new();
     // SAFETY: a valid process snapshot is closed once, and the entry declares its size.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -59,6 +60,9 @@ fn tree(root: u32) -> HashMap<u32, usize> {
                 .position(|x| *x == 0)
                 .unwrap_or(e.szExeFile.len());
             let name = String::from_utf16_lossy(&e.szExeFile[..len]).to_ascii_lowercase();
+            if desktop && name == "nightwire-client.exe" {
+                clients.push(e.th32ProcessID);
+            }
             entries.insert(
                 e.th32ProcessID,
                 (
@@ -79,12 +83,16 @@ fn tree(root: u32) -> HashMap<u32, usize> {
         CloseHandle(snap);
     }
     let app = root == std::process::id();
-    classify(
+    let mut ids = classify(
         root,
         &entries,
         app,
         app && std::env::var_os("NIGHTWIRE_RUNNERS").is_some(),
-    )
+    );
+    for id in clients {
+        ids.insert(id, 4);
+    }
+    ids
 }
 fn classify(
     root: u32,
@@ -164,7 +172,7 @@ fn save_startup(db: &Connection, samples: Vec<nightwire_agent::Sample>) -> rusql
                 let mut rss = 0.;
                 let mut private = 0.;
                 let mut root = false;
-                for id in tree(pid).into_keys() {
+                for id in tree(pid, false).into_keys() {
                     let mut mem = PROCESS_MEMORY_COUNTERS_EX {
                         cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
                         ..Default::default()
@@ -293,7 +301,7 @@ fn gpu(ids: &HashSet<u32>) -> Option<(f64, f64)> {
     }
 }
 
-fn resources() -> Vec<(&'static str, f64)> {
+pub(crate) fn resources(desktop: bool) -> Vec<(&'static str, f64)> {
     use std::{sync::Mutex, time::Instant};
     type Baseline = (Instant, HashMap<(u32, u64), u64>);
     static PREVIOUS: Mutex<Option<Baseline>> = Mutex::new(None);
@@ -310,11 +318,11 @@ fn resources() -> Vec<(&'static str, f64)> {
             (host.ullTotalPhys - host.ullAvailPhys) as f64 / MIB,
         ));
     }
-    let ids = tree(std::process::id());
+    let ids = tree(std::process::id(), desktop);
     let mut previous = PREVIOUS.lock().unwrap();
     let t = Instant::now();
     let mut baseline = HashMap::new();
-    let mut groups = [[0f64; 3]; 4];
+    let mut groups = [[0f64; 3]; 5];
     let cpus = std::thread::available_parallelism().map_or(1, usize::from) as f64;
     for (&pid, &group) in &ids {
         let mut mem = PROCESS_MEMORY_COUNTERS_EX {
@@ -355,11 +363,12 @@ fn resources() -> Vec<(&'static str, f64)> {
     for (i, runner) in groups[3].into_iter().enumerate() {
         groups[0][i] += runner;
     }
-    for (group, keys) in groups.iter().zip([
+    for (group, keys) in groups.iter().take(if desktop { 5 } else { 4 }).zip([
         ["rust_rss", "rust_private", "rust_cpu"],
         ["launcher_rss", "launcher_private", "launcher_cpu"],
         ["child_rss", "child_private", "child_cpu"],
         ["runner_rss", "runner_private", "runner_cpu"],
+        ["client_rss", "client_private", "client_cpu"],
     ]) {
         for i in 0..if warm { 3 } else { 2 } {
             values.push((keys[i], group[i]));
@@ -392,7 +401,7 @@ pub fn sample(db: &Connection) {
     });
     #[cfg(windows)]
     {
-        let readings = resources();
+        let readings = resources(false);
         if let Ok(tx) = db.unchecked_transaction() {
             for (key, value) in readings {
                 let _ = tx.execute(

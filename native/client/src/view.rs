@@ -3,6 +3,7 @@ use egui::*;
 use serde_json::Value;
 mod activity;
 mod composer;
+mod home;
 mod organize;
 mod preferences;
 mod question;
@@ -108,7 +109,22 @@ impl Desktop {
         if self.settings_open || Popup::is_any_open(ctx) {
             return;
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F2))
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Num1)) {
+            s.home.open = true;
+            self.browsing = false;
+            ctx.request_repaint();
+        }
+        if s.home.open
+            && !self.browsing
+            && !ctx.wants_keyboard_input()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            s.home.open = false;
+            s.focus_editor = true;
+            ctx.request_repaint();
+        }
+        if !s.home.open
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F2))
             && let Some(row) = s.row()
         {
             self.editor.session(s, row);
@@ -121,13 +137,17 @@ impl Desktop {
             self.tree.cycle(s, false);
             self.browsing = false;
         }
-        if s.is_child() && ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowLeft)) {
+        if !s.home.open
+            && s.is_child()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowLeft))
+        {
             s.return_to_lead();
             self.browsing = false;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N))
             && s.sessions.iter().any(|v| v["id"] == NEW)
         {
+            s.home.open = false;
             s.select(NEW);
             self.browsing = false;
             s.focus_editor = true;
@@ -146,12 +166,17 @@ impl Desktop {
             self.browsing = false;
             s.focus_editor = true;
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) && !s.is_new() {
+        if !s.home.open
+            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F))
+            && !s.is_new()
+        {
             self.browsing = false;
             self.timeline.find = true;
             self.timeline.focus = true;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) {
+            s.home.next = None;
+            ctx.request_repaint();
             s.refresh();
             s.read(false);
         }
@@ -173,15 +198,52 @@ impl Desktop {
                 self.browsing = false;
                 s.focus_editor = true;
             }
-            if !available {
-                side.add_space(40.);
-            }
             inside.width() - 42.
         } else {
             inside.width()
         };
+        let (mut rect, _) = side.allocate_exact_size(vec2(button_width, 39.), Sense::hover());
+        let full = !available || button_width >= 218.;
+        let home = Rect::from_min_size(rect.min, vec2(if full { 86. } else { 39. }, 39.));
+        let nav = side.interact(home, side.id().with("home"), Sense::click());
+        nav.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Home"));
+        let tint = if s.home.open { t.accent } else { MUTED };
+        side.painter().rect_filled(
+            home,
+            11,
+            t.accent.gamma_multiply(if s.home.open {
+                0.16
+            } else {
+                0.04 + hover(&side, &nav) * 0.08
+            }),
+        );
+        icon(
+            side.painter(),
+            home.left_center() + vec2(20., 0.),
+            Icon::Home,
+            tint,
+        );
+        if full {
+            side.painter().text(
+                home.left_center() + vec2(36., 0.),
+                Align2::LEFT_CENTER,
+                "Home",
+                FontId::proportional(14.5),
+                tint,
+            );
+        }
+        if nav
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text("Home   Ctrl+1")
+            .clicked()
+        {
+            s.home.open = true;
+            self.browsing = false;
+            ui.ctx().request_repaint();
+        }
         if available {
-            let (rect, r) = side.allocate_exact_size(vec2(button_width, 39.), Sense::click());
+            rect.min.x = home.right() + 7.;
+            let r = side.interact(rect, side.id().with("new"), Sense::click());
             r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "New session"));
             let h = hover(&side, &r);
             side.painter().rect(
@@ -204,14 +266,20 @@ impl Desktop {
                 FontId::proportional(14.5),
                 TEXT,
             );
-            side.painter().text(
-                rect.right_center() - vec2(12., 0.),
-                Align2::RIGHT_CENTER,
-                "Ctrl+N",
-                FontId::proportional(12.),
-                t.accent,
-            );
-            if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            if rect.width() >= 178. {
+                side.painter().text(
+                    rect.right_center() - vec2(12., 0.),
+                    Align2::RIGHT_CENTER,
+                    "Ctrl+N",
+                    FontId::proportional(12.),
+                    t.accent,
+                );
+            }
+            if r.on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("New session   Ctrl+N")
+                .clicked()
+            {
+                s.home.open = false;
                 s.select(NEW);
                 self.browsing = false;
                 s.focus_editor = true;
@@ -314,8 +382,22 @@ impl Desktop {
                 && s.sessions.iter().any(|v| v["id"] == NEW)
                 && tool(ui, Icon::Compose, "New session   Ctrl+N", self.theme.accent).clicked()
             {
+                s.home.open = false;
                 s.select(NEW);
                 s.focus_editor = true;
+            }
+            if s.home.open {
+                let (r, _) = ui.allocate_exact_size(
+                    vec2((ui.available_width() - 40.).max(60.), 53.),
+                    Sense::hover(),
+                );
+                label(ui.painter(), r, "Home", 21., TEXT);
+                if tool(ui, Icon::Refresh, "Refresh   F5", MUTED).clicked() {
+                    s.home.next = None;
+                    s.refresh();
+                    ui.ctx().request_repaint();
+                }
+                return;
             }
             let p = ui.painter().clone();
             let right = if s.is_new() {
@@ -534,7 +616,7 @@ impl Desktop {
         }
         if !self.closing && !self.updates.replacing() {
             self.shortcuts(ctx, s);
-            if self.accepts_images(ctx) {
+            if !s.home.open && self.accepts_images(ctx) {
                 let files = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
                 if !files.is_empty() {
                     let paths = files.into_iter().filter_map(|f| f.path).collect();
@@ -586,6 +668,10 @@ impl Desktop {
                 let heading = Rect::from_min_size(area.min, vec2(area.width(), 66.));
                 self.header(ui, s, heading);
                 area.min.y = heading.bottom() + 5.;
+                if s.home.open {
+                    home::show(&mut panel(ui, area, "home"), s, &self.theme);
+                    return;
+                }
                 let h = composer::height(ui, s, area.size());
                 let bottom = Rect::from_center_size(
                     area.center_bottom() - vec2(0., h / 2.),
@@ -633,7 +719,7 @@ impl Desktop {
             });
             return;
         }
-        if !self.closing && !self.settings_open && !self.editor.open() {
+        if !s.home.open && !self.closing && !self.settings_open && !self.editor.open() {
             question::dialog(ctx, s, &self.theme);
         }
         if self.settings_open && !self.closing {
