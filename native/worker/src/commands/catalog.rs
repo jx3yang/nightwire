@@ -349,7 +349,8 @@ pub(crate) async fn profiles() -> Arc<Profiles> {
     let menu = json!({
         "codex":codex.menu("codex"),
         "claude":claude.menu("claude"),
-        "koji":koji.menu("koji")
+        "koji":koji.menu("koji"),
+        "qwen": (Catalog { configured:Some("qwen4".into()), ..Default::default() }).menu("qwen")
     });
     let value = Arc::new(Profiles {
         codex,
@@ -412,6 +413,16 @@ impl Profiles {
         body: &Value,
         saved: (Option<String>, Option<String>),
     ) -> Result<(Option<String>, Option<String>)> {
+        if agent == "qwen" {
+            ensure!(
+                choice(body, "model", saved.0)?
+                    .as_deref()
+                    .is_none_or(|m| m == "qwen4")
+                    && choice(body, "effort", saved.1)?.is_none(),
+                "Qwen Code uses local qwen4 only"
+            );
+            return Ok((Some("qwen4".into()), None));
+        }
         let catalog = match agent {
             "codex" => &self.codex,
             "claude" => &self.claude,

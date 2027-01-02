@@ -288,7 +288,7 @@ internal class ChatComposer(private val chat: ChatView) : LinearLayout(chat.cont
         if (!fresh || busy) return
         val key = sessionKey
         chat.present(ChatSheet(k, "New session").apply {
-            for (item in listOf("codex", "claude", "koji")) {
+            for (item in listOf("codex", "claude", "koji", "qwen")) {
                 choice(k.agentName(item), item == agent) {
                     if (key == sessionKey && fresh && !busy) {
                         choices.pickAgent(item)

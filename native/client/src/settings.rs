@@ -23,6 +23,7 @@ fn agent_label(value: &str) -> &str {
         "codex" => "Codex",
         "claude" => "Claude",
         "koji" => "Koji",
+        "qwen" => "Qwen Code",
         _ => value,
     }
 }
@@ -126,7 +127,7 @@ impl Settings {
     fn values(&self, id: usize) -> Vec<&str> {
         if id == AGENT {
             return if self.new_session() {
-                vec!["codex", "claude", "koji"]
+                vec!["codex", "claude", "koji", "qwen"]
             } else {
                 vec![&self.agent]
             };
@@ -263,7 +264,7 @@ mod tests {
         let mut s = Settings::default();
         let row = json!({"id":"new:codex","agent":"codex"});
         s.update(0, &row, &catalog());
-        assert_eq!(s.options(AGENT), ["Codex", "Claude", "Koji"]);
+        assert_eq!(s.options(AGENT), ["Codex", "Claude", "Koji", "Qwen Code"]);
         s.choose(MODEL, 2);
         s.choose(AGENT, 1);
         s.choose(EFFORT, 1);

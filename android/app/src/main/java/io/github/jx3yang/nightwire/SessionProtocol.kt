@@ -121,7 +121,7 @@ internal fun buildInput(
     require(text.isNotBlank() || images.length() > 0)
     val token = page.turnToken()
     require(!page.working(row) || token != null || (row.optBoolean("linked") && !location.id.startsWith("linked:")))
-    require(!location.new || agent in setOf("codex", "claude", "koji"))
+    require(!location.new || agent in setOf("codex", "claude", "koji", "qwen"))
     val action = if (token != null) "steer" else "send"
     val op = if (images.length() > 0) "${action}_images" else action
     val id = if (location.new) "new:$agent" else location.id

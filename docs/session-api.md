@@ -242,3 +242,33 @@ On the latest provider page (`source: "provider"`, `timeline: true`), use `follo
 ## Reproduce the handoff test
 
 After READY, run `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\test-desktop-handoff.ps1`. It checks the PowerShell launcher with a simulated Explorer, then runs the real supervisor with a disposable profile, fake Codex and Claude executables and an ephemeral loopback port. It verifies the advertised full host default against the sandbox sent to Codex and the flags passed to Claude. Repeat with `-Mode workspace` to exercise the scoped path. Two release directories use the same certified binaries. The test checks process identity, delivery, folder state, questions, event replay, rollback and API crash recovery without an agent account.
+
+## Qwen Code with local Basalt
+
+Install Node.js 22 on the Windows host and run
+`npm.cmd install --global --prefix "$env:APPDATA\npm" @qwen-code/qwen-code@0.36.1`.
+Start Basalt with the text model `qwen4` at `http://127.0.0.1:18212/v1`.
+In the desktop or Android session picker choose **Qwen Code** for a new chat
+(Session API ID `new:qwen`). Existing Koji chats stay with Koji.
+
+The worker passes prompts through stdin and resumes Qwen Code's own recorded
+session by UUID. Inference uses a placeholder key and a fixed local endpoint.
+Keep Qwen Code's user settings in sync with Basalt. For a 32K server merge
+these fields into `%USERPROFILE%\.qwen\settings.json`.
+
+~~~json
+{
+  "env": {"BASALT_LOCAL_KEY": "local"},
+  "modelProviders": {"openai": [{
+    "id": "qwen4", "baseUrl": "http://127.0.0.1:18212/v1",
+    "envKey": "BASALT_LOCAL_KEY",
+    "generationConfig": {"contextWindowSize": 32768, "maxTokens": 4096}
+  }]}
+}
+~~~
+
+Safe mode disables custom extensions and hooks. Read-only uses plan mode,
+workspace access uses auto-edit, and full host uses yolo. These are CLI
+permissions. Tools can still use the network. Send text and wait for the
+answer before following up. Stop cancels the process. There is no live
+steering or Discord thread import for this provider.

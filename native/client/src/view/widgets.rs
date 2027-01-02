@@ -220,6 +220,7 @@ pub(super) fn agent_name(agent: &str) -> &str {
         "codex" => "Codex",
         "claude" => "Claude",
         "koji" => "Koji",
+        "qwen" => "Qwen Code",
         s => s,
     }
 }

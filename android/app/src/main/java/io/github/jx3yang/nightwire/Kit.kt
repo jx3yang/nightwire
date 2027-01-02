@@ -62,6 +62,7 @@ internal class Kit(val context: Context, val blue: Boolean) {
         "codex" -> "Codex"
         "claude", "claude code" -> "Claude"
         "koji" -> "Koji"
+        "qwen" -> "Qwen Code"
         else -> provider.orEmpty()
     }
 

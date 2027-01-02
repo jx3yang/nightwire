@@ -16,6 +16,7 @@ mod phone;
 mod providers;
 mod queue;
 mod quota;
+mod qwen;
 mod recovery;
 mod runner;
 mod runner_pool;

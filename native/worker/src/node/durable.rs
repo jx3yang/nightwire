@@ -219,10 +219,12 @@ pub(super) fn input(
         }
         if !images.is_empty() {
             ensure!(
-                !tx.query_row("SELECT agent='koji' FROM sessions WHERE id=?", [id], |r| {
-                    r.get::<_, bool>(0)
-                })?,
-                "Koji only accepts text during a turn"
+                !tx.query_row(
+                    "SELECT agent IN ('koji','qwen') FROM sessions WHERE id=?",
+                    [id],
+                    |r| { r.get::<_, bool>(0) }
+                )?,
+                "This agent only accepts text during a turn"
             );
         }
         let prompt = field(body, "prompt")?;

@@ -174,7 +174,7 @@ internal class ChatView(val k: Kit, val actions: Actions) : LinearLayout(k.conte
         val owned = page.optBoolean("owned")
         val token = page.turnToken().orEmpty()
         val running = page.working(session)
-        val steer = token.isNotEmpty() && agent != "koji"
+        val steer = token.isNotEmpty() && agent != "koji" && agent != "qwen"
         val legacy = session.optBoolean("linked") && !id.startsWith("linked:")
         val writable = !child && !archive && id.isNotEmpty()
         val canSend = writable && (!running || steer || legacy)

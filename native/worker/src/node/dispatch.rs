@@ -65,6 +65,7 @@ fn role(agent: &str) -> &str {
     match agent {
         "claude" => "Claude",
         "koji" => "Koji",
+        "qwen" => "Qwen Code",
         _ => "Codex",
     }
 }

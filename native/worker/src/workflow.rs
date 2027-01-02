@@ -100,6 +100,7 @@ pub async fn decision(app: &App, v: &Value, tid: &str) -> Result<()> {
 }
 pub(crate) async fn run(agent: &str, req: Request, rx: Input, tx: Output) -> Turn {
     match agent {
+        "qwen" => crate::qwen::run(req, rx, tx).await,
         "koji" => koji::run(req, rx, tx).await,
         "claude" => claude::run(req, rx, tx).await,
         "codex" => nightwire_agent::run(req, rx, tx).await,

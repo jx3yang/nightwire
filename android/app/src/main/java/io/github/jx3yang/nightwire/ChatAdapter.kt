@@ -37,7 +37,7 @@ internal class ChatAdapter(private val chat: ChatView) : BaseAdapter() {
 
     fun resend() {
         val item = history.messages.lastOrNull {
-            it.role.lowercase() in setOf("codex", "claude", "claude code", "koji", "assistant") &&
+            it.role.lowercase() in setOf("codex", "claude", "claude code", "koji", "qwen", "qwen code", "assistant") &&
                 it.kind != "tool" && it.text.isNotBlank()
         }
         if (item == null) {
@@ -251,7 +251,7 @@ internal class ChatAdapter(private val chat: ChatView) : BaseAdapter() {
         val header = k.row()
         val stamp = entry.stamp()
         header.minimumHeight = k.dp(38)
-        if (entry.role.lowercase() in listOf("codex", "claude", "claude code", "koji")) {
+        if (entry.role.lowercase() in listOf("codex", "claude", "claude code", "koji", "qwen", "qwen code")) {
             header.addView(k.agent(entry.role), LinearLayout.LayoutParams(k.dp(19), k.dp(19))
                 .apply { marginEnd = k.dp(6) })
         }

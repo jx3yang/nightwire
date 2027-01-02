@@ -160,7 +160,9 @@ impl Pipe {
             .map_err(|_| anyhow::anyhow!("disconnected"))
     }
     pub async fn send(&mut self, value: Value) -> Result<()> {
-        let mut bytes = serde_json::to_vec(&value)?;
+        self.write_input(serde_json::to_vec(&value)?).await
+    }
+    pub async fn write_input(&mut self, mut bytes: Vec<u8>) -> Result<()> {
         bytes.push(b'\n');
         self.child
             .stdin

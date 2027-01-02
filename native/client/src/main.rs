@@ -401,7 +401,13 @@ impl State {
                 matches!(m.kind, history::Kind::Chat)
                     && matches!(
                         m.role.to_ascii_lowercase().as_str(),
-                        "codex" | "claude" | "claude code" | "koji" | "assistant"
+                        "codex"
+                            | "claude"
+                            | "claude code"
+                            | "koji"
+                            | "qwen"
+                            | "qwen code"
+                            | "assistant"
                     )
                     && !m.text.trim().is_empty()
             }) {

@@ -96,13 +96,13 @@ pub async fn cli(args: &[&str]) -> Result<()> {
                 "Unified service not active"
             );
             println!(
-                "Unified Session API online · {} · one supervisor · {} linked and {} local turns",
+                "Unified Session API online Â· {} Â· one supervisor Â· {} linked and {} local turns",
                 field(&view, "release")?,
                 view["linked"],
                 view["local"]
             );
             if let Some(mode) = view["desktop_access"].as_str() {
-                println!("Default access for desktop chats · {mode}");
+                println!("Default access for desktop chats Â· {mode}");
             }
             if let Some(enabled) = view["discord_client"].as_bool() {
                 println!("Discord client {}", if enabled { "on" } else { "off" });
@@ -262,7 +262,7 @@ pub(crate) struct Node {
     turns: Mutex<HashMap<String, Turn>>,
 }
 
-const AGENTS: [&str; 3] = ["codex", "claude", "koji"];
+const AGENTS: [&str; 4] = ["codex", "claude", "koji", "qwen"];
 fn health(active: usize) -> String {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut info = MEMORYSTATUSEX {
@@ -907,6 +907,9 @@ impl Node {
             }
         }
         let local = saved.0.as_deref() == Some("qwen4");
+        if agent == "qwen" && !images.is_empty() {
+            return Ok(json!({"status":"Local Qwen4 accepts text only"}));
+        }
         let (model, effort) = profiles
             .context("Missing session profiles")?
             .resolve(&agent, v, saved)?;
@@ -1234,6 +1237,10 @@ mod tests {
         for (i, agent) in AGENTS.into_iter().enumerate() {
             let send = json!({"op":"send_images","id":format!("new:{agent}"),"request_id":format!("{i:032x}"),"prompt":"","images":[{"data":STANDARD.encode(one),"name":"image.png"},{"data":STANDARD.encode(two),"name":"two.jpg"}]});
             let result = node.handle(send.clone()).await?;
+            if agent == "qwen" {
+                assert_eq!(result["status"], "Local Qwen4 accepts text only");
+                continue;
+            }
             assert_eq!(result["status"], "accepted");
             assert_eq!(node.handle(send).await?["status"], "duplicate");
             tokio::time::timeout(Duration::from_secs(5), async {
@@ -1266,6 +1273,28 @@ mod tests {
                 .query_row("SELECT count(*) FROM sent", [], |r| r.get::<_, i64>(0))?,
             3
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn qwen_code_is_local_only() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let node = Arc::new(Node::open(
+            Connection::open_in_memory()?,
+            tmp.path().into(),
+            false,
+        )?);
+        let mut send = json!({"op":"send","id":"new:qwen","prompt":"hello","model":"gpt-5","request_id":"b".repeat(32)});
+        assert!(node.handle(send.clone()).await.is_err());
+        send["model"] = json!("default");
+        let reply = node.handle(send).await?;
+        let id = field(&reply, "id")?;
+        let pair: (String, String) = node.db.lock().unwrap().query_row(
+            "SELECT agent,model FROM sessions JOIN preferences USING(id) WHERE id=?",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(pair, ("qwen".into(), "qwen4".into()));
         Ok(())
     }
 
@@ -1360,7 +1389,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            4
+            AGENTS.len() + 1
         );
         a.db.lock()
             .unwrap()
@@ -1368,8 +1397,9 @@ mod tests {
         drop(a);
         let a = open()?;
         let list = a.handle(json!({"op":"list"})).await?;
-        assert_eq!(list["sessions"][3]["model"], "test-model");
-        assert_eq!(list["sessions"][3]["effort"], "high");
+        assert_eq!(list["sessions"][AGENTS.len()]["model"], "test-model");
+        assert_eq!(list["sessions"][AGENTS.len()]["effort"], "high");
+        assert_eq!(list["catalog"]["qwen"]["default_model"], "qwen4");
         assert_eq!(list["catalog"]["claude"]["default_model"], "claude-fixture");
         assert_eq!(a.handle(read).await?["state"], "Interrupted");
         assert_eq!(a.handle(send).await?["status"], "duplicate");
