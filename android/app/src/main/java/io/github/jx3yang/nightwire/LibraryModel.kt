@@ -181,6 +181,14 @@ internal class LibraryModel(val book: LibraryBook, entries: List<ChatEntry>) {
         )
     }
 
+    fun toggleArchive(entry: ChatEntry): LibraryBook {
+        if (!entry.isLead) return book
+        if (book.folder(entry).equals("Archived", true)) return move(entry, "")
+        val existing = book.folders.firstOrNull { it.equals("Archived", true) }
+        if (existing != null) return move(entry, existing)
+        return LibraryModel(book.withFolder("Archived"), byId.values.toList()).move(entry, "Archived")
+    }
+
     fun parents(entry: ChatEntry) = ancestors[entry.id].orEmpty()
 
     /** A branch moves as a unit. Dropping on a child places the lead after the entire branch. */
@@ -220,7 +228,7 @@ internal class LibraryModel(val book: LibraryBook, entries: List<ChatEntry>) {
             branch.forEachIndexed { i, child -> show(child, folder, depth + 1, down, i == branch.lastIndex) }
         }
         if (latest) {
-            roots.filter(::matches).sortedByDescending { activity[it.id] }
+            roots.filter { matches(it) && !book.folder(it).equals("Archived", true) }.sortedByDescending { activity[it.id] }
                 .forEach { show(it, book.folder(it)) }
         } else for (folder in book.folders) {
             val leads = groups[folder].orEmpty().filter(::matches)

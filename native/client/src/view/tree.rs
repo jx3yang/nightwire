@@ -115,6 +115,11 @@ fn rows(
         }
     }
     if latest {
+        roots.retain(|&i| {
+            !book
+                .folder(field(&items[i], "id"))
+                .eq_ignore_ascii_case("Archived")
+        });
         roots.sort_by_key(|&i| std::cmp::Reverse(activity[i]));
     } else {
         book.sort(&mut roots, items);
@@ -150,6 +155,21 @@ fn rows(
         }
     }
     visible
+}
+
+#[test]
+fn archived_branch_stays_in_folders_only() {
+    let book: Library = serde_json::from_value(
+        serde_json::json!({"folders":{"Archived":false},"titles":{},"members":{"a":"Archived"}}),
+    )
+    .unwrap();
+    let items = [
+        serde_json::json!({"id":"a","name":"Lead"}),
+        serde_json::json!({"id":"b","name":"Child","parent":"a"}),
+    ];
+    let open = HashSet::from(["a".to_owned()]);
+    assert_eq!(rows(&items, &open, "", &book, false).len(), 2);
+    assert!(rows(&items, &open, "", &book, true).is_empty());
 }
 
 fn arranged(
@@ -220,8 +240,9 @@ fn heading(
     let mut hit = area;
     let dragging = DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx())
         || DragAndDrop::has_payload_of_type::<FolderDrag>(ui.ctx());
-    let editing = !name.is_empty() && !dragging;
-    let can_create = can_create && !dragging;
+    let archived = name.eq_ignore_ascii_case("Archived");
+    let editing = !archived && !name.is_empty() && !dragging;
+    let can_create = !archived && can_create && !dragging;
     let add = if editing {
         options.translate(vec2(-30., 0.))
     } else {

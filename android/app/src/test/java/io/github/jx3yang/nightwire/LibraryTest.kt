@@ -23,6 +23,19 @@ class LibraryTest {
     )
     private val tree = LibraryModel(book, chats)
 
+    @Test fun archiveHidesBranchFromLatestAndRestoresToDefault() {
+        val archived = LibraryModel(tree.toggleArchive(old), chats)
+        assertEquals("Archived", archived.book.folder(old))
+        val open = setOf(old.id, child.id)
+        fun visible(latest: Boolean) = archived.rows(latest, "", emptySet(), open)
+            .filterIsInstance<LibraryRow.Chat>().map { it.entry.id }
+        assertEquals(listOf(recent.id), visible(true))
+        assertTrue(visible(false).containsAll(chats.map { it.id }))
+        val restored = archived.toggleArchive(old)
+        assertEquals("", restored.folder(old))
+        assertEquals("Diagnostics", restored.title(old))
+    }
+
     @Test fun wireRoundTripAndLegacyFolderOrder() {
         val wire = JSONObject(book.json().toString())
         assertEquals(book, LibraryBook.read(wire))

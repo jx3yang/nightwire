@@ -371,7 +371,9 @@ internal class LibraryView(private val k: Kit, private val actions: Actions) : L
             isClickable = search.text.isBlank()
             plus.contentDescription = "New session in $title"
             options.contentDescription = "$title folder options"
-            options.visibility = if (editable) VISIBLE else GONE
+            val archived = row.folder.equals("Archived", true)
+            plus.visibility = if (archived) GONE else VISIBLE
+            options.visibility = if (editable && !archived) VISIBLE else GONE
             contentDescription = listOfNotNull(
                 title, "${row.count} sessions", if (row.unread) "Unread" else null,
                 if (row.folded) "Collapsed" else "Expanded"
@@ -517,6 +519,9 @@ internal class LibraryView(private val k: Kit, private val actions: Actions) : L
             }
             if (item.key in book.titles) choice("Use original name") { commit(model.book.label(item, "")) }
             if (item.isLead) {
+                choice(if (folder.equals("Archived", true)) "Restore to Default" else "Archive session") {
+                    commit(model.toggleArchive(item), item)
+                }
                 choice("Move to folder") {
                     ChatSheet(k, "Move to folder").apply {
                         choice("＋  New folder") { folderPrompt(move = item) }
@@ -545,6 +550,7 @@ internal class LibraryView(private val k: Kit, private val actions: Actions) : L
     }
 
     private fun folderMenu(folder: String) {
+        if (folder.equals("Archived", true)) return
         if (!editable) return unavailable()
         val folders = model.book.folders
         val index = folders.indexOf(folder)

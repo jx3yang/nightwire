@@ -263,6 +263,25 @@ impl Editor {
                                 .color(MUTED),
                         );
                     }
+                    if !child {
+                        let restore = s.library.folder(id).eq_ignore_ascii_case("Archived");
+                        if ui
+                            .button(if restore {
+                                "Restore to Default"
+                            } else {
+                                "Archive session"
+                            })
+                            .clicked()
+                        {
+                            self.folder = if restore {
+                                String::new()
+                            } else {
+                                "Archived".into()
+                            };
+                            self.create = !restore;
+                            save = true;
+                        }
+                    }
                     ui.label(
                         RichText::new("The original thread keeps its name.")
                             .size(12.5)
