@@ -895,9 +895,26 @@ impl Node {
                     .map(|r| (r.model.clone(), r.effort.clone()))
             })
             .unwrap_or_default();
+        let mut saved = saved;
+        if agent == "koji"
+            && let Some(sid) = sid.as_deref()
+        {
+            let dir = outside
+                .as_ref()
+                .map_or(self.cwd.as_path(), |(lead, _)| lead.cwd.as_path());
+            if nightwire_transcript::koji::is_basalt(dir, sid) {
+                saved.0 = Some("qwen4".into());
+            }
+        }
+        let local = saved.0.as_deref() == Some("qwen4");
         let (model, effort) = profiles
             .context("Missing session profiles")?
             .resolve(&agent, v, saved)?;
+        if agent == "koji" && sid.is_some() && local != (model.as_deref() == Some("qwen4")) {
+            return Ok(
+                json!({"status":"Start a new session or /clear before switching between cloud Koji and local Qwen4"}),
+            );
+        }
         tx.execute(
             "INSERT OR REPLACE INTO preferences VALUES(?,?,?)",
             params![id, model, effort],
@@ -1249,6 +1266,47 @@ mod tests {
                 .query_row("SELECT count(*) FROM sent", [], |r| r.get::<_, i64>(0))?,
             3
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn qwen4_stays_local_across_resume_and_clear() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let node = Arc::new(Node::open(
+            Connection::open_in_memory()?,
+            tmp.path().into(),
+            false,
+        )?);
+        let reply=node.handle(json!({"op":"send","id":"new:koji","model":"qwen4","prompt":"local","request_id":"1".repeat(32)})).await?;
+        let id = field(&reply, "id")?;
+        for n in 2..=4 {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !node.turns.lock().unwrap().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            let model: String = node.db.lock().unwrap().query_row(
+                "SELECT model FROM preferences WHERE id=?",
+                [id],
+                |r| r.get(0),
+            )?;
+            assert_eq!(model, "qwen4");
+            if n == 4 {
+                break;
+            }
+            if n == 3 {
+                let blocked=node.handle(json!({"op":"send","id":id,"model":"default","prompt":"no","request_id":"b".repeat(32)})).await?;
+                assert!(blocked["status"].as_str().unwrap().contains("/clear"));
+                assert_eq!(
+                    node.handle(json!({"op":"clear","id":id,"request_id":"a".repeat(32)}))
+                        .await?["status"],
+                    "cleared"
+                );
+            }
+            let sent=node.handle(json!({"op":"send","id":id,"prompt":"next","request_id":n.to_string().repeat(32)})).await?;
+            assert_eq!(sent["id"], id);
+        }
         Ok(())
     }
 

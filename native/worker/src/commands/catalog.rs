@@ -365,7 +365,7 @@ impl Catalog {
         let mut models: Vec<&str> = self.models.iter().map(|(m, _)| m.as_str()).collect();
         match agent {
             "claude" if models.is_empty() => models.extend(["opus", "sonnet", "haiku"]),
-            "koji" => models.extend(["gpt-6.3-astra", "gpt-5-mini", "gpt-5-nano"]),
+            "koji" => models.extend(["gpt-6.3-astra", "gpt-5-mini", "gpt-5-nano", "qwen4"]),
             _ => {}
         }
         let (model, effort) = self.effective(None, None);

@@ -279,7 +279,10 @@ impl Scanner {
         self.claude.retain(|path, _| seen.contains(path));
         evidence.match_piped(&entries);
         let mut checkpoints = HashMap::new();
-        for (id, path) in paths(&koji::root(profile), "json") {
+        for (id, path) in paths(&koji::root(profile), "json")
+            .into_iter()
+            .chain(paths(&koji::basalt_root(profile), "json"))
+        {
             if !koji::valid(&id) {
                 continue;
             }

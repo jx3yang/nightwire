@@ -29,8 +29,11 @@ pub fn installed() -> bool {
 }
 pub const MISSING: &str = "Koji’s Rust executable is missing. Build koji-code from its repository root with `cargo build --locked --release`.";
 
-fn bridge() -> Process {
-    let mut cmd = Process::new(executable());
+fn bridge(local: bool) -> Process {
+    let mut cmd = Process::new(if local { EXE } else { executable() });
+    if local {
+        cmd.arg("--basalt");
+    }
     cmd.arg("bridge");
     cmd
 }
@@ -328,6 +331,19 @@ fn activity_exposes_only_public_labels() {
 }
 
 const FAILURES: &[(&str, &str)] = &[
+    ("image", "Koji rejected the image. Local Qwen4 is text only"),
+    (
+        "basalt_offline",
+        "Local Qwen4 unavailable. Start Basalt on 127.0.0.1:18212",
+    ),
+    (
+        "basalt_error",
+        "Local Qwen4 request failed. Check the Basalt server",
+    ),
+    (
+        "context_length_exceeded",
+        "Local context full. Use /clear or shorten the input",
+    ),
     ("credits", "OpenAI API credits exhausted"),
     (
         "quota",
@@ -342,7 +358,6 @@ const FAILURES: &[(&str, &str)] = &[
     ("connection", "Koji lost the model connection"),
     ("session", "Koji could not open or save the session"),
     ("turn_limit", "Koji turn request limit reached"),
-    ("image", "Koji rejected an image"),
     ("io", "Koji input or output failed"),
     ("sandbox", "Koji sandbox setup failed"),
     ("api", "Koji API error. Check credits and provider status"),
@@ -441,7 +456,8 @@ async fn converse(
 ) -> Result<()> {
     ensure!(installed() && req.session.as_deref().is_none_or(valid));
     let data = payload(&req)?;
-    let mut pipe = Pipe::spawn(bridge(), &req, commands, events)?;
+    let local = req.model.as_deref() == Some("qwen4");
+    let mut pipe = Pipe::spawn(bridge(local), &req, commands, events)?;
     pipe.send(data).await?;
     let mut current = None;
     let mut model = req.model;
@@ -451,6 +467,7 @@ async fn converse(
     while let Some(v) = pipe.next().await? {
         match v["type"].as_str() {
             Some("started") if current.is_none() => {
+                ensure!(!local || v["model"] == "qwen4");
                 let id = v["session"].as_str().context("session missing")?;
                 ensure!(valid(id) && req.session.as_deref().is_none_or(|s| s == id));
                 current = Some(id.to_owned());
@@ -588,7 +605,12 @@ mod tests {
 
     #[tokio::test]
     async fn native_bridge_validates_session_before_api_access() -> Result<()> {
-        let cmd = bridge();
+        let local = bridge(true);
+        assert_eq!(
+            local.as_std().get_args().collect::<Vec<_>>(),
+            ["--basalt", "bridge"]
+        );
+        let cmd = bridge(false);
         assert_eq!(cmd.as_std().get_program(), executable());
         assert_eq!(cmd.as_std().get_args().collect::<Vec<_>>(), ["bridge"]);
         if !installed() {

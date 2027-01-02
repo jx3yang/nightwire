@@ -167,6 +167,9 @@ impl Inventory {
             rows.push(
                 json!({"id":id,"name":e.name,"agent":lead.agent,"external":true,"state":state}),
             );
+            if lead.agent == "koji" && e.path.starts_with(koji::basalt_root(profile)) {
+                rows.last_mut().unwrap()["model"] = "qwen4".into();
+            }
             visible.insert(id, e.clone());
             if !lead.sid.is_empty() {
                 known.push(lead);

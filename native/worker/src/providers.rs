@@ -33,7 +33,8 @@ fn scan(agent: &str, target: Option<&str>) -> Result<Vec<Saved>> {
         _ => anyhow::bail!("Unknown provider"),
     };
     let mut rows = vec![];
-    for folder in fs::read_dir(root).into_iter().flatten().flatten() {
+    let roots = std::iter::once(root).chain((agent == "koji").then(|| koji::basalt_root(&home)));
+    for folder in roots.flat_map(|p| fs::read_dir(p).into_iter().flatten().flatten()) {
         if !history::regular(&folder.path(), true) {
             continue;
         }

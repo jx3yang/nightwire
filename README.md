@@ -43,7 +43,9 @@ Wait for **READY**. The build tests an isolated snapshot and records the results
 <details>
 <summary>Using Koji</summary>
 
-Install Git Bash. From `C:\Projects\koji-code\rust`, run `cargo build --release --locked` and then `.\target\release\koji-code.exe doctor`. Nightwire launches the native JSONL bridge directly. Existing Windows credentials and checkpoints carry over. Return to the Nightwire checkout before installing.
+Install Git Bash. From `C:\Projects\koji-code`, run `cargo build --release --locked` and then `.\target\release\koji-code.exe doctor`. Nightwire launches the native JSONL bridge directly. Existing Windows credentials and checkpoints carry over. Return to the Nightwire checkout before installing.
+
+For **local Qwen4**, start Basalt on `127.0.0.1:18212` with the model alias `qwen4`. On a host with the local launcher, run `C:\Projects\.llama-tools\engines\start-basalt.cmd` and wait until the model loads. Choose **Koji** and then **qwen4** in a new Nightwire chat. The bridge uses local inference only, needs no OpenAI key, and stores separate checkpoints under `koji-basalt`. If the server stops, restart it and retry. Use a new chat or `/clear` to switch between cloud and local inference. The local model accepts text only. Tool access still follows the host settings.
 
 </details>
 

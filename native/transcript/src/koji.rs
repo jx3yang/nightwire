@@ -61,6 +61,20 @@ pub fn root(home: &Path) -> PathBuf {
         .join("koji-code")
 }
 
+pub fn basalt_root(home: &Path) -> PathBuf {
+    root(home).with_file_name("koji-basalt").join("koji-code")
+}
+pub fn is_basalt(cwd: &Path, sid: &str) -> bool {
+    valid(sid)
+        && env::var_os("USERPROFILE").is_some_and(|home| {
+            let folder = format!("{:x}", Sha256::digest(cwd.as_os_str().as_encoded_bytes()));
+            basalt_root(Path::new(&home))
+                .join(folder)
+                .join(format!("{sid}.json"))
+                .is_file()
+        })
+}
+
 pub(super) fn visible(item: &Value) -> Option<(&'static str, String)> {
     if !matches!(item["type"].as_str(), None | Some("message")) {
         return None;
@@ -110,9 +124,12 @@ fn read(lead: &Lead) -> Result<Value> {
         "{:x}",
         Sha256::digest(lead.cwd.to_str().context("Missing workspace")?.as_bytes())
     );
-    let path = root(&profile)
-        .join(folder)
-        .join(format!("{}.json", lead.sid));
+    let base = if is_basalt(&lead.cwd, &lead.sid) {
+        basalt_root(&profile)
+    } else {
+        root(&profile)
+    };
+    let path = base.join(folder).join(format!("{}.json", lead.sid));
     let (cwd, data) = checkpoint(&path)?;
     ensure!(cwd == lead.cwd);
     Ok(data)
