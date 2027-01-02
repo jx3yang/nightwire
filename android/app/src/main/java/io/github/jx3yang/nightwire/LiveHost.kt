@@ -27,7 +27,9 @@ internal class LiveHost(
     private var reading = false
     private var readAgain = false
     private var reporting = false
-    private var organizing = false
+    private val moves = ArrayDeque<JSONObject>()
+    private var confirmed: JSONObject? = null
+    private var libraryEpoch = 0L
     var changesAfter = -1L
         private set
     private var epoch = 0L
@@ -205,6 +207,7 @@ internal class LiveHost(
         if (listing) { listAgain = true; return }
         listing = true
         main.removeCallbacks(refreshList)
+        val started = libraryEpoch
         request(operation("list")) { result, failure ->
             listing = false
             val first = !online
@@ -212,7 +215,11 @@ internal class LiveHost(
             if (online && result != null) {
                 error = null
                 networkFailures = 0
-                list = result
+                // A poll issued before a drop or save must not undo the visible order.
+                val current = list
+                list = if (current != null && (moves.isNotEmpty() || started != libraryEpoch)) {
+                    result.put("library", current.optJSONObject("library")).put("revision", current.optLong("revision"))
+                } else result
                 if (changesAfter < 0) changesAfter = result.optLong("cursor", -1)
                 if (list?.findSession(location?.id.orEmpty()) != null) fallbackRow = null
                 poll()
@@ -303,17 +310,50 @@ internal class LiveHost(
     }
 
     fun organize(revision: Long, library: JSONObject) {
-        if (organizing) return message("Saving the previous change…")
-        if (!online) return message("Reconnect to change the library.")
-        organizing = true
-        request(operation("organize").put("revision", revision).put("library", library)) { result, _ ->
-            organizing = false
-            when (result.chatString("status")) {
-                "saved" -> Unit
-                "conflict" -> message("Library changed on another client. Review the refreshed list.")
-                else -> message("Folder change unconfirmed. Refreshing the list.")
+        if (!online || closed) return message("Reconnect to change the library.")
+        val current = list ?: return
+        if (revision != current.optLong("revision", -1)) return message("Library changed. Try the move again.")
+        if (moves.isEmpty()) confirmed = current
+        moves.addLast(library)
+        publishLibrary(revision + 1, library)
+        if (moves.size == 1) saveMove()
+    }
+
+    private fun publishLibrary(revision: Long, library: JSONObject) {
+        val current = list ?: return
+        val next = JSONObject()
+        current.keys().forEach { key -> next.put(key, current.get(key)) }
+        list = next.put("library", library).put("revision", revision)
+        libraryEpoch++
+        changed()
+    }
+
+    private fun saveMove() {
+        val base = checkNotNull(confirmed)
+        val revision = base.getLong("revision")
+        request(operation("organize").put("revision", revision).put("library", moves.first())) { result, _ ->
+            val status = result.chatString("status")
+            val book = result?.optJSONObject("library")
+            if (status == "saved" && book != null && result.optLong("revision") == revision + 1) {
+                moves.removeFirst()
+                libraryEpoch++
+                if (moves.isNotEmpty()) {
+                    confirmed = result
+                    saveMove()
+                } else {
+                    confirmed = null
+                    refresh()
+                }
+            } else {
+                // Later moves depend on this one. Never replay them over another client's edits.
+                moves.clear()
+                confirmed = null
+                val snapshot = if (book != null && result.has("revision")) result else base
+                publishLibrary(snapshot.getLong("revision"), snapshot.getJSONObject("library"))
+                message(if (status == "conflict") "Library changed on another client. Check the order and retry."
+                    else "Folder change unconfirmed. Refreshing the list.")
+                refresh()
             }
-            refresh()
         }
     }
 

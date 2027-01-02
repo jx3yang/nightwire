@@ -288,7 +288,7 @@ internal class LibraryView(private val k: Kit, private val actions: Actions) : L
         if (top) list.setSelection(0)
         if (revealId != null) {
             val index = rows.indexOfFirst { it is LibraryRow.Chat && it.entry.id == revealId }
-            if (index >= 0 && (top || index !in list.firstVisiblePosition until list.lastVisiblePosition)) {
+            if (index >= 0 && (top || index !in list.firstVisiblePosition..list.lastVisiblePosition)) {
                 list.setSelectionFromTop(maxOf(0, index - 1), 0)
             }
         }
@@ -758,8 +758,11 @@ internal class LibraryView(private val k: Kit, private val actions: Actions) : L
                 }
             }
             val edge = if (intoFolder || child || after) getChildAt(end - firstVisiblePosition).bottom else view.top
-            line = edge.coerceIn(0, height).toFloat()
-            invalidate()
+            val nextLine = edge.coerceIn(0, height).toFloat()
+            if (line != nextLine) {
+                line = nextLine
+                postInvalidateOnAnimation()
+            }
             return target
         }
 

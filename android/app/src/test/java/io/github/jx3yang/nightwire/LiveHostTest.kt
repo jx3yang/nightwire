@@ -53,6 +53,74 @@ class LiveHostTest {
         } finally { gate.countDown(); live.close() }
     }
 
+    @Test fun dropsShowBeforeNetworkAndRapidMovesSurviveStalePolls() {
+        val gate = CountDownLatch(1)
+        val saves = AtomicInteger()
+        val lists = AtomicInteger()
+        fun book(n: Int) = JSONObject().put("position", n)
+        val live = LiveHost(studio, Transport { req ->
+            when (req.getString("op")) {
+                "list" -> {
+                    val n = if (lists.incrementAndGet() <= 2) 0 else 2
+                    JSONObject("""{"sessions":[],"revision":$n}""").put("library", book(n))
+                }
+                "organize" -> {
+                    val n = saves.incrementAndGet()
+                    assertEquals(n - 1, req.getInt("revision"))
+                    assertEquals(n, req.getJSONObject("library").getInt("position"))
+                    gate.await(8, TimeUnit.SECONDS)
+                    JSONObject().put("status","saved").put("revision",n).put("library",book(n))
+                }
+                else -> JSONObject()
+            }
+        }, {}, { fail(it) })
+        fun visible() = live.list!!.getJSONObject("library").getInt("position")
+        try {
+            live.resume()
+            waitFor { live.online }
+            live.organize(0, book(1))
+            assertEquals(1, visible())
+            live.organize(1, book(2))
+            assertEquals(2, visible())
+            val optimistic = live.list
+            live.refresh()
+            waitFor { live.list !== optimistic && saves.get() == 1 }
+            assertEquals(2, visible())
+            gate.countDown()
+            waitFor { lists.get() >= 3 }
+            assertEquals(2, saves.get())
+            assertEquals(2, visible())
+        } finally { gate.countDown(); live.close() }
+    }
+
+    @Test fun conflictDiscardsDependentMovesAndRestoresServerOrder() {
+        val gate = CountDownLatch(1)
+        val saves = AtomicInteger()
+        var warned = false
+        val live = LiveHost(studio, Transport { req ->
+            when (req.getString("op")) {
+                "list" -> JSONObject("""{"sessions":[],"revision":0,"library":{}}""")
+                "organize" -> {
+                    saves.incrementAndGet()
+                    gate.await(8, TimeUnit.SECONDS)
+                    JSONObject("""{"status":"conflict","revision":1,"library":{"remote":true}}""")
+                }
+                else -> JSONObject()
+            }
+        }, {}, { warned = true })
+        try {
+            live.resume()
+            waitFor { live.online }
+            live.organize(0, JSONObject())
+            live.organize(1, JSONObject())
+            live.pause()
+            gate.countDown()
+            waitFor { warned }
+            assertEquals(1, saves.get())
+            assertTrue(live.list!!.getJSONObject("library").getBoolean("remote"))
+        } finally { gate.countDown(); live.close() }
+    }
+
     private fun waitFor(predicate: () -> Boolean) {
         val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
         while (System.nanoTime() < until) {
